@@ -165,3 +165,13 @@ cython_debug/
 # Training data
 *.bin
 input.txt
+*.pkl
+
+# Logs
+wandb/
+
+# Saved models
+out-shakespeare-char/
+
+# IBM Cluster Job Logs
+job_output/

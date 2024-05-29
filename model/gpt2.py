@@ -107,6 +107,8 @@ class Block(nn.Module):
 
 @dataclass
 class GPTConfig:
+    # Defaults are for the GPT-2 model.
+    # Can be overridden by the YAML model configuration
     block_size: int = 1024
     vocab_size: int = 50304 # GPT-2 vocab_size of 50257, padded up to nearest multiple of 64 for efficiency
     n_layer: int = 12
