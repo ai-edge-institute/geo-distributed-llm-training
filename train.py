@@ -250,7 +250,7 @@ def main():
     else:
         master_process, seed_offset, ddp_world_size = setup_single_process()
         device = config['device']
-    
+
     config['tokens_per_iter'] = config['gradient_accumulation_steps'] * ddp_world_size * config['batch_size'] * config['block_size']
     print(f"tokens per iteration will be: {config['tokens_per_iter']:,}")
 
@@ -274,7 +274,6 @@ def main():
     model_args = dict(n_layer=config['n_layer'], n_head=config['n_head'], n_embd=config['n_embd'], block_size=config['block_size'],
                       bias=config['bias'], vocab_size=config['vocab_size'], dropout=config['dropout'])
     model, checkpoint = initialize_model(model_args, config['init_from'], config['out_dir'], device, config['compile'])
-
     
     # Initialize a GradScaler. If enabled=False scaler is a no-op
     scaler = torch.cuda.amp.GradScaler(enabled=(config['dtype'] == 'float16'))
@@ -284,6 +283,10 @@ def main():
     if checkpoint is not None:  # if resuming training
         optimizer.load_state_dict(checkpoint['optimizer'])
     checkpoint = None # free up memory
+    
+    # Wrap model into DDP container if training distributedly
+    if ddp:
+        model = DDP(model, device_ids=[ddp_local_rank])
 
     # Training loop
     print_color("starting training...", 'yellow')
