@@ -249,7 +249,7 @@ def main():
         "dropout": 0.0, # for pretraining 0 is good, for finetuning try 0.1+
         "bias": False,  # do we use bias inside LayerNorm and Linear layers?
         # training
-        "num_epochs": 10,   # number of epochs to train for
+        "num_epochs": 1,   # number of epochs to train for
         # adamw optimizer
         "learning_rate": 6e-4,  # max learning rate
         "weight_decay": 1e-1,
@@ -356,6 +356,10 @@ def main():
     raw_model = model.module if ddp else model  # unwrap DDP container if needed
 
     for epoch in range(config['num_epochs']):
+        logger.info(
+            f"epoch {epoch:05d} "
+            f"| num_steps_per_epoch {len(train_loader)} "
+            )
         for batch_idx, (X, Y) in enumerate(train_loader):
             if device_type == 'cuda':
                 # pin arrays x,y, which allows us to move them to GPU asynchronously (non_blocking=True)
@@ -371,8 +375,18 @@ def main():
             # evaluate the loss on train/val sets and write checkpoints
             if iter_num % config['eval_interval'] == 0 and master_process:
                 losses = estimate_loss(model, config['eval_iters'], ctx, config, val_iterloader, val_loader)
-                print(f"step {iter_num}: train loss {losses['train']:.4f}, val loss {losses['val']:.4f}")
-                logger.info(f"step {iter_num}: train loss {losses['train']:.4f}, val loss {losses['val']:.4f}")
+                print(
+                            f"epoch {epoch:05d} "
+                            f"| step {iter_num:010d} "
+                            f"| train loss {losses['train']:.4f} "
+                            f"| val loss {losses['val']:.4f}"
+                        )
+                logger.info(
+                            f"epoch {epoch:05d} "
+                            f"| step {iter_num:010d} "
+                            f"| train loss {losses['train']:.4f} "
+                            f"| val loss {losses['val']:.4f}"
+                        )
                 if config['wandb_log']:
                     wandb.log({
                         "iter": iter_num,
@@ -434,8 +448,20 @@ def main():
                 if iter_num >= 5: # let the training loop settle a bit
                     mfu = raw_model.estimate_mfu(config['batch_size'] * config['gradient_accumulation_steps'], dt)
                     running_mfu = mfu if running_mfu == -1.0 else 0.9 * running_mfu + 0.1 * mfu
-                print(f"iter {iter_num}: loss {lossf:.4f}, time {dt * 1000:.2f}ms, mfu {running_mfu * 100:.2f}%")
-                logger.info(f"iter {iter_num}: loss {lossf:.4f}, time {dt * 1000:.2f}ms, mfu {running_mfu * 100:.2f}%")
+                print(
+                    f"epoch {epoch:05d} "
+                    f"| step {iter_num:010d} "
+                    f"| loss {lossf:.4f} "
+                    f"| time {dt * 1000:.2f}ms "
+                    f"| mfu {running_mfu * 100:.2f}%"
+                )
+                logger.info(
+                    f"epoch {epoch:05d} "
+                    f"| step {iter_num:010d} "
+                    f"| loss {lossf:.4f} "
+                    f"| time {dt * 1000:.2f}ms "
+                    f"| mfu {running_mfu * 100:.2f}%"
+                )
             iter_num += 1
     
     if ddp:
