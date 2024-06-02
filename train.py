@@ -12,9 +12,53 @@ import torch
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.distributed import init_process_group, destroy_process_group
 
+from torch.utils.data import Dataset, DataLoader
+from torch.utils.data.distributed import DistributedSampler
+
 from model.gpt2 import GPT
 from model.gpt2 import GPTConfig as ModelConfig
 from utility import load_yaml_config, update_default_configs, print_color
+
+class TextDataset(Dataset):
+    def __init__(self, file_path, block_size):
+        self.block_size = block_size
+        self.data = np.memmap(file_path, dtype=np.uint16, mode='r')
+
+    def __len__(self):
+        return len(self.data) - self.block_size
+
+    def __getitem__(self, idx):
+        # Get one block of data
+        x = torch.from_numpy(self.data[idx:idx+self.block_size].astype(np.int64))
+        y = torch.from_numpy(self.data[idx+1:idx+1+self.block_size].astype(np.int64))
+        return x, y
+    
+def init_dataloader(config, ddp):
+    data_dir = os.path.join('data', config['dataset'])
+    train_file_path = os.path.join(data_dir, 'train.bin')
+    val_file_path = os.path.join(data_dir, 'val.bin')
+
+    # Create datasets
+    train_dataset = TextDataset(train_file_path, config['block_size'])
+    val_dataset = TextDataset(val_file_path, config['block_size'])
+
+    # Create samplers
+    train_sampler = DistributedSampler(train_dataset) if ddp else None
+    val_sampler = DistributedSampler(val_dataset) if ddp else None
+
+    # Create data loaders
+    device = config['device']
+    device_type = 'cuda' if 'cuda' in device else 'cpu'
+    if device_type == 'cuda':
+        train_loader = DataLoader(train_dataset, batch_size=config['batch_size'], shuffle=(train_sampler is None), sampler=train_sampler, 
+                                pin_memory=True)
+        val_loader = DataLoader(val_dataset, batch_size=config['batch_size'], shuffle=False, sampler=val_sampler, 
+                                pin_memory=True)
+    else:
+        train_loader = DataLoader(train_dataset, batch_size=config['batch_size'], shuffle=(train_sampler is None), sampler=train_sampler)
+        val_loader = DataLoader(val_dataset, batch_size=config['batch_size'], shuffle=False, sampler=val_sampler)
+
+    return train_loader, val_loader
 
 def parse_arguments():
     parser = argparse.ArgumentParser(description="Train a GPT model.")
@@ -118,39 +162,29 @@ def initialize_model(model_args, init_from, out_dir, device, compile_model=True)
 
     return model, checkpoint if init_from == 'resume' else None
 
-# poor man's data loader from nanoGPT
-# @TODO implement a proper data loader based on torch Dataset and DataLoader
-def get_batch(split, config):
-    # We recreate np.memmap every batch to avoid a memory leak, as per
-    # https://stackoverflow.com/questions/45132940/numpy-memmap-memory-usage-want-to-iterate-once/61472122#61472122
-    data_dir = os.path.join('data', config['dataset'])
-    block_size = config['block_size']
-    batch_size = config['batch_size']
-    device = config['device']
-    device_type = 'cuda' if 'cuda' in device else 'cpu'
-
-    if split == 'train':
-        data = np.memmap(os.path.join(data_dir, 'train.bin'), dtype=np.uint16, mode='r')
-    else:
-        data = np.memmap(os.path.join(data_dir, 'val.bin'), dtype=np.uint16, mode='r')
-    ix = torch.randint(len(data) - block_size, (batch_size,))   # random start indices
-    x = torch.stack([torch.from_numpy((data[i:i+block_size]).astype(np.int64)) for i in ix])
-    y = torch.stack([torch.from_numpy((data[i+1:i+1+block_size]).astype(np.int64)) for i in ix])
-    if device_type == 'cuda':
-        # pin arrays x,y, which allows us to move them to GPU asynchronously (non_blocking=True)
-        x, y = x.pin_memory().to(device, non_blocking=True), y.pin_memory().to(device, non_blocking=True)
-    else:
-        x, y = x.to(device), y.to(device)
-    return x, y
-
 @torch.no_grad()
-def estimate_loss(model, eval_iters, ctx, config):
+def estimate_loss(model, eval_iters, ctx, config, val_iterloader, val_dataloader):
     out = {}
     model.eval()
+
+    device = config['device']
+    device_type = 'cuda' if 'cuda' in device else 'cpu'
     for split in ['train', 'val']:
         losses = torch.zeros(eval_iters)
         for k in range(eval_iters):
-            X, Y = get_batch(split, config)
+            try:
+                X, Y = next(val_iterloader)
+            except StopIteration:
+                # if we run out of data, restart the iterator
+                val_iterloader = iter(val_dataloader)
+                X, Y = next(val_iterloader)
+            
+            if device_type == 'cuda':
+                # pin arrays x,y, which allows us to move them to GPU asynchronously (non_blocking=True)
+                X, Y = X.to(device, non_blocking=True), Y.to(device, non_blocking=True)
+            else:
+                X, Y = X.to(device), Y.to(device)
+
             with ctx:
                 logits, loss = model(X, Y)
             losses[k] = loss.item()
@@ -201,9 +235,10 @@ def main():
         "n_embd": 768,
         "dropout": 0.0, # for pretraining 0 is good, for finetuning try 0.1+
         "bias": False,  # do we use bias inside LayerNorm and Linear layers?
+        # training
+        "num_epochs": 10,   # number of epochs to train for
         # adamw optimizer
         "learning_rate": 6e-4,  # max learning rate
-        "max_iters": 600000,    # total number of training iterations
         "weight_decay": 1e-1,
         "beta1": 0.9,
         "beta2": 0.95,
@@ -211,7 +246,8 @@ def main():
         # learning rate decay settings
         "decay_lr": True,   # whether to decay the learning rate
         "warmup_iters": 2000,   # how many steps to warm up for
-        "lr_decay_iters": 600000,   # should be ~= max_iters per Chinchilla
+        "lr_decay_iters": None,     # DO NOT SET MANUALLY, will be set automatically;
+                                    # should be ~= max_iters per Chinchilla
         "min_lr": 6e-5, # minimum learning rate, should be ~= learning_rate/10 per Chinchilla
         # DDP settings
         "backend": 'nccl',  # 'nccl', 'gloo', etc. 'nccl' for NVLink and 'gloo' for 'PCI-e' communication
@@ -270,6 +306,13 @@ def main():
     if config['wandb_log'] and master_process:
         wandb.init(project=config['wandb_project'], name=config['wandb_run_name'], config=config)
 
+    # Initialize DataLoader
+    train_loader, val_loader = init_dataloader(config, ddp)
+    val_iterloader = iter(val_loader)
+    max_iters = len(train_loader) * config['num_epochs']
+    config['lr_decay_iters'] = max_iters  # set the lr decay iters based on the max iters
+
+
     # Model initialization
     model_args = dict(n_layer=config['n_layer'], n_head=config['n_head'], n_embd=config['n_embd'], block_size=config['block_size'],
                       bias=config['bias'], vocab_size=config['vocab_size'], dropout=config['dropout'])
@@ -290,20 +333,97 @@ def main():
 
     # Training loop
     print_color("starting training...", 'yellow')
-    X, Y = get_batch('train', config)
     t0 = time.time()
-    iter_num, local_iter_num, running_mfu = 0, 0, -1.0
+    iter_num, running_mfu = 0, -1.0
     best_val_loss = 1e9
     if checkpoint is not None:
         iter_num = checkpoint['iter_num']
         best_val_loss = checkpoint['best_val_loss']
     raw_model = model.module if ddp else model  # unwrap DDP container if needed
 
+    for epoch in range(config['num_epochs']):
+        for batch_idx, (X, Y) in enumerate(train_loader):
+            if device_type == 'cuda':
+                # pin arrays x,y, which allows us to move them to GPU asynchronously (non_blocking=True)
+                X, Y = X.to(device, non_blocking=True), Y.to(device, non_blocking=True)
+            else:
+                X, Y = X.to(device), Y.to(device)
+            
+            # determine and set the learning rate for this iteration
+            lr = get_lr(iter_num, config['warmup_iters'], config['learning_rate'], config['lr_decay_iters'], config['min_lr']) if config['decay_lr'] else config['learning_rate']
+            for param_group in optimizer.param_groups:
+                param_group['lr'] = lr
+
+            # evaluate the loss on train/val sets and write checkpoints
+            if iter_num % config['eval_interval'] == 0 and master_process:
+                losses = estimate_loss(model, config['eval_iters'], ctx, config, val_iterloader, val_loader)
+                print(f"step {iter_num}: train loss {losses['train']:.4f}, val loss {losses['val']:.4f}")
+                if config['wandb_log']:
+                    wandb.log({
+                        "iter": iter_num,
+                        "train/loss": losses['train'],
+                        "val/loss": losses['val'],
+                        "lr": lr,
+                        "mfu": running_mfu * 100,
+                    })
+                if losses['val'] < best_val_loss or config['always_save_checkpoint']:
+                    best_val_loss = losses['val']
+                    if iter_num > 0:
+                        checkpoint = {
+                            'model': raw_model.state_dict(),
+                            'optimizer': optimizer.state_dict(),
+                            'model_args': model_args,
+                            'iter_num': iter_num,
+                            'best_val_loss': best_val_loss,
+                            'config': config,
+                        }
+                        print(f"saving checkpoint to {config['out_dir']}")
+                        torch.save(checkpoint, os.path.join(config['out_dir'], 'ckpt.pt'))
+            if iter_num == 0 and config['eval_only']:
+                break
+
+            # Forward backward update, with optional gradient accumulation to simulate larger batch size
+            # and using the GradScaler if data type is float16
+            for micro_step in range(config['gradient_accumulation_steps']):
+                if ddp:
+                    # From NanoGPT:
+                    # in DDP training we only need to sync gradients at the last micro step.
+                    # the official way to do this is with model.no_sync() context manager, but
+                    # I really dislike that this bloats the code and forces us to repeat code
+                    # looking at the source of that context manager, it just toggles this variable
+                    model.require_backward_grad_sync = (micro_step == config['gradient_accumulation_steps'] - 1)
+                with ctx:
+                    logits, loss = model(X, Y)
+                    loss = loss / config['gradient_accumulation_steps'] # scale the loss to account for gradient accumulation
+                                                                        # normalize the gradient under the hood
+                # backward pass, with gradient scaling if training in fp16
+                scaler.scale(loss).backward()
+            # clip the gradients if necessary
+            if config['grad_clip'] != 0.0:
+                scaler.unscale_(optimizer)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), config['grad_clip'])
+            # step the optimizer and scaler if training in fp16
+            scaler.step(optimizer)
+            scaler.update()
+            # flush the gradients as soon as we can, no need for this memory anymore
+            optimizer.zero_grad(set_to_none=True)
+
+            # timing and logging
+            t1 = time.time()
+            dt = t1 - t0
+            t0 = t1
+            if iter_num % config['log_interval'] == 0 and master_process:
+                # get loss as float. note: this is a CPU-GPU sync point
+                # scale up to undo the division above, approximating the true total loss (exact would have been a sum)
+                lossf = loss.item() * config['gradient_accumulation_steps']
+                if iter_num >= 5: # let the training loop settle a bit
+                    mfu = raw_model.estimate_mfu(config['batch_size'] * config['gradient_accumulation_steps'], dt)
+                    running_mfu = mfu if running_mfu == -1.0 else 0.9 * running_mfu + 0.1 * mfu
+                print(f"iter {iter_num}: loss {lossf:.4f}, time {dt * 1000:.2f}ms, mfu {running_mfu * 100:.2f}%")
+            iter_num += 1
+
     while True:
-        # determine and set the learning rate for this iteration
-        lr = get_lr(iter_num, config['warmup_iters'], config['learning_rate'], config['lr_decay_iters'], config['min_lr']) if config['decay_lr'] else config['learning_rate']
-        for param_group in optimizer.param_groups:
-            param_group['lr'] = lr
+        
 
         # evaluate the loss on train/val sets and write checkpoints
         if iter_num % config['eval_interval'] == 0 and master_process:
@@ -333,51 +453,6 @@ def main():
         if iter_num == 0 and config['eval_only']:
             break
         
-        # Forward backward update, with optional gradient accumulation to simulate larger batch size
-        # and using the GradScaler if data type is float16
-        for micro_step in range(config['gradient_accumulation_steps']):
-            if ddp:
-                # From NanoGPT:
-                # in DDP training we only need to sync gradients at the last micro step.
-                # the official way to do this is with model.no_sync() context manager, but
-                # I really dislike that this bloats the code and forces us to repeat code
-                # looking at the source of that context manager, it just toggles this variable
-                model.require_backward_grad_sync = (micro_step == config['gradient_accumulation_steps'] - 1)
-            with ctx:
-                logits, loss = model(X, Y)
-                loss = loss / config['gradient_accumulation_steps'] # scale the loss to account for gradient accumulation
-                                                                    # normalize the gradient under the hood
-            # immediately async prefetch next batch while model is doing the forward pass on the GPU
-            X, Y = get_batch('train', config)
-            # backward pass, with gradient scaling if training in fp16
-            scaler.scale(loss).backward()
-        # clip the gradients if necessary
-        if config['grad_clip'] != 0.0:
-            scaler.unscale_(optimizer)
-            torch.nn.utils.clip_grad_norm_(model.parameters(), config['grad_clip'])
-        # step the optimizer and scaler if training in fp16
-        scaler.step(optimizer)
-        scaler.update()
-        # flush the gradients as soon as we can, no need for this memory anymore
-        optimizer.zero_grad(set_to_none=True)
-
-        # timing and logging
-        t1 = time.time()
-        dt = t1 - t0
-        t0 = t1
-        if iter_num % config['log_interval'] == 0 and master_process:
-            # get loss as float. note: this is a CPU-GPU sync point
-            # scale up to undo the division above, approximating the true total loss (exact would have been a sum)
-            lossf = loss.item() * config['gradient_accumulation_steps']
-            if local_iter_num >= 5: # let the training loop settle a bit
-                mfu = raw_model.estimate_mfu(config['batch_size'] * config['gradient_accumulation_steps'], dt)
-                running_mfu = mfu if running_mfu == -1.0 else 0.9 * running_mfu + 0.1 * mfu
-            print(f"iter {iter_num}: loss {lossf:.4f}, time {dt * 1000:.2f}ms, mfu {running_mfu * 100:.2f}%")
-        iter_num += 1
-        local_iter_num += 1
-
-        if iter_num > config['max_iters']:
-            break
     
     if ddp:
         destroy_process_group()
