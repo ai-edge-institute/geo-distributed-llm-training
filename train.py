@@ -7,6 +7,7 @@ import time
 import wandb
 os.environ['WANDB_MODE'] = 'offline' # disable wandb syncing and avoid prompting for login
 from contextlib import nullcontext
+import logging
 
 import torch
 from torch.nn.parallel import DistributedDataParallel as DDP
@@ -206,12 +207,24 @@ def get_lr(iter_num, warmup_iters, learning_rate, lr_decay_iters, min_lr):
     coeff = 0.5 * (1.0 + math.cos(math.pi * decay_ratio))
     return min_lr + coeff * (learning_rate - min_lr)
 
+def create_logger(log_dir, config):
+    model_name = config['model']
+
+    logger = logging.getLogger(f'Training Log')
+    logger.setLevel(logging.INFO)  # Set to INFO to avoid logging debug-level messages
+    file_handler = logging.FileHandler(f'{log_dir}/{model_name}.log', mode='w')
+    formatter = logging.Formatter('%(message)s')  # Simplified format without time or debug level
+    file_handler.setFormatter(formatter)
+    logger.addHandler(file_handler)
+    return logger
+
 def main():
     args = parse_arguments()
 
     # Default configuration, generated based on train.py from nanoGPT repo
     # Can be overridden by the YAML configuration
     config = {
+        "model": "gpt2", # model name, used for logging
         "out_dir": 'out',
         "eval_interval": 2000,
         "log_interval": 1,
@@ -305,6 +318,7 @@ def main():
 
     if config['wandb_log'] and master_process:
         wandb.init(project=config['wandb_project'], name=config['wandb_run_name'], config=config)
+    logger = create_logger(config['out_dir'], config)
 
     # Initialize DataLoader
     train_loader, val_loader = init_dataloader(config, ddp)
@@ -358,6 +372,7 @@ def main():
             if iter_num % config['eval_interval'] == 0 and master_process:
                 losses = estimate_loss(model, config['eval_iters'], ctx, config, val_iterloader, val_loader)
                 print(f"step {iter_num}: train loss {losses['train']:.4f}, val loss {losses['val']:.4f}")
+                logger.info(f"step {iter_num}: train loss {losses['train']:.4f}, val loss {losses['val']:.4f}")
                 if config['wandb_log']:
                     wandb.log({
                         "iter": iter_num,
@@ -420,39 +435,8 @@ def main():
                     mfu = raw_model.estimate_mfu(config['batch_size'] * config['gradient_accumulation_steps'], dt)
                     running_mfu = mfu if running_mfu == -1.0 else 0.9 * running_mfu + 0.1 * mfu
                 print(f"iter {iter_num}: loss {lossf:.4f}, time {dt * 1000:.2f}ms, mfu {running_mfu * 100:.2f}%")
+                logger.info(f"iter {iter_num}: loss {lossf:.4f}, time {dt * 1000:.2f}ms, mfu {running_mfu * 100:.2f}%")
             iter_num += 1
-
-    while True:
-        
-
-        # evaluate the loss on train/val sets and write checkpoints
-        if iter_num % config['eval_interval'] == 0 and master_process:
-            losses = estimate_loss(model, config['eval_iters'], ctx, config)
-            print(f"step {iter_num}: train loss {losses['train']:.4f}, val loss {losses['val']:.4f}")
-            if config['wandb_log']:
-                wandb.log({
-                    "iter": iter_num,
-                    "train/loss": losses['train'],
-                    "val/loss": losses['val'],
-                    "lr": lr,
-                    "mfu": running_mfu * 100,
-                })
-            if losses['val'] < best_val_loss or config['always_save_checkpoint']:
-                best_val_loss = losses['val']
-                if iter_num > 0:
-                    checkpoint = {
-                        'model': raw_model.state_dict(),
-                        'optimizer': optimizer.state_dict(),
-                        'model_args': model_args,
-                        'iter_num': iter_num,
-                        'best_val_loss': best_val_loss,
-                        'config': config,
-                    }
-                    print(f"saving checkpoint to {config['out_dir']}")
-                    torch.save(checkpoint, os.path.join(config['out_dir'], 'ckpt.pt'))
-        if iter_num == 0 and config['eval_only']:
-            break
-        
     
     if ddp:
         destroy_process_group()
