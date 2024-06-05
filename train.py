@@ -53,11 +53,11 @@ def init_dataloader(config, ddp):
     if device_type == 'cuda':
         train_loader = DataLoader(train_dataset, batch_size=config['batch_size'], shuffle=(train_sampler is None), sampler=train_sampler, 
                                 pin_memory=True)
-        val_loader = DataLoader(val_dataset, batch_size=config['batch_size'], shuffle=False, sampler=val_sampler, 
+        val_loader = DataLoader(val_dataset, batch_size=config['batch_size'], shuffle=(val_sampler is None), sampler=val_sampler, 
                                 pin_memory=True)
     else:
         train_loader = DataLoader(train_dataset, batch_size=config['batch_size'], shuffle=(train_sampler is None), sampler=train_sampler)
-        val_loader = DataLoader(val_dataset, batch_size=config['batch_size'], shuffle=False, sampler=val_sampler)
+        val_loader = DataLoader(val_dataset, batch_size=config['batch_size'], shuffle=True, sampler=val_sampler)
 
     return train_loader, val_loader
 
@@ -172,14 +172,9 @@ def estimate_loss(model, eval_iters, ctx, config, val_iterloader, val_dataloader
     device_type = 'cuda' if 'cuda' in device else 'cpu'
     for split in ['train', 'val']:
         losses = torch.zeros(eval_iters)
-        for k in range(eval_iters):
-            try:
-                X, Y = next(val_iterloader)
-            except StopIteration:
-                # if we run out of data, restart the iterator
-                val_iterloader = iter(val_dataloader)
-                X, Y = next(val_iterloader)
-            
+        for batch_idx, (X, Y) in enumerate(val_dataloader):
+            if batch_idx >= eval_iters:
+                break
             if device_type == 'cuda':
                 # pin arrays x,y, which allows us to move them to GPU asynchronously (non_blocking=True)
                 X, Y = X.to(device, non_blocking=True), Y.to(device, non_blocking=True)
@@ -188,7 +183,7 @@ def estimate_loss(model, eval_iters, ctx, config, val_iterloader, val_dataloader
 
             with ctx:
                 logits, loss = model(X, Y)
-            losses[k] = loss.item()
+            losses[batch_idx] = loss.item()
         out[split] = losses.mean()
     model.train()
     return out
@@ -268,7 +263,7 @@ def main():
         "device": 'cuda',   # examples: 'cpu', 'cuda', 'cuda:0', 'cuda:1' etc., or try 'mps' on macbooks. 
                             # Only use for single GPU training. For multi-GPU training, override with DDP. 
         "dtype": 'bfloat16' if torch.cuda.is_available() and torch.cuda.is_bf16_supported() else 'float16', # 'float32', 'bfloat16', or 'float16', the latter will auto implement a GradScaler
-        "compile": False    # FORCE TO BE False FOR NOW; disabled due to some issues with DDP; will be re-enabled in the future
+        "compile": True    # FORCE TO BE False FOR NOW; disabled due to some issues with DDP; will be re-enabled in the future
                             # use PyTorch 2.0 to compile the model to be faster; 
     }
 
