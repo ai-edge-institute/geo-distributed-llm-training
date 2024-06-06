@@ -3,13 +3,13 @@
 This repository contains a script to train a GPT model using PyTorch. The script supports both single-node and distributed training using PyTorch's `DistributedDataParallel` (DDP) module.
 
 
-## Prepare the data:**
+## Prepare the data:
 
-    Run `prepare.py` in the respective dataset under folder `data`, e.g.,
+Run `prepare.py` in the respective dataset under folder `data`, e.g.,
     
-    ```
+```
     python data/shakespeare/prepare.py
-    ```
+```
 
 ## Configuration
 
