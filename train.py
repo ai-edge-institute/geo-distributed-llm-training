@@ -164,7 +164,7 @@ def initialize_model(model_args, init_from, out_dir, device, compile_model=True)
     return model, checkpoint if init_from == 'resume' else None
 
 @torch.no_grad()
-def estimate_loss(model, eval_iters, ctx, config, val_iterloader, val_dataloader):
+def estimate_loss(model, eval_iters, ctx, config, train_loader, val_dataloader):
     out = {}
     model.eval()
 
@@ -172,7 +172,8 @@ def estimate_loss(model, eval_iters, ctx, config, val_iterloader, val_dataloader
     device_type = 'cuda' if 'cuda' in device else 'cpu'
     for split in ['train', 'val']:
         losses = torch.zeros(eval_iters)
-        for batch_idx, (X, Y) in enumerate(val_dataloader):
+        dataloader = train_loader if split == 'train' else val_dataloader
+        for batch_idx, (X, Y) in enumerate(dataloader):
             if batch_idx >= eval_iters:
                 break
             if device_type == 'cuda':
@@ -317,7 +318,6 @@ def main():
 
     # Initialize DataLoader
     train_loader, val_loader = init_dataloader(config, ddp)
-    val_iterloader = iter(val_loader)
     max_iters = len(train_loader) * config['num_epochs']
     config['lr_decay_iters'] = max_iters  # set the lr decay iters based on the max iters
 
@@ -369,7 +369,7 @@ def main():
 
             # evaluate the loss on train/val sets and write checkpoints
             if iter_num % config['eval_interval'] == 0 and master_process:
-                losses = estimate_loss(model, config['eval_iters'], ctx, config, val_iterloader, val_loader)
+                losses = estimate_loss(model, config['eval_iters'], ctx, config, train_loader, val_loader)
                 print(
                             f"epoch {epoch:05d} "
                             f"| step {iter_num:010d} "
