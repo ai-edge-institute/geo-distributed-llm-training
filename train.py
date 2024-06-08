@@ -234,7 +234,8 @@ def main():
         "wandb_run_name": 'gpt2',   # 'run' + str(time.time())
         # data
         "dataset": 'openwebtext',
-        "gradient_accumulation_steps": 5 * 8,   # used to simulate larger batch sizes
+        "gradient_accumulation_steps": 1,   # used to simulate larger batch sizes 
+                                            # in local device (CPU or GPU)
         "batch_size": 12,   # if gradient_accumulation_steps > 1, this is the micro-batch size
         "block_size": 1024, # context length
         "vocab_size": None, # DO NOT SET MANUALLY, will be inferred from the dataset
@@ -290,7 +291,6 @@ def main():
     if ddp:
         ddp_rank, ddp_local_rank, ddp_world_size, device = initialize_ddp(config['backend'])
         master_process, seed_offset = setup_master_process(ddp_rank)
-        config["gradient_accumulation_steps"] //= ddp_world_size
         config["device"] = device   # override the device with the DDP device
     else:
         master_process, seed_offset, ddp_world_size = setup_single_process()
