@@ -8,17 +8,40 @@ import wandb
 os.environ['WANDB_MODE'] = 'offline' # disable wandb syncing and avoid prompting for login
 from contextlib import nullcontext
 import logging
+from tqdm import tqdm
 
 import torch
-from torch.nn.parallel import DistributedDataParallel as DDP
-from torch.distributed import init_process_group, destroy_process_group
 
 from torch.utils.data import Dataset, DataLoader
 from torch.utils.data.distributed import DistributedSampler
 
 from model.gpt2 import GPT
 from model.gpt2 import GPTConfig as ModelConfig
-from utility import load_yaml_config, update_default_configs, print_color
+from model.gpt2 import CausalSelfAttention, MLP
+from utils.utils import load_yaml_config, update_default_configs, print_color
+
+# Distributed Training Functions
+# DistributedDataParallel
+from torch.nn.parallel import DistributedDataParallel as DDP
+import torch.distributed as dist
+from torch.distributed import init_process_group, destroy_process_group
+import torch.cuda.nccl as nccl
+# FSDP
+from torch.distributed.fsdp import (
+    FullyShardedDataParallel as FSDP,
+    MixedPrecision,
+    BackwardPrefetch,
+    ShardingStrategy,
+    FullStateDictConfig,
+    StateDictType,
+)
+from torch.distributed.fsdp.wrap import (
+    ModuleWrapPolicy,
+    transformer_auto_wrap_policy,
+    enable_wrap,
+    wrap,
+)
+from utils.fsdp_utils import bfloat_support, MixedPrecisionPolicies
 
 class TextDataset(Dataset):
     def __init__(self, file_path, block_size):
@@ -35,6 +58,7 @@ class TextDataset(Dataset):
         return x, y
     
 def init_dataloader(config, ddp):
+    # TODO: We can make this more general by allowing different process with diff. batch sizes
     data_dir = os.path.join('data', config['dataset'])
     train_file_path = os.path.join(data_dir, 'train.bin')
     val_file_path = os.path.join(data_dir, 'val.bin')
@@ -63,12 +87,12 @@ def init_dataloader(config, ddp):
 
 def parse_arguments():
     parser = argparse.ArgumentParser(description="Train a GPT model.")
-    parser.add_argument('--config', type=str, default='config.yaml', help='Path to the YAML configuration file.')
+    parser.add_argument('--config', type=str, help='Path to the YAML configuration file.')
     args = parser.parse_args()
 
     return args
 
-def initialize_ddp(backend):
+def initialize_training(backend):
     """
     Initialize the Distributed Data Parallel (DDP) environment.
 
@@ -86,34 +110,59 @@ def initialize_ddp(backend):
     init_process_group(backend=backend)
 
     # Retrieve the unique global rank of the process from the environment variable
-    ddp_rank = int(os.environ['RANK'])
+    dist_rank = int(os.environ['RANK'])
 
     # Retrieve the local rank (GPU no. in local node) of the process on the node from the environment variable
-    ddp_local_rank = int(os.environ['LOCAL_RANK'])
+    dist_local_rank = int(os.environ['LOCAL_RANK'])
 
     # Retrieve the total number of processes from the environment variable
-    ddp_world_size = int(os.environ['WORLD_SIZE'])
+    dist_world_size = int(os.environ['WORLD_SIZE'])
 
     # Determine the CUDA device to be used by this process based on the local rank
-    device = f'cuda:{ddp_local_rank}'
+    device = f'cuda:{dist_local_rank}'
 
     # Set the CUDA device for this process
     torch.cuda.set_device(device)
 
-    return ddp_rank, ddp_local_rank, ddp_world_size, device
+    return dist_rank, dist_local_rank, dist_world_size, device
 
-def setup_master_process(ddp_rank):
+def setup_master_process(dist_rank):
     # Determine if the current process is the master process.
-    master_process = ddp_rank == 0  # Check if this is the master process
-    seed_offset = ddp_rank  # Set random seed offset based on the global rank
+    master_process = dist_rank == 0  # Check if this is the master process
+    seed_offset = dist_rank  # Set random seed offset based on the global rank
     return master_process, seed_offset
 
 def setup_single_process():
     # Setup for a single-process (non-distributed) training.
     master_process = True  # Single process is always the master
     seed_offset = 0  # Random seed offset is 0
-    ddp_world_size = 1  # World size is 1 for single-process training
-    return master_process, seed_offset, ddp_world_size
+    dist_world_size = 1  # World size is 1 for single-process training
+    return master_process, seed_offset, dist_world_size
+
+def set_fsdp_config():
+    # FSDP configuration
+    model_sharding_strategy = ShardingStrategy.FULL_SHARD
+    mp_policy = None
+    warpping_policy = None
+
+    # TODO: Allow a more customizable mixed precision training
+    bf16_ready = bfloat_support()
+    if bf16_ready:
+        print_color(f"bf16 ready (CUDA: {torch.version.cuda}, NCCL: {nccl.version()}) for FSDP", 'yellow')
+    else:
+        print(f"bf16 not ready (CUDA: {torch.version.cuda}, NCCL: {nccl.version()}), falling back to float32", 'yellow')
+    if bf16_ready:
+        # mixed precision training with FSDP
+        mp_policy = MixedPrecisionPolicies.bfSixteen
+    else:
+        mp_policy = None
+
+    # wrapping policy
+    # TODO: CPU offloading
+    wrapping_policy = ModuleWrapPolicy({CausalSelfAttention, MLP})
+
+    return model_sharding_strategy, mp_policy, wrapping_policy
+    
 
 def initialize_model(model_args, init_from, out_dir, device, compile_model=True):
     if init_from == 'scratch':
@@ -165,15 +214,17 @@ def initialize_model(model_args, init_from, out_dir, device, compile_model=True)
 
 @torch.no_grad()
 def estimate_loss(model, eval_iters, ctx, config, train_loader, val_dataloader):
+    # FIXME: fix the evaluation for FSDP
     out = {}
     model.eval()
 
+    print("evaluating the loss...")
     device = config['device']
     device_type = 'cuda' if 'cuda' in device else 'cpu'
     for split in ['train', 'val']:
         losses = torch.zeros(eval_iters)
         dataloader = train_loader if split == 'train' else val_dataloader
-        for batch_idx, (X, Y) in enumerate(dataloader):
+        for batch_idx, (X, Y) in tqdm(enumerate(dataloader)):
             if batch_idx >= eval_iters:
                 break
             if device_type == 'cuda':
@@ -234,8 +285,8 @@ def main():
         "wandb_run_name": 'gpt2',   # 'run' + str(time.time())
         # data
         "dataset": 'openwebtext',
-        "gradient_accumulation_steps": 1,   # used to simulate larger batch sizes 
-                                            # in local device (CPU or GPU)
+        # "gradient_accumulation_steps": 1,   # used to simulate larger batch sizes 
+        #                                     # in local device (CPU or GPU)
         "batch_size": 12,   # if gradient_accumulation_steps > 1, this is the micro-batch size
         "block_size": 1024, # context length
         "vocab_size": None, # DO NOT SET MANUALLY, will be inferred from the dataset
@@ -246,7 +297,8 @@ def main():
         "dropout": 0.0, # for pretraining 0 is good, for finetuning try 0.1+
         "bias": False,  # do we use bias inside LayerNorm and Linear layers?
         # training
-        "num_epochs": 1,   # number of epochs to train for
+        "num_epochs": 1,    # number of epochs to train for
+                            # FIXME: iters. per epoch can be different when batch size is different across processes
         # adamw optimizer
         "learning_rate": 6e-4,  # max learning rate
         "weight_decay": 1e-1,
@@ -259,13 +311,15 @@ def main():
         "lr_decay_iters": None,     # DO NOT SET MANUALLY, will be set automatically;
                                     # should be ~= max_iters per Chinchilla
         "min_lr": 6e-5, # minimum learning rate, should be ~= learning_rate/10 per Chinchilla
-        # DDP settings
+        # Distributed training settings
         "backend": 'nccl',  # 'nccl', 'gloo', etc. 'nccl' for NVLink and 'gloo' for 'PCI-e' communication
+        "dist_method": 'fsdp',   # 'ddp' or 'fsdp'; TODO: completely remove ddp as "NO_SGARD" in FSDP is DDP
         # system
         "device": 'cuda',   # examples: 'cpu', 'cuda', 'cuda:0', 'cuda:1' etc., or try 'mps' on macbooks. 
                             # Only use for single GPU training. For multi-GPU training, override with DDP. 
         "dtype": 'bfloat16' if torch.cuda.is_available() and torch.cuda.is_bf16_supported() else 'float16', # 'float32', 'bfloat16', or 'float16', the latter will auto implement a GradScaler
-        "compile": True    # use PyTorch 2.0 to compile the model to be faster; 
+        "compile": False    # use PyTorch 2.0 to compile the model to be faster; 
+                            # Disabled for FSDP
     }
 
     # Load and merge YAML configuration if provided
@@ -286,17 +340,17 @@ def main():
     print_color(config, 'yellow')
 
     # Initial distributed training setup, currently using DDP only
-    # @TODO: Implement FSDP
-    ddp = int(os.environ.get('RANK', -1)) != -1     # check if we are training distributedly
-    if ddp:
-        ddp_rank, ddp_local_rank, ddp_world_size, device = initialize_ddp(config['backend'])
-        master_process, seed_offset = setup_master_process(ddp_rank)
+    # TODO: Implement FSDP
+    dist_training = int(os.environ.get('RANK', -1)) != -1     # check if we are training distributedly
+    if dist_training:
+        dist_rank, dist_local_rank, dist_world_size, device = initialize_training(config['backend'])
+        master_process, seed_offset = setup_master_process(dist_rank)
         config["device"] = device   # override the device with the DDP device
     else:
-        master_process, seed_offset, ddp_world_size = setup_single_process()
+        master_process, seed_offset, dist_world_size = setup_single_process()
         device = config['device']
 
-    config['tokens_per_iter'] = config['gradient_accumulation_steps'] * ddp_world_size * config['batch_size'] * config['block_size']
+    config['tokens_per_iter'] = dist_world_size * config['batch_size'] * config['block_size']
     print(f"tokens per iteration will be: {config['tokens_per_iter']:,}")
 
     if master_process:
@@ -310,14 +364,24 @@ def main():
     device_type = 'cuda' if 'cuda' in device else 'cpu'
     ptdtype = {'float32': torch.float32, 'bfloat16': torch.bfloat16, 'float16': torch.float16}[config['dtype']]
     # When training on GPU, use automatic mixed precision (AMP) to speed up training
-    ctx = nullcontext() if device_type == 'cpu' else torch.amp.autocast(device_type=device_type, dtype=ptdtype)
+    # ctx = nullcontext() if device_type == 'cpu' else torch.amp.autocast(device_type=device_type, dtype=ptdtype)
+    if config['dist_method'] == 'ddp' and device_type == 'cuda':    # We use this manual mix-precision only for DDP
+        ctx = torch.amp.autocast(device_type=device_type, dtype=ptdtype)
+    else:
+        ctx = nullcontext()     # For cpu, we don't need to use AMP;
+                                # For FSDP, we will use the FSDP's built-in mix-precision training
+    # Set up the configuration for FSDP
+    if config['dist_method'] == 'fsdp':
+        model_sharding_strategy, mp_policy, wrapping_policy = set_fsdp_config()
+
+    
 
     if config['wandb_log'] and master_process:
         wandb.init(project=config['wandb_project'], name=config['wandb_run_name'], config=config)
     logger = create_logger(config['out_dir'], config)
 
     # Initialize DataLoader
-    train_loader, val_loader = init_dataloader(config, ddp)
+    train_loader, val_loader = init_dataloader(config, dist_training)
     max_iters = len(train_loader) * config['num_epochs']
     config['lr_decay_iters'] = max_iters  # set the lr decay iters based on the max iters
 
@@ -337,8 +401,17 @@ def main():
     checkpoint = None # free up memory
     
     # Wrap model into DDP container if training distributedly
-    if ddp:
-        model = DDP(model, device_ids=[ddp_local_rank])
+    if dist_training:
+        if config['dist_method'] == 'ddp':
+            model = DDP(model, device_ids=[dist_local_rank])
+        elif config['dist_method'] == 'fsdp':
+            model = FSDP(
+                        model,
+                        sharding_strategy=model_sharding_strategy,
+                        auto_wrap_policy=wrapping_policy,
+                        mixed_precision=mp_policy,
+                        device_id=device
+                    )
 
     # Training loop
     print_color("starting training...", 'yellow')
@@ -348,7 +421,7 @@ def main():
     if checkpoint is not None:
         iter_num = checkpoint['iter_num']
         best_val_loss = checkpoint['best_val_loss']
-    raw_model = model.module if ddp else model  # unwrap DDP container if needed
+    raw_model = model.module if dist_training else model  # unwrap DDP container if needed
 
     for epoch in range(config['num_epochs']):
         logger.info(
@@ -368,7 +441,8 @@ def main():
                 param_group['lr'] = lr
 
             # evaluate the loss on train/val sets and write checkpoints
-            if iter_num % config['eval_interval'] == 0 and master_process:
+            saving_model_in_current_iter = False
+            if iter_num > 0 and iter_num % config['eval_interval'] == 0 and master_process:
                 losses = estimate_loss(model, config['eval_iters'], ctx, config, train_loader, val_loader)
                 print(
                             f"epoch {epoch:05d} "
@@ -401,34 +475,62 @@ def main():
                             'best_val_loss': best_val_loss,
                             'config': config,
                         }
+                        saving_model_in_current_iter = True
+            if saving_model_in_current_iter:
+                if config['dist_method'] != 'fsdp' and master_process:
+                    print(f"saving checkpoint to {config['out_dir']}")
+                    torch.save(checkpoint, os.path.join(config['out_dir'], 'ckpt.pt'))
+                else:
+                    assert config['dist_method'] == 'fsdp'
+                    
+                    save_policy = FullStateDictConfig(offload_to_cpu=True, rank0_only=True)
+                    with FSDP.state_dict_type(
+                        model, StateDictType.FULL_STATE_DICT, save_policy
+                    ):
+                        cpu_state = model.state_dict()
+
+                    if master_process:
                         print(f"saving checkpoint to {config['out_dir']}")
-                        torch.save(checkpoint, os.path.join(config['out_dir'], 'ckpt.pt'))
+                        currEpoch = (
+                           str(iter_num) + "-" + str(epoch) + "-" + str(round(losses['val'].item(), 4)) + ".pt"
+                        )
+
+                        torch.save(cpu_state, os.path.join(config['out_dir'], currEpoch))
+
+
             if iter_num == 0 and config['eval_only']:
                 break
 
             # Forward backward update, with optional gradient accumulation to simulate larger batch size
             # and using the GradScaler if data type is float16
-            for micro_step in range(config['gradient_accumulation_steps']):
-                if ddp:
-                    # From NanoGPT:
-                    # in DDP training we only need to sync gradients at the last micro step.
-                    # the official way to do this is with model.no_sync() context manager, but
-                    # I really dislike that this bloats the code and forces us to repeat code
-                    # looking at the source of that context manager, it just toggles this variable
-                    model.require_backward_grad_sync = (micro_step == config['gradient_accumulation_steps'] - 1)
-                with ctx:
-                    logits, loss = model(X, Y)
-                    loss = loss / config['gradient_accumulation_steps'] # scale the loss to account for gradient accumulation
-                                                                        # normalize the gradient under the hood
+            # for micro_step in range(config['gradient_accumulation_steps']):
+                # if ddp:
+                #     # From NanoGPT:
+                #     # in DDP training we only need to sync gradients at the last micro step.
+                #     # the official way to do this is with model.no_sync() context manager, but
+                #     # I really dislike that this bloats the code and forces us to repeat code
+                #     # looking at the source of that context manager, it just toggles this variable
+                #     model.require_backward_grad_sync = (micro_step == config['gradient_accumulation_steps'] - 1)
+            with ctx:
+                logits, loss = model(X, Y)
+                # loss = loss / config['gradient_accumulation_steps'] # scale the loss to account for gradient accumulation
+                #                                                     # normalize the gradient under the hood
+            if config['dist_method'] != 'fsdp':
                 # backward pass, with gradient scaling if training in fp16
                 scaler.scale(loss).backward()
-            # clip the gradients if necessary
-            if config['grad_clip'] != 0.0:
-                scaler.unscale_(optimizer)
-                torch.nn.utils.clip_grad_norm_(model.parameters(), config['grad_clip'])
-            # step the optimizer and scaler if training in fp16
-            scaler.step(optimizer)
-            scaler.update()
+                # clip the gradients if necessary
+                if config['grad_clip'] != 0.0:
+                    scaler.unscale_(optimizer)
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), config['grad_clip'])
+                # step the optimizer and scaler if training in fp16
+                scaler.step(optimizer)
+                scaler.update()
+            else:
+                assert config['dist_method'] == 'fsdp'
+                # clip the gradients if necessary
+                if config['grad_clip'] != 0.0:
+                    model.clip_grad_norm_(config['grad_clip'])  # clip the gradients using the FSDP's built-in method
+                optimizer.step()
             # flush the gradients as soon as we can, no need for this memory anymore
             optimizer.zero_grad(set_to_none=True)
 
@@ -439,9 +541,9 @@ def main():
             if iter_num % config['log_interval'] == 0 and master_process:
                 # get loss as float. note: this is a CPU-GPU sync point
                 # scale up to undo the division above, approximating the true total loss (exact would have been a sum)
-                lossf = loss.item() * config['gradient_accumulation_steps']
+                lossf = loss.item()
                 if iter_num >= 5: # let the training loop settle a bit
-                    mfu = raw_model.estimate_mfu(config['batch_size'] * config['gradient_accumulation_steps'], dt)
+                    mfu = raw_model.estimate_mfu(config['batch_size'], dt)
                     running_mfu = mfu if running_mfu == -1.0 else 0.9 * running_mfu + 0.1 * mfu
                 print(
                     f"epoch {epoch:05d} "
@@ -459,7 +561,7 @@ def main():
                 )
             iter_num += 1
     
-    if ddp:
+    if dist_training:
         destroy_process_group()
     
 

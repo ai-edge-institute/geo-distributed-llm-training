@@ -4,6 +4,8 @@ import yaml
 # Load YAML configuration file
 #===============================================================================
 def load_yaml_config(file_path):
+    if file_path is None:
+        return {}
     with open(file_path, 'r') as file:
         return yaml.safe_load(file)
 
