@@ -375,9 +375,10 @@ def main():
         "wandb_run_name": 'gpt2',   # 'run' + str(time.time())
         # data
         "dataset": 'openwebtext',
-        # "gradient_accumulation_steps": 1,   # used to simulate larger batch sizes 
-        #                                     # in local device (CPU or GPU)
+        "gradient_accumulation_steps": 20,   # used to simulate larger batch sizes 
+                                            # in local device (CPU or GPU)
         "batch_size": 12,           # XXX: Can we have different batch sizes for different processes?
+                                    # if "gradient_accumulation_steps" is set, this is the per-GPU micro-batch size
         "eval_batch_size": 12,     # batch size for validation set; 
                                     # This batch size should be the same across all processes
         "block_size": 1024, # context length
@@ -443,7 +444,7 @@ def main():
         master_process, seed_offset, dist_world_size = setup_single_process()
         device = config['device']
 
-    config['tokens_per_iter'] = dist_world_size * config['batch_size'] * config['block_size']
+    config['tokens_per_iter'] = config['gradient_accumulation_steps'] * dist_world_size * config['batch_size'] * config['block_size']
     print(f"tokens per iteration will be: {config['tokens_per_iter']:,}")
 
     if master_process:
@@ -502,6 +503,7 @@ def main():
     raw_model = model.module if dist_training else model  # unwrap DDP container if needed
 
     model.train()
+    optimizer.zero_grad(set_to_none=True)
     print_color("starting training...", 'yellow')
     for epoch in range(config['num_epochs']):
         logger.info(
@@ -591,17 +593,23 @@ def main():
                                 
             if iter_num == 0 and config['eval_only']:
                 break
-            
-            # flush the gradients as soon as we can, no need for this memory anymore
-            optimizer.zero_grad(set_to_none=True)
-            logits, loss = model(X, Y)
-            loss.backward()
-            if config['grad_clip'] != 0.0:
-                if dist_training:
-                    model.clip_grad_norm_(config['grad_clip'])  # clip the gradients using the FSDP's built-in method
-                else:
-                    torch.nn.utils.clip_grad_norm_(model.parameters(), config['grad_clip'])
-            optimizer.step()
+
+            # Perform gradient accumulation steps
+            with model.no_sync() if (iter_num + 1) % config['gradient_accumulation_steps'] != 0 else nullcontext():
+                logits, loss = model(X, Y)
+                loss = loss / config['gradient_accumulation_steps'] # scale the loss to account for gradient accumulation
+                                                                    # normalize the gradient under the hood
+                loss.backward()
+            if (iter_num + 1) % config['gradient_accumulation_steps'] == 0:
+                # clip the gradients if necessary
+                if config['grad_clip'] != 0.0:
+                    if dist_training:
+                        model.clip_grad_norm_(config['grad_clip'])
+                    else:
+                        torch.nn.utils.clip_grad_norm_(model.parameters(), config['grad_clip'])
+                optimizer.step()
+                # flush the gradients as soon as we can, no need for this memory anymore
+                optimizer.zero_grad(set_to_none=True)
 
             # timing and logging
             t1 = time.time()
