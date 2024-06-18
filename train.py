@@ -169,12 +169,12 @@ def set_fsdp_config(config):
     if bf16_ready:
         print_color(f"bf16 ready (CUDA: {torch.version.cuda}, NCCL: {nccl.version()}) for FSDP", 'yellow')
     else:
-        print(f"bf16 not ready (CUDA: {torch.version.cuda}, NCCL: {nccl.version()}), falling back to float32", 'yellow')
+        print(f"bf16 not ready (CUDA: {torch.version.cuda}, NCCL: {nccl.version()}), falling back to float32 computation", 'yellow')
     if bf16_ready:
         # mixed precision training with FSDP
         mp_policy = MixedPrecisionPolicies.bfSixteen
     else:
-        mp_policy = None
+        mp_policy = MixedPrecisionPolicies.bfSixteen_working
 
     # wrapping policy
     # TODO: CPU offloading
