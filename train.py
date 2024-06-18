@@ -86,12 +86,14 @@ def init_dataloader(config, dist_training):
     device_type = 'cuda' if 'cuda' in device else 'cpu'
     if device_type == 'cuda':
         train_loader = DataLoader(train_dataset, batch_size=config['batch_size'], shuffle=(train_sampler is None), sampler=train_sampler, 
-                                pin_memory=True, num_workers=2)
+                                pin_memory=True, num_workers=2, persistent_workers=True)
         val_loader = DataLoader(val_dataset, batch_size=config['eval_batch_size'], shuffle=(val_sampler is None), sampler=val_sampler, 
-                                pin_memory=True, num_workers=2)
+                                pin_memory=True, num_workers=2, persistent_workers=True)
     else:
-        train_loader = DataLoader(train_dataset, batch_size=config['batch_size'], shuffle=(train_sampler is None), sampler=train_sampler)
-        val_loader = DataLoader(val_dataset, batch_size=config['batch_size'], shuffle=False, sampler=val_sampler)
+        train_loader = DataLoader(train_dataset, batch_size=config['batch_size'], shuffle=(train_sampler is None), sampler=train_sampler, 
+                                  persistent_workers=True)
+        val_loader = DataLoader(val_dataset, batch_size=config['batch_size'], shuffle=False, sampler=val_sampler, 
+                                persistent_workers=True)
 
     return train_loader, val_loader
 
@@ -361,9 +363,9 @@ def main():
     config = {
         "model": "gpt2", # model name, used for logging
         "out_dir": 'out',
-        "eval_interval": 2000,
+        "eval_interval": 1000,
         "log_interval": 1,
-        "eval_iters": -1,   # number of iterations to evaluate for; -1 means all
+        "eval_iters": 200,   # number of iterations to evaluate for; -1 means all
         "eval_only": False, # if True, script exits right after the first eval
         "always_save_checkpoint": True, # if True, always save a checkpoint after each eval
         "init_from": 'scratch', # 'scratch' or 'resume' or 'gpt2*'
@@ -375,7 +377,7 @@ def main():
         "dataset": 'openwebtext',
         # "gradient_accumulation_steps": 1,   # used to simulate larger batch sizes 
         #                                     # in local device (CPU or GPU)
-        "batch_size": 12,           # XXX: Can we have different batch sizes for different processes?
+        "batch_size": 64,           # XXX: Can we have different batch sizes for different processes?
         "eval_batch_size": 12,     # batch size for validation set; 
                                     # This batch size should be the same across all processes
         "block_size": 1024, # context length
@@ -492,7 +494,6 @@ def main():
     checkpoint = None # free up memory
 
     # Training loop
-    print_color("starting training...", 'yellow')
     t0 = time.time()
     iter_num, running_mfu = 0, -1.0
     best_val_loss = 1e9
@@ -502,6 +503,7 @@ def main():
     raw_model = model.module if dist_training else model  # unwrap DDP container if needed
 
     model.train()
+    print_color("starting training...", 'yellow')
     for epoch in range(config['num_epochs']):
         logger.info(
             f"epoch {epoch:05d} "
