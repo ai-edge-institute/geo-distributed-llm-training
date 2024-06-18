@@ -1,0 +1,4 @@
+# YAML config file for running the sampling
+
+checkpoint_path: 'out-shakespeare-char/1000-0-1.4792.pt'
+device: 'cuda'

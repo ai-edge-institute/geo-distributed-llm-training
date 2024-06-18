@@ -567,7 +567,7 @@ def main():
                                 currEpoch = (
                                     str(iter_num) + "-" + str(epoch) + "-" + str(round(val_loss.item(), 4)) + ".pt"
                                 )
-                                torch.save(cpu_state, os.path.join(config['out_dir'], currEpoch))
+                                torch.save(checkpoint, os.path.join(config['out_dir'], currEpoch))
                         else:
                             checkpoint = {
                                 'model': raw_model.state_dict(),
