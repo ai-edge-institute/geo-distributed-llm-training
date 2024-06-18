@@ -15,12 +15,12 @@ Run `prepare.py` in the respective dataset under folder `data`, e.g.,
 
 The training configuration is managed through a YAML file. The default configuration if no additional file is provided is as follows:
 
-```python
+```yaml
 "model": "gpt2", # model name, used for logging
 "out_dir": 'out',
-"eval_interval": 2000,
+"eval_interval": 1000,
 "log_interval": 1,
-"eval_iters": 200,
+"eval_iters": 200,   # number of iterations to evaluate for; -1 means all
 "eval_only": False, # if True, script exits right after the first eval
 "always_save_checkpoint": True, # if True, always save a checkpoint after each eval
 "init_from": 'scratch', # 'scratch' or 'resume' or 'gpt2*'
@@ -30,8 +30,11 @@ The training configuration is managed through a YAML file. The default configura
 "wandb_run_name": 'gpt2',   # 'run' + str(time.time())
 # data
 "dataset": 'openwebtext',
-"gradient_accumulation_steps": 5 * 8,   # used to simulate larger batch sizes
-"batch_size": 12,   # if gradient_accumulation_steps > 1, this is the micro-batch size
+"gradient_accumulation_steps": 20,   # used to simulate larger batch sizes 
+                                    # in local device (CPU or GPU)
+"batch_size": 12,          # if "gradient_accumulation_steps" is set, this is the per-GPU micro-batch size
+"eval_batch_size": 12,     # batch size for validation set; 
+                           # This batch size should be the same across all processes
 "block_size": 1024, # context length
 "vocab_size": None, # DO NOT SET MANUALLY, will be inferred from the dataset
 # model
@@ -41,7 +44,7 @@ The training configuration is managed through a YAML file. The default configura
 "dropout": 0.0, # for pretraining 0 is good, for finetuning try 0.1+
 "bias": False,  # do we use bias inside LayerNorm and Linear layers?
 # training
-"num_epochs": 1,   # number of epochs to train for
+"num_epochs": 1,    # number of epochs to train for
 # adamw optimizer
 "learning_rate": 6e-4,  # max learning rate
 "weight_decay": 1e-1,
@@ -52,15 +55,18 @@ The training configuration is managed through a YAML file. The default configura
 "decay_lr": True,   # whether to decay the learning rate
 "warmup_iters": 2000,   # how many steps to warm up for
 "lr_decay_iters": None,     # DO NOT SET MANUALLY, will be set automatically;
-                            # should be ~= max_iters per Chinchilla
+                           # should be ~= max_iters per Chinchilla
 "min_lr": 6e-5, # minimum learning rate, should be ~= learning_rate/10 per Chinchilla
-# DDP settings
+# Distributed training settings
 "backend": 'nccl',  # 'nccl', 'gloo', etc. 'nccl' for NVLink and 'gloo' for 'PCI-e' communication
+"sharding_strategy": 'full_shard',  # 'full_shard': Parameters, gradients, and optimizer states are sharded
+                                    # 'no_shard': Reduced to DDP with no sharding
 # system
 "device": 'cuda',   # examples: 'cpu', 'cuda', 'cuda:0', 'cuda:1' etc., or try 'mps' on macbooks. 
-                    # Only use for single GPU training. For multi-GPU training, override with DDP. 
+                  # Only use for single GPU training. For multi-GPU training, override with DDP. 
 "dtype": 'bfloat16' if torch.cuda.is_available() and torch.cuda.is_bf16_supported() else 'float16', # 'float32', 'bfloat16', or 'float16', the latter will auto implement a GradScaler
-"compile": True    # use PyTorch 2.0 to compile the model to be faster; 
+"compile": False    # use PyTorch 2.0 to compile the model to be faster; 
+                  # Disabled for FSDP
 ```
 
 You can override the default configuration with an additional YAML file. For example, `./config/shakespear_char.yaml`:

@@ -164,7 +164,6 @@ def set_fsdp_config(config):
     mp_policy = None
     warpping_policy = None
 
-    # TODO: Allow a more customizable mixed precision training
     bf16_ready = bfloat_support()
     if bf16_ready:
         print_color(f"bf16 ready (CUDA: {torch.version.cuda}, NCCL: {nccl.version()}) for FSDP", 'yellow')
@@ -174,6 +173,7 @@ def set_fsdp_config(config):
         # mixed precision training with FSDP
         mp_policy = MixedPrecisionPolicies.bfSixteen
     else:
+        # XXX: can be unstable as we calc with fp32 but update with fp16
         mp_policy = MixedPrecisionPolicies.bfSixteen_working
 
     # wrapping policy
@@ -233,7 +233,6 @@ def initialize_model(model_args, init_from, out_dir, device, compile_model=True)
 
 @torch.no_grad()
 def estimate_loss(model, eval_iters, config, val_dataloader, dist_training):
-    # FIXME: fix the evaluation for FSDP
     model.eval()
 
     eval_iters = len(val_dataloader) if eval_iters == -1 else eval_iters
@@ -600,6 +599,15 @@ def main():
                 loss = loss / config['gradient_accumulation_steps'] # scale the loss to account for gradient accumulation
                                                                     # normalize the gradient under the hood
                 loss.backward()
+                if master_process:
+                    if (iter_num + 1) % config['gradient_accumulation_steps'] != 0:
+                        print_color("no grad sync", 'red')
+                    else:
+                        print_color("grad sync", 'green')
+                    for name, param in model.named_parameters():
+                        if param.grad is not None:
+                            print(f"{name} has grad {param.grad.norm().item()}")
+                            break
             if (iter_num + 1) % config['gradient_accumulation_steps'] == 0:
                 # clip the gradients if necessary
                 if config['grad_clip'] != 0.0:
@@ -608,6 +616,7 @@ def main():
                     else:
                         torch.nn.utils.clip_grad_norm_(model.parameters(), config['grad_clip'])
                 optimizer.step()
+                exit(0)
                 # flush the gradients as soon as we can, no need for this memory anymore
                 optimizer.zero_grad(set_to_none=True)
 
