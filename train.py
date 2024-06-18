@@ -541,19 +541,19 @@ def main():
                             "mfu": running_mfu * 100,
                         })
                 
-                    if val_loss < best_val_loss or config['always_save_checkpoint']:
-                        best_val_loss = val_loss
-                        if iter_num > 0:
-                            
-                            # save the checkpoint
-                            if dist_training:
-                                save_policy = FullStateDictConfig(offload_to_cpu=True, rank0_only=True)
-                                with FSDP.state_dict_type(
-                                    model, StateDictType.FULL_STATE_DICT, save_policy
-                                ):
-                                    cpu_state = model.state_dict()
+                if val_loss < best_val_loss or config['always_save_checkpoint']:
+                    best_val_loss = val_loss
+                    if iter_num > 0:
+                        
+                        # save the checkpoint
+                        if dist_training:
+                            save_policy = FullStateDictConfig(offload_to_cpu=True, rank0_only=True)
+                            with FSDP.state_dict_type(
+                                model, StateDictType.FULL_STATE_DICT, save_policy
+                            ):
+                                cpu_state = model.state_dict()
 
-
+                            if master_process:
                                 checkpoint = {
                                     'model': cpu_state,
                                     'optimizer': optimizer.state_dict(),
@@ -568,21 +568,21 @@ def main():
                                     str(iter_num) + "-" + str(epoch) + "-" + str(round(val_loss.item(), 4)) + ".pt"
                                 )
                                 torch.save(cpu_state, os.path.join(config['out_dir'], currEpoch))
-                            else:
-                                checkpoint = {
-                                    'model': raw_model.state_dict(),
-                                    'optimizer': optimizer.state_dict(),
-                                    'model_args': model_args,
-                                    'iter_num': iter_num,
-                                    'best_val_loss': best_val_loss,
-                                    'config': config,
-                                }
+                        else:
+                            checkpoint = {
+                                'model': raw_model.state_dict(),
+                                'optimizer': optimizer.state_dict(),
+                                'model_args': model_args,
+                                'iter_num': iter_num,
+                                'best_val_loss': best_val_loss,
+                                'config': config,
+                            }
 
-                                print(f"saving checkpoint to {config['out_dir']}")
-                                currEpoch = (
-                                    str(iter_num) + "-" + str(epoch) + "-" + str(round(val_loss.item(), 4)) + ".pt"
-                                )
-                                torch.save(checkpoint, os.path.join(config['out_dir'], currEpoch))
+                            print(f"saving checkpoint to {config['out_dir']}")
+                            currEpoch = (
+                                str(iter_num) + "-" + str(epoch) + "-" + str(round(val_loss.item(), 4)) + ".pt"
+                            )
+                            torch.save(checkpoint, os.path.join(config['out_dir'], currEpoch))
                                 
             if iter_num == 0 and config['eval_only']:
                 break
