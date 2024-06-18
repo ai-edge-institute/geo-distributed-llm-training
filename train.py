@@ -599,15 +599,6 @@ def main():
                 loss = loss / config['gradient_accumulation_steps'] # scale the loss to account for gradient accumulation
                                                                     # normalize the gradient under the hood
                 loss.backward()
-                if master_process:
-                    if (iter_num + 1) % config['gradient_accumulation_steps'] != 0:
-                        print_color("no grad sync", 'red')
-                    else:
-                        print_color("grad sync", 'green')
-                    for name, param in model.named_parameters():
-                        if param.grad is not None:
-                            print(f"{name} has grad {param.grad.norm().item()}")
-                            break
             if (iter_num + 1) % config['gradient_accumulation_steps'] == 0:
                 # clip the gradients if necessary
                 if config['grad_clip'] != 0.0:
@@ -616,7 +607,6 @@ def main():
                     else:
                         torch.nn.utils.clip_grad_norm_(model.parameters(), config['grad_clip'])
                 optimizer.step()
-                exit(0)
                 # flush the gradients as soon as we can, no need for this memory anymore
                 optimizer.zero_grad(set_to_none=True)
 
