@@ -175,3 +175,9 @@ out-shakespeare-char/
 
 # IBM Cluster Job Logs
 job_output/
+
+# PyTorch model checkpoints
+*.pt
+
+# logs
+*.log

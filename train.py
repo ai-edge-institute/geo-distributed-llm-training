@@ -377,7 +377,7 @@ def main():
         "dataset": 'openwebtext',
         # "gradient_accumulation_steps": 1,   # used to simulate larger batch sizes 
         #                                     # in local device (CPU or GPU)
-        "batch_size": 64,           # XXX: Can we have different batch sizes for different processes?
+        "batch_size": 12,           # XXX: Can we have different batch sizes for different processes?
         "eval_batch_size": 12,     # batch size for validation set; 
                                     # This batch size should be the same across all processes
         "block_size": 1024, # context length
@@ -434,7 +434,6 @@ def main():
     print_color(config, 'yellow')
 
     # Initial distributed training setup, currently using DDP only
-    # TODO: Implement FSDP
     dist_training = int(os.environ.get('RANK', -1)) != -1     # check if we are training distributedly
     if dist_training:
         dist_rank, dist_local_rank, dist_world_size, device = initialize_training(config['backend'])
@@ -510,6 +509,10 @@ def main():
             f"| num_steps_per_epoch {len(train_loader)} "
             )
         for batch_idx, (X, Y) in enumerate(train_loader):
+            if iter_num == 0:
+                very_first_iter_start_time_ms = (time.time() - t0) * 1000
+                print_color(f"Time to start the very first iteration: {very_first_iter_start_time_ms:.2f}ms", 'yellow')
+                logger.info(f"Time to start the very first iteration: {very_first_iter_start_time_ms:.2f}ms")
             if device_type == 'cuda':
                 # pin arrays x,y, which allows us to move them to GPU asynchronously (non_blocking=True)
                 X, Y = X.to(device, non_blocking=True), Y.to(device, non_blocking=True)
