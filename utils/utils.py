@@ -25,7 +25,7 @@ def update_default_configs(default_config, yaml_config):
                 except ValueError:
                     # If conversion fails, raise an error
                     raise ValueError(f"Cannot convert value '{value}' to type {default_value_type} for key '{key}'")
-            elif not isinstance(value, default_value_type):
+            elif default_config[key] is not None and not isinstance(value, default_value_type):
                 # If the types are incompatible, raise an error
                 raise TypeError(f"Expected value of type {default_value_type} for key '{key}', but got {type(value)}")
             

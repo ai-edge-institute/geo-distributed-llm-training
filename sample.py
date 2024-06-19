@@ -11,23 +11,39 @@ from model.gpt2 import GPT
 from model.gpt2 import GPTConfig
 import argparse
 from utils.utils import load_yaml_config, update_default_configs, print_color
+import glob
+
+def get_latest_pt_file(directory):
+    # Get a list of all .pt files in the given directory
+    pt_files = glob.glob(os.path.join(directory, '*.pt'))
+    
+    # Check if there are any .pt files in the directory
+    if not pt_files:
+        return None
+    
+    # Get the latest .pt file based on the modification time
+    latest_file = max(pt_files, key=os.path.getmtime)
+    
+    return latest_file
 
 def parse_arguments():
     parser = argparse.ArgumentParser(description="Train a GPT model.")
-    parser.add_argument('--config', type=str, default='config.yaml', help='Path to the YAML configuration file.')
+    parser.add_argument('--config', type=str, help='Path to the YAML configuration file.')
     args = parser.parse_args()
 
     return args
 
 config = {
     'init_from': 'resume',    # either 'resume' (from an out_dir) or a gpt2 variant (e.g. 'gpt2-xl')
-    'checkpoint_path': 'out/checkpoint.pt',         # ignored if init_from is not 'resume'
+    'checkpoint_folder': 'out',                     # folder containing the checkpoint file
+    'checkpoint_path': None,         # ignored if init_from is not 'resume'
+                                                    # if not provided, will use the latest .pt file in the folder
     'start': "\n",            # or "<|endoftext|>" or etc. Can also specify a file, use as: "FILE:prompt.txt"
     'num_samples': 10,        # number of samples to draw
     'max_new_tokens': 500,    # number of tokens generated in each sample
     'temperature': 0.8,       # 1.0 = no change, < 1.0 = less random, > 1.0 = more random, in predictions
     'top_k': 200,             # retain only the top_k most likely tokens, clamp others to have 0 probability
-    'seed': 1337,
+    'seed': 1024,
     'device': 'cuda',         # examples: 'cpu', 'cuda', 'cuda:0', 'cuda:1', etc.
     'dtype': 'bfloat16' if torch.cuda.is_available() and torch.cuda.is_bf16_supported() else 'float16', # 'float32' or 'bfloat16' or 'float16'
     'compile': False          # use PyTorch 2.0 to compile the model to be faster
@@ -37,8 +53,6 @@ args = parse_arguments()
 # Load and merge YAML configuration if provided
 yaml_config = load_yaml_config(args.config)
 config = update_default_configs(config, yaml_config)
-
-
 
 torch.manual_seed(config['seed'])
 torch.cuda.manual_seed(config['seed'])
@@ -50,9 +64,16 @@ ctx = nullcontext() if device_type == 'cpu' else torch.amp.autocast(device_type=
 
 # model
 if config['init_from'] == 'resume':
-    # init from a model saved in a specific directory
-    ckpt_path = config['checkpoint_path']
+    # init from a model saved in a specific directory or file
+    if config['checkpoint_path'] is not None:
+        ckpt_path = config['checkpoint_path']
+    else:
+        ckpt_path = get_latest_pt_file(config['checkpoint_folder'])
+        if ckpt_path is None:
+            raise ValueError(f"No .pt files found in the directory: {config['checkpoint_folder']}")
+    print_color(f"Loading checkpoint from {ckpt_path}...", 'yellow')
     checkpoint = torch.load(ckpt_path, map_location=config['device'])
+
     gptconf = GPTConfig(**checkpoint['model_args'])
     model = GPT(gptconf)
     state_dict = checkpoint['model']
