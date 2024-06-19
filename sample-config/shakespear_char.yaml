@@ -1,0 +1,4 @@
+# YAML config file for running the sampling
+
+checkpoint_path: 'out/32000-0-4.0576.pt'
+device: 'cuda'

@@ -8,17 +8,41 @@ import wandb
 os.environ['WANDB_MODE'] = 'offline' # disable wandb syncing and avoid prompting for login
 from contextlib import nullcontext
 import logging
+from tqdm import tqdm
+import inspect
 
 import torch
-from torch.nn.parallel import DistributedDataParallel as DDP
-from torch.distributed import init_process_group, destroy_process_group
 
 from torch.utils.data import Dataset, DataLoader
 from torch.utils.data.distributed import DistributedSampler
 
 from model.gpt2 import GPT
 from model.gpt2 import GPTConfig as ModelConfig
-from utility import load_yaml_config, update_default_configs, print_color
+from model.gpt2 import CausalSelfAttention, MLP
+from utils.utils import load_yaml_config, update_default_configs, print_color
+
+# Distributed Training Functions
+# DistributedDataParallel
+from torch.nn.parallel import DistributedDataParallel as DDP
+import torch.distributed as dist
+from torch.distributed import init_process_group, destroy_process_group
+import torch.cuda.nccl as nccl
+# FSDP
+from torch.distributed.fsdp import (
+    FullyShardedDataParallel as FSDP,
+    MixedPrecision,
+    BackwardPrefetch,
+    ShardingStrategy,
+    FullStateDictConfig,
+    StateDictType,
+)
+from torch.distributed.fsdp.wrap import (
+    ModuleWrapPolicy,
+    transformer_auto_wrap_policy,
+    enable_wrap,
+    wrap,
+)
+from utils.fsdp_utils import bfloat_support, MixedPrecisionPolicies
 
 class TextDataset(Dataset):
     def __init__(self, file_path, block_size):
@@ -34,7 +58,8 @@ class TextDataset(Dataset):
         y = torch.from_numpy(self.data[idx+1:idx+1+self.block_size].astype(np.int64))
         return x, y
     
-def init_dataloader(config, ddp):
+def init_dataloader(config, dist_training):
+    # TODO: We can make this more general by allowing different process with diff. batch sizes
     data_dir = os.path.join('data', config['dataset'])
     train_file_path = os.path.join(data_dir, 'train.bin')
     val_file_path = os.path.join(data_dir, 'val.bin')
@@ -43,32 +68,43 @@ def init_dataloader(config, ddp):
     train_dataset = TextDataset(train_file_path, config['block_size'])
     val_dataset = TextDataset(val_file_path, config['block_size'])
 
+    rank = int(os.environ.get('RANK', -1))
+    world_size = int(os.environ.get('WORLD_SIZE', -1))
+
     # Create samplers
-    train_sampler = DistributedSampler(train_dataset) if ddp else None
-    val_sampler = DistributedSampler(val_dataset) if ddp else None
+    if dist_training:
+        assert rank != -1 and world_size != -1
+        # For training, each rank trains on the whole dataset
+        train_sampler = DistributedSampler(train_dataset, shuffle=True)
+        # For validation, the valid dataset is split among the ranks
+        val_sampler = DistributedSampler(val_dataset, rank=rank, num_replicas=world_size, shuffle=True)
+    else:
+        train_sampler, val_sampler = None, None
 
     # Create data loaders
     device = config['device']
     device_type = 'cuda' if 'cuda' in device else 'cpu'
     if device_type == 'cuda':
         train_loader = DataLoader(train_dataset, batch_size=config['batch_size'], shuffle=(train_sampler is None), sampler=train_sampler, 
-                                pin_memory=True)
-        val_loader = DataLoader(val_dataset, batch_size=config['batch_size'], shuffle=(val_sampler is None), sampler=val_sampler, 
-                                pin_memory=True)
+                                pin_memory=True, num_workers=2, persistent_workers=True)
+        val_loader = DataLoader(val_dataset, batch_size=config['eval_batch_size'], shuffle=(val_sampler is None), sampler=val_sampler, 
+                                pin_memory=True, num_workers=2, persistent_workers=True)
     else:
-        train_loader = DataLoader(train_dataset, batch_size=config['batch_size'], shuffle=(train_sampler is None), sampler=train_sampler)
-        val_loader = DataLoader(val_dataset, batch_size=config['batch_size'], shuffle=True, sampler=val_sampler)
+        train_loader = DataLoader(train_dataset, batch_size=config['batch_size'], shuffle=(train_sampler is None), sampler=train_sampler, 
+                                  persistent_workers=True)
+        val_loader = DataLoader(val_dataset, batch_size=config['batch_size'], shuffle=False, sampler=val_sampler, 
+                                persistent_workers=True)
 
     return train_loader, val_loader
 
 def parse_arguments():
     parser = argparse.ArgumentParser(description="Train a GPT model.")
-    parser.add_argument('--config', type=str, default='config.yaml', help='Path to the YAML configuration file.')
+    parser.add_argument('--config', type=str, help='Path to the YAML configuration file.')
     args = parser.parse_args()
 
     return args
 
-def initialize_ddp(backend):
+def initialize_training(backend):
     """
     Initialize the Distributed Data Parallel (DDP) environment.
 
@@ -86,34 +122,66 @@ def initialize_ddp(backend):
     init_process_group(backend=backend)
 
     # Retrieve the unique global rank of the process from the environment variable
-    ddp_rank = int(os.environ['RANK'])
+    dist_rank = int(os.environ['RANK'])
 
     # Retrieve the local rank (GPU no. in local node) of the process on the node from the environment variable
-    ddp_local_rank = int(os.environ['LOCAL_RANK'])
+    dist_local_rank = int(os.environ['LOCAL_RANK'])
 
     # Retrieve the total number of processes from the environment variable
-    ddp_world_size = int(os.environ['WORLD_SIZE'])
+    dist_world_size = int(os.environ['WORLD_SIZE'])
 
     # Determine the CUDA device to be used by this process based on the local rank
-    device = f'cuda:{ddp_local_rank}'
+    device = f'cuda:{dist_local_rank}'
 
     # Set the CUDA device for this process
     torch.cuda.set_device(device)
 
-    return ddp_rank, ddp_local_rank, ddp_world_size, device
+    return dist_rank, dist_local_rank, dist_world_size, device
 
-def setup_master_process(ddp_rank):
+def setup_master_process(dist_rank):
     # Determine if the current process is the master process.
-    master_process = ddp_rank == 0  # Check if this is the master process
-    seed_offset = ddp_rank  # Set random seed offset based on the global rank
+    master_process = dist_rank == 0  # Check if this is the master process
+    seed_offset = dist_rank  # Set random seed offset based on the global rank
     return master_process, seed_offset
 
 def setup_single_process():
     # Setup for a single-process (non-distributed) training.
     master_process = True  # Single process is always the master
     seed_offset = 0  # Random seed offset is 0
-    ddp_world_size = 1  # World size is 1 for single-process training
-    return master_process, seed_offset, ddp_world_size
+    dist_world_size = 1  # World size is 1 for single-process training
+    return master_process, seed_offset, dist_world_size
+
+def set_fsdp_config(config):
+    # FSDP configuration
+
+    if config['sharding_strategy'] == 'full_shard':
+        model_sharding_strategy = ShardingStrategy.FULL_SHARD
+    elif config['sharding_strategy'] == 'no_shard':
+        model_sharding_strategy = ShardingStrategy.NO_SHARD
+    else:
+        raise ValueError("Unknown sharding strategy")
+    
+    mp_policy = None
+    warpping_policy = None
+
+    bf16_ready = bfloat_support()
+    if bf16_ready:
+        print_color(f"bf16 ready (CUDA: {torch.version.cuda}, NCCL: {nccl.version()}) for FSDP", 'yellow')
+    else:
+        print(f"bf16 not ready (CUDA: {torch.version.cuda}, NCCL: {nccl.version()}), falling back to float32 computation", 'yellow')
+    if bf16_ready:
+        # mixed precision training with FSDP
+        mp_policy = MixedPrecisionPolicies.bfSixteen
+    else:
+        # XXX: can be unstable as we calc with fp32 but update with fp16
+        mp_policy = MixedPrecisionPolicies.bfSixteen_working
+
+    # wrapping policy
+    # TODO: CPU offloading
+    wrapping_policy = ModuleWrapPolicy({CausalSelfAttention, MLP})
+
+    return model_sharding_strategy, mp_policy, wrapping_policy
+    
 
 def initialize_model(model_args, init_from, out_dir, device, compile_model=True):
     if init_from == 'scratch':
@@ -164,30 +232,102 @@ def initialize_model(model_args, init_from, out_dir, device, compile_model=True)
     return model, checkpoint if init_from == 'resume' else None
 
 @torch.no_grad()
-def estimate_loss(model, eval_iters, ctx, config, train_loader, val_dataloader):
-    out = {}
+def estimate_loss(model, eval_iters, config, val_dataloader, dist_training):
     model.eval()
 
-    device = config['device']
-    device_type = 'cuda' if 'cuda' in device else 'cpu'
-    for split in ['train', 'val']:
-        losses = torch.zeros(eval_iters)
-        dataloader = train_loader if split == 'train' else val_dataloader
-        for batch_idx, (X, Y) in enumerate(dataloader):
-            if batch_idx >= eval_iters:
-                break
-            if device_type == 'cuda':
-                # pin arrays x,y, which allows us to move them to GPU asynchronously (non_blocking=True)
-                X, Y = X.to(device, non_blocking=True), Y.to(device, non_blocking=True)
-            else:
-                X, Y = X.to(device), Y.to(device)
+    eval_iters = len(val_dataloader) if eval_iters == -1 else eval_iters
 
-            with ctx:
+    device_type = 'cuda' if 'cuda' in config['device'] else 'cpu'
+    losses = torch.zeros(3).to(config['device'])
+
+    if dist_training:
+        local_rank = int(os.environ.get('LOCAL_RANK', -1))
+        rank = int(os.environ.get('RANK', -1))
+        world_size = int(os.environ.get('WORLD_SIZE', -1))
+
+        assert local_rank != -1 and rank != -1 and world_size != -1, "Rank information not found"
+
+        if rank == 0:
+            inner_pbar = tqdm(
+                range(eval_iters), colour="green", desc="Validation Epoch"
+            )
+
+        with torch.no_grad():
+            for batch_idx, (X, Y) in tqdm(enumerate(val_dataloader)):
+                if batch_idx >= eval_iters:
+                    break
+                assert device_type == 'cuda', "Distributed training should be done on GPU"
+                # pin arrays x,y, which allows us to move them to GPU asynchronously (non_blocking=True)
+                X, Y = X.to(config['device'], non_blocking=True), Y.to(config['device'], non_blocking=True)
+
                 logits, loss = model(X, Y)
-            losses[batch_idx] = loss.item()
-        out[split] = losses.mean()
+
+                losses[0] += loss.item() # summing up batch loss
+                losses[1] += 1           # count steps
+
+                if rank == 0:
+                    inner_pbar.update(1)
+        
+        dist.all_reduce(losses, op=dist.ReduceOp.SUM)   # use all_reduce to sum the losses across all processes
+        val_loss = losses[0] / losses[1]
+        if rank == 0:
+            inner_pbar.close()
+            print(f"Validation Loss: {val_loss:.4f}")
+    else:
+        if rank == 0:
+            inner_pbar = tqdm.tqdm(
+                range(eval_iters), colour="green", desc="Validation Epoch"
+            )
+            with torch.no_grad():
+                for batch_idx, (X, Y) in tqdm(enumerate(val_dataloader)):
+                    if batch_idx >= eval_iters:
+                        break
+
+                    if device_type == 'cuda':
+                        # pin arrays x,y, which allows us to move them to GPU asynchronously (non_blocking=True)
+                        X, Y = X.to(config['device'], non_blocking=True), Y.to(config['device'], non_blocking=True)
+                    else:
+                        X, Y = X.to(config['device']), Y.to(config['device'])
+
+                    logits, loss = model(X, Y)
+                    losses[0] += loss.item() # summing up batch loss
+                    losses[1] += 1           # count steps
+
+                    inner_pbar.update(1)
+            
+            val_loss = losses[0] / losses[1]
+            inner_pbar.close()
+            print(f"Validation Loss: {val_loss:.4f}")
+    
     model.train()
-    return out
+
+    return val_loss
+
+def configure_optimizers(model, weight_decay, learning_rate, betas, device_type):
+    # start with all of the candidate parameters
+    param_dict = {pn: p for pn, p in model.named_parameters()}
+    # filter out those that do not require grad
+    param_dict = {pn: p for pn, p in param_dict.items() if p.requires_grad}
+    # create optim groups. Any parameters that is 2D will be weight decayed, otherwise no.
+    # i.e. all weight tensors in matmuls + embeddings decay, all biases and layernorms don't.
+    decay_params = [p for n, p in param_dict.items() if p.dim() >= 2]
+    nodecay_params = [p for n, p in param_dict.items() if p.dim() < 2]
+    optim_groups = [
+        {'params': decay_params, 'weight_decay': weight_decay},
+        {'params': nodecay_params, 'weight_decay': 0.0}
+    ]
+    num_decay_params = sum(p.numel() for p in decay_params)
+    num_nodecay_params = sum(p.numel() for p in nodecay_params)
+    print(f"num decayed parameter tensors: {len(decay_params)}, with {num_decay_params:,} parameters")
+    print(f"num non-decayed parameter tensors: {len(nodecay_params)}, with {num_nodecay_params:,} parameters")
+    # Create AdamW optimizer and use the fused version if it is available
+    fused_available = 'fused' in inspect.signature(torch.optim.AdamW).parameters
+    use_fused = fused_available and device_type == 'cuda'
+    extra_args = dict(fused=True) if use_fused else dict()
+    optimizer = torch.optim.AdamW(optim_groups, lr=learning_rate, betas=betas, **extra_args)
+    print(f"using fused AdamW: {use_fused}")
+
+    return optimizer
 
 # learning rate decay scheduler (cosine with warmup), based on nanoGPT
 def get_lr(iter_num, warmup_iters, learning_rate, lr_decay_iters, min_lr):
@@ -222,9 +362,9 @@ def main():
     config = {
         "model": "gpt2", # model name, used for logging
         "out_dir": 'out',
-        "eval_interval": 2000,
+        "eval_interval": 1000,
         "log_interval": 1,
-        "eval_iters": 200,
+        "eval_iters": 200,   # number of iterations to evaluate for; -1 means all
         "eval_only": False, # if True, script exits right after the first eval
         "always_save_checkpoint": True, # if True, always save a checkpoint after each eval
         "init_from": 'scratch', # 'scratch' or 'resume' or 'gpt2*'
@@ -234,9 +374,12 @@ def main():
         "wandb_run_name": 'gpt2',   # 'run' + str(time.time())
         # data
         "dataset": 'openwebtext',
-        "gradient_accumulation_steps": 1,   # used to simulate larger batch sizes 
+        "gradient_accumulation_steps": 20,   # used to simulate larger batch sizes 
                                             # in local device (CPU or GPU)
-        "batch_size": 12,   # if gradient_accumulation_steps > 1, this is the micro-batch size
+        "batch_size": 12,           # XXX: Can we have different batch sizes for different processes?
+                                    # if "gradient_accumulation_steps" is set, this is the per-GPU micro-batch size
+        "eval_batch_size": 12,     # batch size for validation set; 
+                                    # This batch size should be the same across all processes
         "block_size": 1024, # context length
         "vocab_size": None, # DO NOT SET MANUALLY, will be inferred from the dataset
         # model
@@ -246,7 +389,8 @@ def main():
         "dropout": 0.0, # for pretraining 0 is good, for finetuning try 0.1+
         "bias": False,  # do we use bias inside LayerNorm and Linear layers?
         # training
-        "num_epochs": 1,   # number of epochs to train for
+        "num_epochs": 1,    # number of epochs to train for
+                            # FIXME: iters. per epoch can be different when batch size is different across processes
         # adamw optimizer
         "learning_rate": 6e-4,  # max learning rate
         "weight_decay": 1e-1,
@@ -259,13 +403,17 @@ def main():
         "lr_decay_iters": None,     # DO NOT SET MANUALLY, will be set automatically;
                                     # should be ~= max_iters per Chinchilla
         "min_lr": 6e-5, # minimum learning rate, should be ~= learning_rate/10 per Chinchilla
-        # DDP settings
+        # Distributed training settings
         "backend": 'nccl',  # 'nccl', 'gloo', etc. 'nccl' for NVLink and 'gloo' for 'PCI-e' communication
+        "sharding_strategy": 'full_shard',  # 'full_shard': Parameters, gradients, and optimizer states are sharded
+                                            # 'no_shard': Reduced to DDP with no sharding
+                                            # TODO: support more sharding strategies https://pytorch.org/docs/stable/_modules/torch/distributed/fsdp/api.html#ShardingStrategy
         # system
         "device": 'cuda',   # examples: 'cpu', 'cuda', 'cuda:0', 'cuda:1' etc., or try 'mps' on macbooks. 
                             # Only use for single GPU training. For multi-GPU training, override with DDP. 
         "dtype": 'bfloat16' if torch.cuda.is_available() and torch.cuda.is_bf16_supported() else 'float16', # 'float32', 'bfloat16', or 'float16', the latter will auto implement a GradScaler
-        "compile": True    # use PyTorch 2.0 to compile the model to be faster; 
+        "compile": False    # use PyTorch 2.0 to compile the model to be faster; 
+                            # Disabled for FSDP
     }
 
     # Load and merge YAML configuration if provided
@@ -286,17 +434,16 @@ def main():
     print_color(config, 'yellow')
 
     # Initial distributed training setup, currently using DDP only
-    # @TODO: Implement FSDP
-    ddp = int(os.environ.get('RANK', -1)) != -1     # check if we are training distributedly
-    if ddp:
-        ddp_rank, ddp_local_rank, ddp_world_size, device = initialize_ddp(config['backend'])
-        master_process, seed_offset = setup_master_process(ddp_rank)
+    dist_training = int(os.environ.get('RANK', -1)) != -1     # check if we are training distributedly
+    if dist_training:
+        dist_rank, dist_local_rank, dist_world_size, device = initialize_training(config['backend'])
+        master_process, seed_offset = setup_master_process(dist_rank)
         config["device"] = device   # override the device with the DDP device
     else:
-        master_process, seed_offset, ddp_world_size = setup_single_process()
+        master_process, seed_offset, dist_world_size = setup_single_process()
         device = config['device']
 
-    config['tokens_per_iter'] = config['gradient_accumulation_steps'] * ddp_world_size * config['batch_size'] * config['block_size']
+    config['tokens_per_iter'] = config['gradient_accumulation_steps'] * dist_world_size * config['batch_size'] * config['block_size']
     print(f"tokens per iteration will be: {config['tokens_per_iter']:,}")
 
     if master_process:
@@ -304,20 +451,21 @@ def main():
         os.makedirs(config['out_dir'], exist_ok=True)
     torch.manual_seed(1337 + seed_offset)   # fix the random seed based on ranking
 
-    # Enable faster training with mixed precision
-    torch.backends.cuda.matmul.allow_tf32 = True # allow tf32 on matmul
-    torch.backends.cudnn.allow_tf32 = True # allow tf32 on cudnn 
-    device_type = 'cuda' if 'cuda' in device else 'cpu'
-    ptdtype = {'float32': torch.float32, 'bfloat16': torch.bfloat16, 'float16': torch.float16}[config['dtype']]
-    # When training on GPU, use automatic mixed precision (AMP) to speed up training
-    ctx = nullcontext() if device_type == 'cpu' else torch.amp.autocast(device_type=device_type, dtype=ptdtype)
-
+    # Set up the configuration for FSDP
+    # TODO: support more diverse configurations
+    # Including:
+    # - Sharding Strategy
+    # - Mixed Precision Policy
+    # - Wrapping Policy
+    if dist_training:
+        model_sharding_strategy, mp_policy, wrapping_policy = set_fsdp_config(config)
+    
     if config['wandb_log'] and master_process:
         wandb.init(project=config['wandb_project'], name=config['wandb_run_name'], config=config)
     logger = create_logger(config['out_dir'], config)
 
     # Initialize DataLoader
-    train_loader, val_loader = init_dataloader(config, ddp)
+    train_loader, val_loader = init_dataloader(config, dist_training)
     max_iters = len(train_loader) * config['num_epochs']
     config['lr_decay_iters'] = max_iters  # set the lr decay iters based on the max iters
 
@@ -327,35 +475,45 @@ def main():
                       bias=config['bias'], vocab_size=config['vocab_size'], dropout=config['dropout'])
     model, checkpoint = initialize_model(model_args, config['init_from'], config['out_dir'], device, config['compile'])
     
-    # Initialize a GradScaler. If enabled=False scaler is a no-op
-    scaler = torch.cuda.amp.GradScaler(enabled=(config['dtype'] == 'float16'))
-
-    # Optimizer
-    optimizer = model.configure_optimizers(config['weight_decay'], config['learning_rate'], (config['beta1'], config['beta2']), device_type)
+    # Wrap model into FSDP container if training distributedly
+    if dist_training:
+        model = FSDP(
+                    model,
+                    sharding_strategy=model_sharding_strategy,
+                    auto_wrap_policy=wrapping_policy,
+                    mixed_precision=mp_policy,
+                    device_id=device
+                )
+        
+    # Optimizer must be created after the model is wrapped with FSDP
+    device_type = 'cuda' if 'cuda' in device else 'cpu'
+    optimizer = configure_optimizers(model, config['weight_decay'], config['learning_rate'], (config['beta1'], config['beta2']), device_type)
     if checkpoint is not None:  # if resuming training
         optimizer.load_state_dict(checkpoint['optimizer'])
     checkpoint = None # free up memory
-    
-    # Wrap model into DDP container if training distributedly
-    if ddp:
-        model = DDP(model, device_ids=[ddp_local_rank])
 
     # Training loop
-    print_color("starting training...", 'yellow')
     t0 = time.time()
     iter_num, running_mfu = 0, -1.0
     best_val_loss = 1e9
     if checkpoint is not None:
         iter_num = checkpoint['iter_num']
         best_val_loss = checkpoint['best_val_loss']
-    raw_model = model.module if ddp else model  # unwrap DDP container if needed
+    raw_model = model.module if dist_training else model  # unwrap DDP container if needed
 
+    model.train()
+    optimizer.zero_grad(set_to_none=True)
+    print_color("starting training...", 'yellow')
     for epoch in range(config['num_epochs']):
         logger.info(
             f"epoch {epoch:05d} "
             f"| num_steps_per_epoch {len(train_loader)} "
             )
         for batch_idx, (X, Y) in enumerate(train_loader):
+            if iter_num == 0:
+                very_first_iter_start_time_ms = (time.time() - t0) * 1000
+                print_color(f"Time to start the very first iteration: {very_first_iter_start_time_ms:.2f}ms", 'yellow')
+                logger.info(f"Time to start the very first iteration: {very_first_iter_start_time_ms:.2f}ms")
             if device_type == 'cuda':
                 # pin arrays x,y, which allows us to move them to GPU asynchronously (non_blocking=True)
                 X, Y = X.to(device, non_blocking=True), Y.to(device, non_blocking=True)
@@ -368,69 +526,89 @@ def main():
                 param_group['lr'] = lr
 
             # evaluate the loss on train/val sets and write checkpoints
-            if iter_num % config['eval_interval'] == 0 and master_process:
-                losses = estimate_loss(model, config['eval_iters'], ctx, config, train_loader, val_loader)
-                print(
-                            f"epoch {epoch:05d} "
-                            f"| step {iter_num:010d} "
-                            f"| train loss {losses['train']:.4f} "
-                            f"| val loss {losses['val']:.4f}"
-                        )
-                logger.info(
-                            f"epoch {epoch:05d} "
-                            f"| step {iter_num:010d} "
-                            f"| train loss {losses['train']:.4f} "
-                            f"| val loss {losses['val']:.4f}"
-                        )
-                if config['wandb_log']:
-                    wandb.log({
-                        "iter": iter_num,
-                        "train/loss": losses['train'],
-                        "val/loss": losses['val'],
-                        "lr": lr,
-                        "mfu": running_mfu * 100,
-                    })
-                if losses['val'] < best_val_loss or config['always_save_checkpoint']:
-                    best_val_loss = losses['val']
+            if iter_num % config['eval_interval'] == 0:
+                val_loss = estimate_loss(model, config['eval_iters'], config, val_loader, dist_training)
+                if master_process:
+                    print(
+                                f"epoch {epoch:05d} "
+                                f"| step {iter_num:010d} "
+                                f"| val loss {val_loss:.4f}"
+                            )
+                    logger.info(
+                                f"epoch {epoch:05d} "
+                                f"| step {iter_num:010d} "
+                                f"| val loss {val_loss:.4f}"
+                            )
+                    if config['wandb_log']:
+                        wandb.log({
+                            "iter": iter_num,
+                            "val/loss": val_loss,
+                            "lr": lr,
+                            "mfu": running_mfu * 100,
+                        })
+                
+                if val_loss < best_val_loss or config['always_save_checkpoint']:
+                    best_val_loss = val_loss
                     if iter_num > 0:
-                        checkpoint = {
-                            'model': raw_model.state_dict(),
-                            'optimizer': optimizer.state_dict(),
-                            'model_args': model_args,
-                            'iter_num': iter_num,
-                            'best_val_loss': best_val_loss,
-                            'config': config,
-                        }
-                        print(f"saving checkpoint to {config['out_dir']}")
-                        torch.save(checkpoint, os.path.join(config['out_dir'], 'ckpt.pt'))
+                        
+                        # save the checkpoint
+                        if dist_training:
+                            save_policy = FullStateDictConfig(offload_to_cpu=True, rank0_only=True)
+                            with FSDP.state_dict_type(
+                                model, StateDictType.FULL_STATE_DICT, save_policy
+                            ):
+                                cpu_state = model.state_dict()
+
+                            if master_process:
+                                checkpoint = {
+                                    'model': cpu_state,
+                                    'optimizer': optimizer.state_dict(),
+                                    'model_args': model_args,
+                                    'iter_num': iter_num,
+                                    'best_val_loss': best_val_loss,
+                                    'config': config,
+                                }
+
+                                print(f"saving checkpoint to {config['out_dir']}")
+                                currEpoch = (
+                                    str(iter_num) + "-" + str(epoch) + "-" + str(round(val_loss.item(), 4)) + ".pt"
+                                )
+                                torch.save(checkpoint, os.path.join(config['out_dir'], currEpoch))
+                        else:
+                            checkpoint = {
+                                'model': raw_model.state_dict(),
+                                'optimizer': optimizer.state_dict(),
+                                'model_args': model_args,
+                                'iter_num': iter_num,
+                                'best_val_loss': best_val_loss,
+                                'config': config,
+                            }
+
+                            print(f"saving checkpoint to {config['out_dir']}")
+                            currEpoch = (
+                                str(iter_num) + "-" + str(epoch) + "-" + str(round(val_loss.item(), 4)) + ".pt"
+                            )
+                            torch.save(checkpoint, os.path.join(config['out_dir'], currEpoch))
+                                
             if iter_num == 0 and config['eval_only']:
                 break
 
-            # Forward backward update, with optional gradient accumulation to simulate larger batch size
-            # and using the GradScaler if data type is float16
-            for micro_step in range(config['gradient_accumulation_steps']):
-                if ddp:
-                    # From NanoGPT:
-                    # in DDP training we only need to sync gradients at the last micro step.
-                    # the official way to do this is with model.no_sync() context manager, but
-                    # I really dislike that this bloats the code and forces us to repeat code
-                    # looking at the source of that context manager, it just toggles this variable
-                    model.require_backward_grad_sync = (micro_step == config['gradient_accumulation_steps'] - 1)
-                with ctx:
-                    logits, loss = model(X, Y)
-                    loss = loss / config['gradient_accumulation_steps'] # scale the loss to account for gradient accumulation
-                                                                        # normalize the gradient under the hood
-                # backward pass, with gradient scaling if training in fp16
-                scaler.scale(loss).backward()
-            # clip the gradients if necessary
-            if config['grad_clip'] != 0.0:
-                scaler.unscale_(optimizer)
-                torch.nn.utils.clip_grad_norm_(model.parameters(), config['grad_clip'])
-            # step the optimizer and scaler if training in fp16
-            scaler.step(optimizer)
-            scaler.update()
-            # flush the gradients as soon as we can, no need for this memory anymore
-            optimizer.zero_grad(set_to_none=True)
+            # Perform gradient accumulation steps
+            with model.no_sync() if (iter_num + 1) % config['gradient_accumulation_steps'] != 0 else nullcontext():
+                logits, loss = model(X, Y)
+                loss = loss / config['gradient_accumulation_steps'] # scale the loss to account for gradient accumulation
+                                                                    # normalize the gradient under the hood
+                loss.backward()
+            if (iter_num + 1) % config['gradient_accumulation_steps'] == 0:
+                # clip the gradients if necessary
+                if config['grad_clip'] != 0.0:
+                    if dist_training:
+                        model.clip_grad_norm_(config['grad_clip'])
+                    else:
+                        torch.nn.utils.clip_grad_norm_(model.parameters(), config['grad_clip'])
+                optimizer.step()
+                # flush the gradients as soon as we can, no need for this memory anymore
+                optimizer.zero_grad(set_to_none=True)
 
             # timing and logging
             t1 = time.time()
@@ -439,9 +617,9 @@ def main():
             if iter_num % config['log_interval'] == 0 and master_process:
                 # get loss as float. note: this is a CPU-GPU sync point
                 # scale up to undo the division above, approximating the true total loss (exact would have been a sum)
-                lossf = loss.item() * config['gradient_accumulation_steps']
+                lossf = loss.item()
                 if iter_num >= 5: # let the training loop settle a bit
-                    mfu = raw_model.estimate_mfu(config['batch_size'] * config['gradient_accumulation_steps'], dt)
+                    mfu = raw_model.estimate_mfu(config['batch_size'], dt)
                     running_mfu = mfu if running_mfu == -1.0 else 0.9 * running_mfu + 0.1 * mfu
                 print(
                     f"epoch {epoch:05d} "
@@ -459,7 +637,7 @@ def main():
                 )
             iter_num += 1
     
-    if ddp:
+    if dist_training:
         destroy_process_group()
     
 
