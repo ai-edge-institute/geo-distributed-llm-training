@@ -548,6 +548,7 @@ def main():
                         })
                 
                 if val_loss < best_val_loss or config['always_save_checkpoint']:
+                    # FIXME: avoid saving too much checkpoints; saving the most 10 recent checkpoints and one best checkpoint?
                     best_val_loss = val_loss
                     if iter_num > 0:
                         
