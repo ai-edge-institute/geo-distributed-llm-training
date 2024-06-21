@@ -1,4 +1,32 @@
 import yaml
+import os
+import torch
+
+#===============================================================================
+# CheckpointManager
+#===============================================================================
+class CheckpointManager:
+    def __init__(self, out_dir, max_checkpoints):
+        self.out_dir = out_dir
+        self.max_checkpoints = max_checkpoints
+        self.recent_checkpoints = []
+        self.best_checkpoints = []
+
+    def save_checkpoint(self, checkpoint, checkpoint_name, is_best=False):
+        checkpoint_path = os.path.join(self.out_dir, checkpoint_name)
+        torch.save(checkpoint, checkpoint_path)
+        
+        if is_best:
+            self.best_checkpoints.append(checkpoint_path)
+            if len(self.best_checkpoints) > self.max_checkpoints:
+                oldest_checkpoint = self.best_checkpoints.pop(0)
+                os.remove(oldest_checkpoint)
+        else:
+            self.recent_checkpoints.append(checkpoint_path)
+            if len(self.recent_checkpoints) > self.max_checkpoints:
+                oldest_checkpoint = self.recent_checkpoints.pop(0)
+                os.remove(oldest_checkpoint)
+
 
 #===============================================================================
 # Load YAML configuration file

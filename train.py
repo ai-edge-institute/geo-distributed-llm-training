@@ -11,6 +11,8 @@ import logging
 from tqdm import tqdm
 import inspect
 
+from utils.utils import load_yaml_config, update_default_configs, print_color, CheckpointManager
+
 import torch
 
 from torch.utils.data import Dataset, DataLoader
@@ -19,7 +21,6 @@ from torch.utils.data.distributed import DistributedSampler
 from model.gpt2 import GPT
 from model.gpt2 import GPTConfig as ModelConfig
 from model.gpt2 import CausalSelfAttention, MLP
-from utils.utils import load_yaml_config, update_default_configs, print_color
 
 # Distributed Training Functions
 # DistributedDataParallel
@@ -362,6 +363,7 @@ def main():
     config = {
         "model": "gpt2", # model name, used for logging
         "out_dir": 'out',
+        "max_checkpoints": 10, # maximum number of checkpoints to save
         "eval_interval": 1000,
         "log_interval": 1,
         "eval_iters": 200,   # number of iterations to evaluate for; -1 means all
@@ -491,6 +493,8 @@ def main():
     if checkpoint is not None:  # if resuming training
         optimizer.load_state_dict(checkpoint['optimizer'])
     checkpoint = None # free up memory
+    checkpoint_manager = CheckpointManager(out_dir=config['out_dir'], max_checkpoints=config['max_checkpoints'])    # manage checkpoints saving
+    
 
     # Training loop
     t0 = time.time()
@@ -530,15 +534,15 @@ def main():
                 val_loss = estimate_loss(model, config['eval_iters'], config, val_loader, dist_training)
                 if master_process:
                     print(
-                                f"epoch {epoch:05d} "
-                                f"| step {iter_num:010d} "
-                                f"| val loss {val_loss:.4f}"
-                            )
+                        f"epoch {epoch:05d} "
+                        f"| step {iter_num:010d} "
+                        f"| val loss {val_loss:.4f}"
+                    )
                     logger.info(
-                                f"epoch {epoch:05d} "
-                                f"| step {iter_num:010d} "
-                                f"| val loss {val_loss:.4f}"
-                            )
+                        f"epoch {epoch:05d} "
+                        f"| step {iter_num:010d} "
+                        f"| val loss {val_loss:.4f}"
+                    )
                     if config['wandb_log']:
                         wandb.log({
                             "iter": iter_num,
@@ -547,12 +551,10 @@ def main():
                             "mfu": running_mfu * 100,
                         })
                 
-                if val_loss < best_val_loss or config['always_save_checkpoint']:
-                    # FIXME: avoid saving too much checkpoints; saving the most 10 recent checkpoints and one best checkpoint?
-                    best_val_loss = val_loss
+                is_best = val_loss < best_val_loss
+                if is_best or config['always_save_checkpoint']:
                     if iter_num > 0:
-                        
-                        # save the checkpoint
+                        # Save the checkpoint
                         if dist_training:
                             save_policy = FullStateDictConfig(offload_to_cpu=True, rank0_only=True)
                             with FSDP.state_dict_type(
@@ -571,10 +573,10 @@ def main():
                                 }
 
                                 print(f"saving checkpoint to {config['out_dir']}")
-                                currEpoch = (
-                                    str(iter_num) + "-" + str(epoch) + "-" + str(round(val_loss.item(), 4)) + ".pt"
+                                curr_epoch = (
+                                    f"{iter_num}-{epoch}-{round(val_loss.item(), 4)}.pt"
                                 )
-                                torch.save(checkpoint, os.path.join(config['out_dir'], currEpoch))
+                                checkpoint_manager.save_checkpoint(checkpoint, curr_epoch)
                         else:
                             checkpoint = {
                                 'model': raw_model.state_dict(),
@@ -586,10 +588,17 @@ def main():
                             }
 
                             print(f"saving checkpoint to {config['out_dir']}")
-                            currEpoch = (
-                                str(iter_num) + "-" + str(epoch) + "-" + str(round(val_loss.item(), 4)) + ".pt"
+                            curr_epoch = (
+                                f"{iter_num}-{epoch}-{round(val_loss.item(), 4)}.pt"
                             )
-                            torch.save(checkpoint, os.path.join(config['out_dir'], currEpoch))
+                            checkpoint_manager.save_checkpoint(checkpoint, curr_epoch)
+
+                        # Save the best checkpoint
+                        if is_best and master_process:
+                            best_val_loss = val_loss
+                            best_checkpoint_name = f"best-{curr_epoch}"
+                            print(f"saving best checkpoint to {config['out_dir']}")
+                            checkpoint_manager.save_checkpoint(checkpoint, best_checkpoint_name, is_best=True)
                                 
             if iter_num == 0 and config['eval_only']:
                 break
