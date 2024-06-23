@@ -2,21 +2,23 @@ import torch
 import torch.distributed.rpc as rpc
 import os
 import argparse
+import time
 
 def worker0(rank, world_size, master_addr, master_port):
     print(f"Initializing RPC for worker {rank}...")
 
-    # Set the environment variables
-    # FIXME: How to init rpc without using environment variables?
-    os.environ['MASTER_ADDR'] = master_addr
-    os.environ['MASTER_PORT'] = str(master_port)
-    
+    rpc_backend_options = rpc.TensorPipeRpcBackendOptions(
+        init_method = f"tcp://{master_addr}:{master_port}",
+    )
+
     rpc.init_rpc(
         "worker0",
         rank=rank,
         world_size=world_size,
+        rpc_backend_options=rpc_backend_options
     )
     print("Worker 0: RPC initialized.")
+    time.sleep(1)
     result = rpc.rpc_sync("worker1", torch.add, args=(torch.ones(2), 3))
     print(f"Worker 0: Result from worker1: {result}")
     rpc.shutdown()

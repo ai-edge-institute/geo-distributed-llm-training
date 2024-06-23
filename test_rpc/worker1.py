@@ -7,18 +7,19 @@ import time
 def worker1(rank, world_size, master_addr, master_port):
     print(f"Initializing RPC for worker {rank}...")
 
-    # Set the environment variables
-    os.environ['MASTER_ADDR'] = master_addr
-    os.environ['MASTER_PORT'] = str(master_port)
+    rpc_backend_options = rpc.TensorPipeRpcBackendOptions(
+        init_method = f"tcp://{master_addr}:{master_port}",
+    )
     
     rpc.init_rpc(
         "worker1",
         rank=rank,
         world_size=world_size,
+        rpc_backend_options=rpc_backend_options
     )
     print("Worker 1: RPC initialized.")
     # Give worker0 enough time to complete its RPC call
-    time.sleep(1)
+    # time.sleep(1)
     rpc.shutdown()
     print("Worker 1: RPC shutdown.")
 
