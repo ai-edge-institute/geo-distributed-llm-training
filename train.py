@@ -45,6 +45,9 @@ from torch.distributed.fsdp.wrap import (
 )
 from utils.fsdp_utils import bfloat_support, MixedPrecisionPolicies
 
+# PyTorch RPC
+import torch.distributed.rpc as rpc
+
 class TextDataset(Dataset):
     def __init__(self, file_path, block_size):
         self.block_size = block_size
@@ -97,13 +100,6 @@ def init_dataloader(config, dist_training):
                                 persistent_workers=True)
 
     return train_loader, val_loader
-
-def parse_arguments():
-    parser = argparse.ArgumentParser(description="Train a GPT model.")
-    parser.add_argument('--config', type=str, help='Path to the YAML configuration file.')
-    args = parser.parse_args()
-
-    return args
 
 def initialize_training(backend):
     """
@@ -183,8 +179,27 @@ def set_fsdp_config(config):
 
     return model_sharding_strategy, mp_policy, wrapping_policy
     
+def init_rpc_parameter_synchronization(rpc_master_addr, rpc_master_port, rpc_num_workers, rpc_worker_rank):
+    # We will use RPC for parameter synchronization
 
-def initialize_model(model_args, init_from, out_dir, device, compile_model=True):
+    rpc_world_size = rpc_num_workers + 1  # Number of workers + 1 for the parameter server
+
+    print(f"Initializing RPC for rpc worker {rpc_worker_rank}...")
+
+    rpc_backend_options = rpc.TensorPipeRpcBackendOptions(
+        init_method=f"tcp://{rpc_master_addr}:{rpc_master_port}",
+    )
+
+    rpc.init_rpc(
+        f"worker{rpc_worker_rank}",
+        rank=rpc_worker_rank,
+        world_size=rpc_world_size,
+        rpc_backend_options=rpc_backend_options
+    )
+
+    print(f"RPC worker {rpc_worker_rank}: RPC initialized.")
+    
+def initialize_model(model_args, init_from, out_dir, device):
     if init_from == 'scratch':
         print_color("Initializing a new model from scratch", 'yellow')
         if model_args['vocab_size'] is None:
@@ -226,9 +241,6 @@ def initialize_model(model_args, init_from, out_dir, device, compile_model=True)
         model.crop_block_size(block_size)
         model_args['block_size'] = block_size
     model.to(device)
-    if compile_model:
-        print("compiling the model... (takes a ~minute)")
-        model = torch.compile(model)
 
     return model, checkpoint if init_from == 'resume' else None
 
@@ -355,6 +367,17 @@ def create_logger(log_dir, config):
     logger.addHandler(file_handler)
     return logger
 
+def parse_arguments():
+    parser = argparse.ArgumentParser(description="Train a GPT model.")
+    parser.add_argument('--config', type=str, help='Path to the YAML configuration file.')
+    parser.add_argument('--rpc_master_addr', type=str, default='localhost', help='Address of the RPC master node (the parameter server).')
+    parser.add_argument('--rpc_master_port', type=int, default=4242, help='Port of the RPC master node (the parameter server).')
+    parser.add_argument('--rpc_num_workers', type=int, default=1, help='Number of workers for training, excluding the parameter server.')
+    parser.add_argument('--rpc_worker_rank', type=int, default=1, help='Rank of the worker. Should be from 1 to num_workers.')  # Worker rank should be from 1 to num_workers; 0 is reserved for the PS
+    args = parser.parse_args()
+
+    return args
+
 def main():
     args = parse_arguments()
 
@@ -414,8 +437,6 @@ def main():
         "device": 'cuda',   # examples: 'cpu', 'cuda', 'cuda:0', 'cuda:1' etc., or try 'mps' on macbooks. 
                             # Only use for single GPU training. For multi-GPU training, override with DDP. 
         "dtype": 'bfloat16' if torch.cuda.is_available() and torch.cuda.is_bf16_supported() else 'float16', # 'float32', 'bfloat16', or 'float16', the latter will auto implement a GradScaler
-        "compile": False    # use PyTorch 2.0 to compile the model to be faster; 
-                            # Disabled for FSDP
     }
 
     # Load and merge YAML configuration if provided
@@ -471,11 +492,23 @@ def main():
     max_iters = len(train_loader) * config['num_epochs']
     config['lr_decay_iters'] = max_iters  # set the lr decay iters based on the max iters
 
+    # Initialize the RPC
+    if master_process:
+        # Initialize the RPC communication with the parameter server only on the master process
+        init_rpc_parameter_synchronization(args.rpc_master_addr, args.rpc_master_port, args.rpc_num_workers, args.rpc_worker_rank)
+
+        result = rpc.rpc_sync("ps", torch.add, args=(torch.ones(2), 3))
+
+        print(f"Result from PS: {result}")
+
+        rpc.shutdown()
+
+    exit()
 
     # Model initialization
     model_args = dict(n_layer=config['n_layer'], n_head=config['n_head'], n_embd=config['n_embd'], block_size=config['block_size'],
                       bias=config['bias'], vocab_size=config['vocab_size'], dropout=config['dropout'])
-    model, checkpoint = initialize_model(model_args, config['init_from'], config['out_dir'], device, config['compile'])
+    model, checkpoint = initialize_model(model_args, config['init_from'], config['out_dir'], device)
     
     # Wrap model into FSDP container if training distributedly
     if dist_training:
