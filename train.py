@@ -5,6 +5,7 @@ import numpy as np
 import math
 import time
 import wandb
+
 os.environ['WANDB_MODE'] = 'offline' # disable wandb syncing and avoid prompting for login
 from contextlib import nullcontext
 import logging
@@ -12,6 +13,8 @@ from tqdm import tqdm
 import inspect
 
 from utils.utils import load_yaml_config, update_default_configs, print_color, CheckpointManager
+
+from utils.training_utils import RANDOM_SEED, initialize_model, print_layer_params, configure_optimizers
 
 import torch
 
@@ -47,6 +50,8 @@ from utils.fsdp_utils import bfloat_support, MixedPrecisionPolicies
 
 # PyTorch RPC
 import torch.distributed.rpc as rpc
+from utils.rpc_utils import call_method, remote_method
+from parameter_server import ParameterServer, get_parameter_server
 
 class TextDataset(Dataset):
     def __init__(self, file_path, block_size):
@@ -198,51 +203,6 @@ def init_rpc_parameter_synchronization(rpc_master_addr, rpc_master_port, rpc_num
     )
 
     print(f"RPC worker {rpc_worker_rank}: RPC initialized.")
-    
-def initialize_model(model_args, init_from, out_dir, device):
-    if init_from == 'scratch':
-        print_color("Initializing a new model from scratch", 'yellow')
-        if model_args['vocab_size'] is None:
-            print("defaulting to vocab_size of GPT-2 to 50304 (50257 rounded up for efficiency)")
-            model_args['vocab_size'] = 50304
-        gptconf = ModelConfig(**model_args) # Update the model configuration based on the provided arguments
-        model = GPT(gptconf)
-    elif init_from == 'resume':
-        print_color(f"Resuming training from {out_dir}", 'yellow')
-        ckpt_path = os.path.join(out_dir, 'ckpt.pt')
-        checkpoint = torch.load(ckpt_path, map_location=device)
-        checkpoint_model_args = checkpoint['model_args']
-        # force these config attributes to be equal otherwise we can't even resume training
-        # the rest of the attributes (e.g. dropout) can stay as desired from command line
-        for k in ['n_layer', 'n_head', 'n_embd', 'block_size', 'bias', 'vocab_size']:
-            model_args[k] = checkpoint_model_args[k]
-        gptconf = ModelConfig(**model_args)
-        model = GPT(gptconf)
-        state_dict = checkpoint['model']
-        # fix the keys of the state dictionary :(
-        # honestly no idea how checkpoints sometimes get this prefix, have to debug more
-        unwanted_prefix = '_orig_mod.'
-        for k, v in list(state_dict.items()):
-            if k.startswith(unwanted_prefix):
-                state_dict[k[len(unwanted_prefix):]] = state_dict.pop(k)
-        model.load_state_dict(state_dict)
-    elif init_from.startswith('gpt2'):
-        print_color(f"Initializing from OpenAI GPT-2 weights: {init_from}", 'yellow')
-        override_args = dict(dropout=model_args['dropout'])
-        model = GPT.from_pretrained(init_from, override_args)
-        # read off the created config params, so we can store them into checkpoint correctly
-        for k in ['n_layer', 'n_head', 'n_embd', 'block_size', 'bias', 'vocab_size']:
-            model_args[k] = getattr(model.config, k)
-    else:
-        raise ValueError("Unknown value for init_from")
-    # crop down the bock size (i.e., context length) if necessary
-    block_size = model_args['block_size']
-    if block_size < model.config.block_size:
-        model.crop_block_size(block_size)
-        model_args['block_size'] = block_size
-    model.to(device)
-
-    return model, checkpoint if init_from == 'resume' else None
 
 @torch.no_grad()
 def estimate_loss(model, eval_iters, config, val_dataloader, dist_training):
@@ -315,32 +275,6 @@ def estimate_loss(model, eval_iters, config, val_dataloader, dist_training):
     model.train()
 
     return val_loss
-
-def configure_optimizers(model, weight_decay, learning_rate, betas, device_type):
-    # start with all of the candidate parameters
-    param_dict = {pn: p for pn, p in model.named_parameters()}
-    # filter out those that do not require grad
-    param_dict = {pn: p for pn, p in param_dict.items() if p.requires_grad}
-    # create optim groups. Any parameters that is 2D will be weight decayed, otherwise no.
-    # i.e. all weight tensors in matmuls + embeddings decay, all biases and layernorms don't.
-    decay_params = [p for n, p in param_dict.items() if p.dim() >= 2]
-    nodecay_params = [p for n, p in param_dict.items() if p.dim() < 2]
-    optim_groups = [
-        {'params': decay_params, 'weight_decay': weight_decay},
-        {'params': nodecay_params, 'weight_decay': 0.0}
-    ]
-    num_decay_params = sum(p.numel() for p in decay_params)
-    num_nodecay_params = sum(p.numel() for p in nodecay_params)
-    print(f"num decayed parameter tensors: {len(decay_params)}, with {num_decay_params:,} parameters")
-    print(f"num non-decayed parameter tensors: {len(nodecay_params)}, with {num_nodecay_params:,} parameters")
-    # Create AdamW optimizer and use the fused version if it is available
-    fused_available = 'fused' in inspect.signature(torch.optim.AdamW).parameters
-    use_fused = fused_available and device_type == 'cuda'
-    extra_args = dict(fused=True) if use_fused else dict()
-    optimizer = torch.optim.AdamW(optim_groups, lr=learning_rate, betas=betas, **extra_args)
-    print(f"using fused AdamW: {use_fused}")
-
-    return optimizer
 
 # learning rate decay scheduler (cosine with warmup), based on nanoGPT
 def get_lr(iter_num, warmup_iters, learning_rate, lr_decay_iters, min_lr):
@@ -472,16 +406,32 @@ def main():
     if master_process:
         # Create the output directory if it does not exist
         os.makedirs(config['out_dir'], exist_ok=True)
-    torch.manual_seed(1337 + seed_offset)   # fix the random seed based on ranking
 
-    # Set up the configuration for FSDP
-    # TODO: support more diverse configurations
-    # Including:
-    # - Sharding Strategy
-    # - Mixed Precision Policy
-    # - Wrapping Policy
-    if dist_training:
-        model_sharding_strategy, mp_policy, wrapping_policy = set_fsdp_config(config)
+
+    # Initialize the RPC
+    if master_process:
+        # Initialize the RPC communication with the parameter server only on the master process
+        init_rpc_parameter_synchronization(args.rpc_master_addr, args.rpc_master_port, args.rpc_num_workers, args.rpc_worker_rank)
+
+        # Get the ParameterServer RRef
+        ps_rref = rpc.remote("ps", get_parameter_server, args=(config, args.rpc_num_workers, args.rpc_worker_rank))
+
+        print(ps_rref)
+
+        # model = remote_method(ParameterServer.get_model, ps_rref)
+
+        # print(f"Model received from the parameter server: {model}")
+
+        rpc.shutdown()
+
+    exit()
+
+    # Model initialization
+    model_args = dict(n_layer=config['n_layer'], n_head=config['n_head'], n_embd=config['n_embd'], block_size=config['block_size'],
+                      bias=config['bias'], vocab_size=config['vocab_size'], dropout=config['dropout'])
+    model, checkpoint = initialize_model(model_args, config['init_from'], config['out_dir'], device)
+
+    print_layer_params(model)
     
     if config['wandb_log'] and master_process:
         wandb.init(project=config['wandb_project'], name=config['wandb_run_name'], config=config)
@@ -492,24 +442,15 @@ def main():
     max_iters = len(train_loader) * config['num_epochs']
     config['lr_decay_iters'] = max_iters  # set the lr decay iters based on the max iters
 
-    # Initialize the RPC
-    if master_process:
-        # Initialize the RPC communication with the parameter server only on the master process
-        init_rpc_parameter_synchronization(args.rpc_master_addr, args.rpc_master_port, args.rpc_num_workers, args.rpc_worker_rank)
+    # Set up the configuration for FSDP
+    # TODO: support more diverse configurations
+    # Including:
+    # - Sharding Strategy
+    # - Mixed Precision Policy
+    # - Wrapping Policy
+    if dist_training:
+        model_sharding_strategy, mp_policy, wrapping_policy = set_fsdp_config(config)
 
-        result = rpc.rpc_sync("ps", torch.add, args=(torch.ones(2), 3))
-
-        print(f"Result from PS: {result}")
-
-        rpc.shutdown()
-
-    exit()
-
-    # Model initialization
-    model_args = dict(n_layer=config['n_layer'], n_head=config['n_head'], n_embd=config['n_embd'], block_size=config['block_size'],
-                      bias=config['bias'], vocab_size=config['vocab_size'], dropout=config['dropout'])
-    model, checkpoint = initialize_model(model_args, config['init_from'], config['out_dir'], device)
-    
     # Wrap model into FSDP container if training distributedly
     if dist_training:
         model = FSDP(
@@ -528,6 +469,11 @@ def main():
     checkpoint = None # free up memory
     checkpoint_manager = CheckpointManager(out_dir=config['out_dir'], max_checkpoints=config['max_checkpoints'])    # manage checkpoints saving
     
+    # get one batch to determine the shape of the input
+    X, Y = next(iter(train_loader))
+    print(f"rank {dist_rank}, input: {X}, target: {Y}")
+
+    exit()
 
     # Training loop
     t0 = time.time()
