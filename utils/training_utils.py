@@ -13,18 +13,18 @@ from model.gpt2 import GPTConfig as ModelConfig
 RANDOM_SEED = 42
 
     
-def initialize_model(model_args, init_from, out_dir, device):
+def initialize_model(model_args, init_from, out_dir, device, print_info=False):
     if init_from == 'scratch':
         torch.manual_seed(RANDOM_SEED) # ensure every worker/ps has the same initialization
 
-        print_color("Initializing a new model from scratch", 'yellow')
+        print_color("Initializing a new model from scratch", 'yellow') if print_info else None
         if model_args['vocab_size'] is None:
-            print("defaulting to vocab_size of GPT-2 to 50304 (50257 rounded up for efficiency)")
+            print("defaulting to vocab_size of GPT-2 to 50304 (50257 rounded up for efficiency)") if print_info else None
             model_args['vocab_size'] = 50304
         gptconf = ModelConfig(**model_args) # Update the model configuration based on the provided arguments
         model = GPT(gptconf)
     elif init_from == 'resume':
-        print_color(f"Resuming training from {out_dir}", 'yellow')
+        print_color(f"Resuming training from {out_dir}", 'yellow') if print_info else None
         ckpt_path = os.path.join(out_dir, 'ckpt.pt')
         checkpoint = torch.load(ckpt_path, map_location=device)
         checkpoint_model_args = checkpoint['model_args']
@@ -43,7 +43,7 @@ def initialize_model(model_args, init_from, out_dir, device):
                 state_dict[k[len(unwanted_prefix):]] = state_dict.pop(k)
         model.load_state_dict(state_dict)
     elif init_from.startswith('gpt2'):
-        print_color(f"Initializing from OpenAI GPT-2 weights: {init_from}", 'yellow')
+        print_color(f"Initializing from OpenAI GPT-2 weights: {init_from}", 'yellow') if print_info else None
         override_args = dict(dropout=model_args['dropout'])
         model = GPT.from_pretrained(init_from, override_args)
         # read off the created config params, so we can store them into checkpoint correctly
@@ -90,7 +90,7 @@ def print_layer_params(model, layer_idx = 1):
 
     return
 
-def configure_optimizers(model, weight_decay, learning_rate, betas, device_type):
+def configure_optimizers(model, weight_decay, learning_rate, betas, device_type, print_info=False):
     # start with all of the candidate parameters
     param_dict = {pn: p for pn, p in model.named_parameters()}
     # filter out those that do not require grad
@@ -105,13 +105,13 @@ def configure_optimizers(model, weight_decay, learning_rate, betas, device_type)
     ]
     num_decay_params = sum(p.numel() for p in decay_params)
     num_nodecay_params = sum(p.numel() for p in nodecay_params)
-    print(f"num decayed parameter tensors: {len(decay_params)}, with {num_decay_params:,} parameters")
-    print(f"num non-decayed parameter tensors: {len(nodecay_params)}, with {num_nodecay_params:,} parameters")
+    print(f"num decayed parameter tensors: {len(decay_params)}, with {num_decay_params:,} parameters") if print_info else None
+    print(f"num non-decayed parameter tensors: {len(nodecay_params)}, with {num_nodecay_params:,} parameters") if print_info else None
     # Create AdamW optimizer and use the fused version if it is available
     fused_available = 'fused' in inspect.signature(torch.optim.AdamW).parameters
     use_fused = fused_available and device_type == 'cuda'
     extra_args = dict(fused=True) if use_fused else dict()
     optimizer = torch.optim.AdamW(optim_groups, lr=learning_rate, betas=betas, **extra_args)
-    print(f"using fused AdamW: {use_fused}")
+    print(f"using fused AdamW: {use_fused}") if print_info else None
 
     return optimizer

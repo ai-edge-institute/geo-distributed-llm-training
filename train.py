@@ -5,6 +5,8 @@ import numpy as np
 import math
 import time
 import wandb
+import copy
+import gc
 
 os.environ['WANDB_MODE'] = 'offline' # disable wandb syncing and avoid prompting for login
 from contextlib import nullcontext
@@ -312,6 +314,14 @@ def parse_arguments():
 
     return args
 
+def print_local_model_info(model):
+    rank = int(os.environ.get('RANK', -1))
+    for name, param in model.named_parameters():
+        # print(f"{rank} - {name} - {param}")
+        # print(f"{rank} - {name} - {param.data.shape}")
+        # print(f"{rank} - {name} - {param.grad}")
+        print(f"{rank} - {name} - {param.data.shape}")
+
 def main():
     args = parse_arguments()
 
@@ -367,6 +377,7 @@ def main():
         "sharding_strategy": 'full_shard',  # 'full_shard': Parameters, gradients, and optimizer states are sharded
                                             # 'no_shard': Reduced to DDP with no sharding
                                             # TODO: support more sharding strategies https://pytorch.org/docs/stable/_modules/torch/distributed/fsdp/api.html#ShardingStrategy
+        "global_sync_iters": 5, # global synchronization every N iterations
         # system
         "device": 'cuda',   # examples: 'cpu', 'cuda', 'cuda:0', 'cuda:1' etc., or try 'mps' on macbooks. 
                             # Only use for single GPU training. For multi-GPU training, override with DDP. 
@@ -412,26 +423,20 @@ def main():
     if master_process:
         # Initialize the RPC communication with the parameter server only on the master process
         init_rpc_parameter_synchronization(args.rpc_master_addr, args.rpc_master_port, args.rpc_num_workers, args.rpc_worker_rank)
-
         # Get the ParameterServer RRef
         ps_rref = rpc.remote("ps", get_parameter_server, args=(config, args.rpc_num_workers, args.rpc_worker_rank))
-
-        print(ps_rref)
-
-        # model = remote_method(ParameterServer.get_model, ps_rref)
-
-        # print(f"Model received from the parameter server: {model}")
-
-        rpc.shutdown()
-
-    exit()
 
     # Model initialization
     model_args = dict(n_layer=config['n_layer'], n_head=config['n_head'], n_embd=config['n_embd'], block_size=config['block_size'],
                       bias=config['bias'], vocab_size=config['vocab_size'], dropout=config['dropout'])
     model, checkpoint = initialize_model(model_args, config['init_from'], config['out_dir'], device)
 
-    print_layer_params(model)
+    # report number of parameters
+    print_color("number of parameters: %.2fM" % (model.get_num_params()/1e6,))
+
+    if master_process:
+        global_sync_model = copy.deepcopy(model).to('cpu')  # model for parameter server synchronization, placed on CPU
+        print_layer_params(model)
     
     if config['wandb_log'] and master_process:
         wandb.init(project=config['wandb_project'], name=config['wandb_run_name'], config=config)
@@ -458,23 +463,23 @@ def main():
                     sharding_strategy=model_sharding_strategy,
                     auto_wrap_policy=wrapping_policy,
                     mixed_precision=mp_policy,
-                    device_id=device
+                    device_id=device,
+                    sync_module_states=True,    # sync module states across workers using parameters on rank 0
                 )
         
     # Optimizer must be created after the model is wrapped with FSDP
     device_type = 'cuda' if 'cuda' in device else 'cpu'
-    optimizer = configure_optimizers(model, config['weight_decay'], config['learning_rate'], (config['beta1'], config['beta2']), device_type)
+    local_optimizer = configure_optimizers(model, config['weight_decay'], config['learning_rate'], (config['beta1'], config['beta2']), 
+                                           device_type, print_info=True)
     if checkpoint is not None:  # if resuming training
-        optimizer.load_state_dict(checkpoint['optimizer'])
+        local_optimizer.load_state_dict(checkpoint['optimizer'])
     checkpoint = None # free up memory
     checkpoint_manager = CheckpointManager(out_dir=config['out_dir'], max_checkpoints=config['max_checkpoints'])    # manage checkpoints saving
+    if master_process:
+        global_optimizer = torch.optim.SGD(global_sync_model.parameters(), lr=1.0)  # global optimizer for parameter server synchronization
+                                                                                    # using SGD with lr=1.0
+                                                                                    # TODO: support more optimizers
     
-    # get one batch to determine the shape of the input
-    X, Y = next(iter(train_loader))
-    print(f"rank {dist_rank}, input: {X}, target: {Y}")
-
-    exit()
-
     # Training loop
     t0 = time.time()
     iter_num, running_mfu = 0, -1.0
@@ -485,7 +490,7 @@ def main():
     raw_model = model.module if dist_training else model  # unwrap DDP container if needed
 
     model.train()
-    optimizer.zero_grad(set_to_none=True)
+    local_optimizer.zero_grad(set_to_none=True)
     print_color("starting training...", 'yellow')
     for epoch in range(config['num_epochs']):
         logger.info(
@@ -505,8 +510,68 @@ def main():
             
             # determine and set the learning rate for this iteration
             lr = get_lr(iter_num, config['warmup_iters'], config['learning_rate'], config['lr_decay_iters'], config['min_lr']) if config['decay_lr'] else config['learning_rate']
-            for param_group in optimizer.param_groups:
+            for param_group in local_optimizer.param_groups:
                 param_group['lr'] = lr
+
+            if iter_num > 0 and iter_num % config['global_sync_iters'] == 0:    # global sync with ps
+                if dist_training:
+                    save_policy = FullStateDictConfig(offload_to_cpu=True, rank0_only=True)
+                    with FSDP.state_dict_type(
+                        model, StateDictType.FULL_STATE_DICT, save_policy
+                    ):
+                        cpu_state = model.state_dict()
+
+                    if master_process:
+                        global_optimizer.zero_grad()    # zero the gradients of the global optimizer
+                        # Set the global_sync_model gradients to be the difference between model and model_copy_copy
+                        for (name1, param1), (name2, param2) in zip(global_sync_model.named_parameters(), cpu_state.items()):
+                            assert name1 == name2, "Model parameters do not match"
+                            param1.grad = param1.data.clone().detach() - param2.data.clone().detach()
+
+                        # Get the gradients from the global_sync_model
+                        grads = [p.grad.clone() for p in global_sync_model.parameters()]
+
+                        # Send the gradients to the parameter server and receive the averaged gradients
+                        avg_grads = rpc.rpc_sync(
+                            ps_rref.owner(),
+                            ParameterServer.update_and_fetch_model,
+                            args=(ps_rref, grads)
+                        )
+
+                        # Update the model with the averaged gradients
+                        for p, avg_p in zip(global_sync_model.parameters(), avg_grads):
+                            p.grad = avg_p.clone()
+
+                        # Step the local optimizer
+                        global_optimizer.step()
+
+                    # This is a last-ditch effort. We destroy the previous optimizer and FSDP instance, free up memory, and then re-establish the FSDP instance.
+                    # TODO: improve it probably with a more efficient way
+
+                    # free up memory of the original FSDP model
+                    del model   
+                    gc.collect()
+                    torch.cuda.empty_cache()
+
+                    # re-establish the FSDP model  
+                    if master_process:
+                        model = copy.deepcopy(global_sync_model).to(device)  # copy the global_sync_model back to the model
+                    else:
+                        model, _ = initialize_model(model_args, 'scratch', config['out_dir'], device)
+                    model = FSDP(
+                        model,
+                        sharding_strategy=model_sharding_strategy,
+                        auto_wrap_policy=wrapping_policy,
+                        mixed_precision=mp_policy,
+                        device_id=device,
+                        sync_module_states=True,    # sync module states across workers using parameters on rank 0
+                    )
+                    # FIXME: Is this the right way? We will lose all the optimizer states
+                    local_optimizer = configure_optimizers(model, config['weight_decay'], config['learning_rate'], (config['beta1'], config['beta2']), device_type)
+                else:
+                    # Currently, we only consider the case where the model is wrapped with FSDP for PS synchronization
+                    # TODO: support single-process training
+                    pass
 
             # evaluate the loss on train/val sets and write checkpoints
             if iter_num % config['eval_interval'] == 0:
@@ -544,7 +609,7 @@ def main():
                             if master_process:
                                 checkpoint = {
                                     'model': cpu_state,
-                                    'optimizer': optimizer.state_dict(),
+                                    'optimizer': local_optimizer.state_dict(),
                                     'model_args': model_args,
                                     'iter_num': iter_num,
                                     'best_val_loss': best_val_loss,
@@ -559,7 +624,7 @@ def main():
                         else:
                             checkpoint = {
                                 'model': raw_model.state_dict(),
-                                'optimizer': optimizer.state_dict(),
+                                'optimizer': local_optimizer.state_dict(),
                                 'model_args': model_args,
                                 'iter_num': iter_num,
                                 'best_val_loss': best_val_loss,
@@ -578,7 +643,7 @@ def main():
                             best_checkpoint_name = f"best-{curr_epoch}"
                             print(f"saving best checkpoint to {config['out_dir']}")
                             checkpoint_manager.save_checkpoint(checkpoint, best_checkpoint_name, is_best=True)
-                                
+
             if iter_num == 0 and config['eval_only']:
                 break
 
@@ -595,9 +660,9 @@ def main():
                         model.clip_grad_norm_(config['grad_clip'])
                     else:
                         torch.nn.utils.clip_grad_norm_(model.parameters(), config['grad_clip'])
-                optimizer.step()
+                local_optimizer.step()
                 # flush the gradients as soon as we can, no need for this memory anymore
-                optimizer.zero_grad(set_to_none=True)
+                local_optimizer.zero_grad(set_to_none=True)
 
             # timing and logging
             t1 = time.time()
@@ -629,6 +694,8 @@ def main():
     
     if dist_training:
         destroy_process_group()
+
+    rpc.shutdown()
     
 
 if __name__ == '__main__':

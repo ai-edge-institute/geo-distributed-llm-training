@@ -181,3 +181,6 @@ job_output/
 
 # logs
 *.log
+
+# anything starts with test
+test*
