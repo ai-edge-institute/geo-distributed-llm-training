@@ -377,7 +377,7 @@ def main():
         "sharding_strategy": 'full_shard',  # 'full_shard': Parameters, gradients, and optimizer states are sharded
                                             # 'no_shard': Reduced to DDP with no sharding
                                             # TODO: support more sharding strategies https://pytorch.org/docs/stable/_modules/torch/distributed/fsdp/api.html#ShardingStrategy
-        "global_sync_iters": 5, # global synchronization every N iterations
+        "global_sync_iters": 4000, # global synchronization every N iterations
         # system
         "device": 'cuda',   # examples: 'cpu', 'cuda', 'cuda:0', 'cuda:1' etc., or try 'mps' on macbooks. 
                             # Only use for single GPU training. For multi-GPU training, override with DDP. 
@@ -514,6 +514,7 @@ def main():
                 param_group['lr'] = lr
 
             if iter_num > 0 and iter_num % config['global_sync_iters'] == 0:    # global sync with ps
+                print_color(f"global sync at iter {iter_num}", 'cyan')
                 if dist_training:
                     save_policy = FullStateDictConfig(offload_to_cpu=True, rank0_only=True)
                     with FSDP.state_dict_type(
