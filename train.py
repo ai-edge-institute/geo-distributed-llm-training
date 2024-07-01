@@ -377,7 +377,7 @@ def main():
         "sharding_strategy": 'full_shard',  # 'full_shard': Parameters, gradients, and optimizer states are sharded
                                             # 'no_shard': Reduced to DDP with no sharding
                                             # TODO: support more sharding strategies https://pytorch.org/docs/stable/_modules/torch/distributed/fsdp/api.html#ShardingStrategy
-        "global_sync_iters": 4000, # global synchronization every N iterations
+        "global_sync_iters": 5000, # global synchronization every N iterations
         # system
         "device": 'cuda',   # examples: 'cpu', 'cuda', 'cuda:0', 'cuda:1' etc., or try 'mps' on macbooks. 
                             # Only use for single GPU training. For multi-GPU training, override with DDP. 
@@ -514,7 +514,8 @@ def main():
                 param_group['lr'] = lr
 
             if iter_num > 0 and iter_num % config['global_sync_iters'] == 0:    # global sync with ps
-                print_color(f"global sync at iter {iter_num}", 'cyan')
+                print_color(f"Global sync at iter {iter_num}", 'cyan')
+                logger.info(f"Global sync at iter {iter_num}")
                 if dist_training:
                     save_policy = FullStateDictConfig(offload_to_cpu=True, rank0_only=True)
                     with FSDP.state_dict_type(
@@ -567,8 +568,11 @@ def main():
                         device_id=device,
                         sync_module_states=True,    # sync module states across workers using parameters on rank 0
                     )
-                    # FIXME: Is this the right way? We will lose all the optimizer states
+                    prev_local_optimizer_state = copy.deepcopy(local_optimizer.state_dict())
+                    del local_optimizer
+                    gc.collect()
                     local_optimizer = configure_optimizers(model, config['weight_decay'], config['learning_rate'], (config['beta1'], config['beta2']), device_type)
+                    local_optimizer.load_state_dict(prev_local_optimizer_state)
                 else:
                     # Currently, we only consider the case where the model is wrapped with FSDP for PS synchronization
                     # TODO: support single-process training
