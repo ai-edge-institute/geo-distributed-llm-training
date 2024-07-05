@@ -305,8 +305,21 @@ def main():
     # report number of parameters
     print_color("number of parameters: %.2fM" % (model.get_num_params()/1e6,))
 
+    # Create a cpu model for global synchronization
     global_sync_model = copy.deepcopy(model).to('cpu')  # model for parameter server synchronization, placed on CPU
     print_layer_params(model)
+
+    # Enable faster training with mixed precision
+    torch.backends.cuda.matmul.allow_tf32 = True # allow tf32 on matmul
+    torch.backends.cudnn.allow_tf32 = True # allow tf32 on cudnn 
+    device_type = 'cuda' if 'cuda' in device else 'cpu'
+    ptdtype = {'float32': torch.float32, 'bfloat16': torch.bfloat16, 'float16': torch.float16}[config['dtype']]
+    print_color(f"Using {config['dtype']} precision")
+    # When training on GPU, use automatic mixed precision (AMP) to speed up training
+    ctx = nullcontext() if device_type == 'cpu' else torch.amp.autocast(device_type=device_type, dtype=ptdtype)
+
+    # Initialize a GradScaler. If enabled=False scaler is a no-op
+    scaler = torch.cuda.amp.GradScaler(enabled=(config['dtype'] == 'float16'))
     
     logger = create_logger(config['out_dir'], config)
 
@@ -448,15 +461,20 @@ def main():
 
             # Perform gradient accumulation steps
             with model.no_sync() if (iter_num + 1) % config['gradient_accumulation_steps'] != 0 else nullcontext():
-                logits, loss = model(X, Y)
-                loss = loss / config['gradient_accumulation_steps'] # scale the loss to account for gradient accumulation
-                                                                    # normalize the gradient under the hood
-                loss.backward()
+                with ctx:
+                    logits, loss = model(X, Y)
+                    loss = loss / config['gradient_accumulation_steps'] # scale the loss to account for gradient accumulation
+                                                                        # normalize the gradient under the hood
+                # backward pass, with gradient scaling if training in fp16
+                scaler.scale(loss).backward()
             if (iter_num + 1) % config['gradient_accumulation_steps'] == 0:
                 # clip the gradients if necessary
                 if config['grad_clip'] != 0.0:
+                    scaler.unscale_(local_optimizer)
                     torch.nn.utils.clip_grad_norm_(model.parameters(), config['grad_clip'])
-                local_optimizer.step()
+                # step the optimizer and scaler if training in fp16
+                scaler.step(local_optimizer)
+                scaler.update()
                 # flush the gradients as soon as we can, no need for this memory anymore
                 local_optimizer.zero_grad(set_to_none=True)
 
