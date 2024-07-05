@@ -302,6 +302,8 @@ def main():
                       bias=config['bias'], vocab_size=config['vocab_size'], dropout=config['dropout'])
     model, checkpoint = initialize_model(model_args, config['init_from'], config['out_dir'], device)
 
+    torch.manual_seed(1024 + rpc_worker_rank)  # Set seed for reproducibility
+
     # report number of parameters
     print_color("number of parameters: %.2fM" % (model.get_num_params()/1e6,))
 
