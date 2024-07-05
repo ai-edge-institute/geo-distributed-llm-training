@@ -121,7 +121,6 @@ def init_rpc_parameter_synchronization(rpc_master_addr, rpc_master_port, rpc_num
 
 def parse_arguments():
     parser = argparse.ArgumentParser(description="Train a GPT model.")
-    parser.add_argument('--config', type=str, help='Path to the YAML configuration file.')
     parser.add_argument('--rpc_master_addr', type=str, default='localhost', help='Address of the RPC master node (the parameter server).')
     parser.add_argument('--rpc_master_port', type=int, default=4242, help='Port of the RPC master node (the parameter server).')
     parser.add_argument('--rpc_num_workers', type=int, default=1, help='Number of workers for training, excluding the parameter server.')
