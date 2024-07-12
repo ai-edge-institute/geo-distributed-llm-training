@@ -7,8 +7,9 @@ sys.path.append('gen-py')
 from utils.utils import print_color
 
 
+from thrift.transport import TSocket, TTransport
 from thrift.protocol import TBinaryProtocol
-from thrift.server import THttpServer
+from thrift.server import THttpServer, TServer
 from tutorial import Calculator
 from tutorial.ttypes import InvalidOperation, Operation
 from shared.ttypes import SharedStruct
@@ -63,13 +64,18 @@ class CalculatorHandler:
 
 def worker0(rank, rpc_world_size, master_addr, master_port, ddp_world_size, ddp_port):
     handler = CalculatorHandler()
+    # processor = ExampleService.Processor(handler)
     processor = Calculator.Processor(handler)
+    transport = TSocket.TServerSocket(host=master_addr, port=master_port)
+    tfactory = TTransport.TBufferedTransportFactory()
     pfactory = TBinaryProtocol.TBinaryProtocolFactory()
-    server = THttpServer.THttpServer(
-        processor,
-        ('', master_port),
-        pfactory
-    )
+    server = TServer.TSimpleServer(processor, transport, tfactory, pfactory)
+    # pfactory = TBinaryProtocol.TBinaryProtocolFactory()
+    # server = THttpServer.THttpServer(
+    #     processor,
+    #     ('', master_port),
+    #     pfactory
+    # )
 
     print('Starting the server...')
     server.serve()
@@ -106,7 +112,7 @@ if __name__ == "__main__":
     parser.add_argument('--rank', type=int, default=0, help='Rank of the worker. In this simple case, it is 0 for both RPC and DDP.')
     parser.add_argument('--rpc_world_size', type=int, default=2, help='Number of RPC workers')
     parser.add_argument('--ddp_world_size', type=int, default=2, help='Number of DDP workers')
-    parser.add_argument('--master_addr', type=str, default='128.105.19.55', help='Address of the master node of RPC')
+    parser.add_argument('--master_addr', type=str, default='localhost', help='Address of the master node of RPC')
     parser.add_argument('--master_port', type=int, default=8080, help='Port of the master node of RPC')
     parser.add_argument('--ddp_port', type=int, default=29501, help='Port for DDP')
     args = parser.parse_args()
