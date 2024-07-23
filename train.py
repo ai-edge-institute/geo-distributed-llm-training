@@ -86,9 +86,9 @@ def init_dataloader(config):
                                 pin_memory=True, num_workers=2, persistent_workers=True)
     else:
         train_loader = DataLoader(train_dataset, batch_size=config['batch_size'], shuffle=True,
-                                  persistent_workers=True)
+                                  num_workers=2, persistent_workers=True)
         val_loader = DataLoader(val_dataset, batch_size=config['batch_size'], shuffle=True,
-                                persistent_workers=True)
+                                num_workers=2, persistent_workers=True)
 
     return train_loader, val_loader
     
