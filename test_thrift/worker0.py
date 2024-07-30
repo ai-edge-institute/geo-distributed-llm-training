@@ -56,12 +56,6 @@ class CalculatorHandler:
         print('zip()')
 
 
-# def dummy_ddp_work(rank, size):
-#     """Dummy DDP function."""
-#     tensor = torch.ones(1)
-#     dist.all_reduce(tensor, op=dist.ReduceOp.SUM)
-#     print(f"Worker {rank} finished DDP work with tensor: {tensor.item()}")
-
 def worker0(rank, rpc_world_size, master_addr, master_port, ddp_world_size, ddp_port):
     handler = CalculatorHandler()
     # processor = ExampleService.Processor(handler)
@@ -70,42 +64,10 @@ def worker0(rank, rpc_world_size, master_addr, master_port, ddp_world_size, ddp_
     tfactory = TTransport.TBufferedTransportFactory()
     pfactory = TBinaryProtocol.TBinaryProtocolFactory()
     server = TServer.TSimpleServer(processor, transport, tfactory, pfactory)
-    # pfactory = TBinaryProtocol.TBinaryProtocolFactory()
-    # server = THttpServer.THttpServer(
-    #     processor,
-    #     ('', master_port),
-    #     pfactory
-    # )
-
     print('Starting the server...')
     server.serve()
     print('done.')
 
-    # print(f"Initializing RPC for worker {rank}...")
-    #
-    # rpc_backend_options = rpc.TensorPipeRpcBackendOptions(
-    #     init_method=f"tcp://{master_addr}:{master_port}",
-    # )
-    #
-    # rpc.init_rpc(
-    #     "worker0",
-    #     rank=rank,
-    #     world_size=rpc_world_size,
-    #     rpc_backend_options=rpc_backend_options
-    # )
-    # print("Worker 0: RPC initialized.")
-    #
-    # if rank == 0:
-    #     dist.init_process_group(backend='gloo', init_method=f'tcp://{master_addr}:{ddp_port}', rank=rank, world_size=ddp_world_size)
-    #     dummy_ddp_work(rank, ddp_world_size)
-    #     dist.destroy_process_group()
-    #     print("Worker 0: DDP finished.")
-    #
-    # time.sleep(1)
-    # result = rpc.rpc_sync("worker1", torch.add, args=(torch.ones(2), 3))
-    # print(f"Worker 0: Result from worker1: {result}")
-    # rpc.shutdown()
-    # print("Worker 0: RPC shutdown.")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
