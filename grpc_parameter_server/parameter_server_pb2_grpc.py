@@ -3,7 +3,7 @@
 import grpc
 import warnings
 
-import parameter_server_pb2 as parameter__server__pb2
+from grpc_parameter_server import parameter_server_pb2 as grpc__parameter__server_dot_parameter__server__pb2
 
 GRPC_GENERATED_VERSION = '1.66.0'
 GRPC_VERSION = grpc.__version__
@@ -18,7 +18,7 @@ except ImportError:
 if _version_not_supported:
     raise RuntimeError(
         f'The grpc package installed is at version {GRPC_VERSION},'
-        + f' but the generated code in parameter_server_pb2_grpc.py depends on'
+        + f' but the generated code in grpc_parameter_server/parameter_server_pb2_grpc.py depends on'
         + f' grpcio>={GRPC_GENERATED_VERSION}.'
         + f' Please upgrade your grpc module to grpcio>={GRPC_GENERATED_VERSION}'
         + f' or downgrade your generated code using grpcio-tools<={GRPC_VERSION}.'
@@ -34,22 +34,22 @@ class ParameterServerStub(object):
         Args:
             channel: A grpc.Channel.
         """
-        self.ReceiveGradients = channel.unary_unary(
+        self.ReceiveGradients = channel.stream_unary(
                 '/parameter_server.ParameterServer/ReceiveGradients',
-                request_serializer=parameter__server__pb2.GradientRequest.SerializeToString,
-                response_deserializer=parameter__server__pb2.EmptyResponse.FromString,
+                request_serializer=grpc__parameter__server_dot_parameter__server__pb2.GradientRequest.SerializeToString,
+                response_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
                 _registered_method=True)
-        self.SendAveragedGradients = channel.unary_unary(
+        self.SendAveragedGradients = channel.unary_stream(
                 '/parameter_server.ParameterServer/SendAveragedGradients',
-                request_serializer=parameter__server__pb2.EmptyRequest.SerializeToString,
-                response_deserializer=parameter__server__pb2.GradientResponse.FromString,
+                request_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+                response_deserializer=grpc__parameter__server_dot_parameter__server__pb2.GradientResponse.FromString,
                 _registered_method=True)
 
 
 class ParameterServerServicer(object):
     """Missing associated documentation comment in .proto file."""
 
-    def ReceiveGradients(self, request, context):
+    def ReceiveGradients(self, request_iterator, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -64,15 +64,15 @@ class ParameterServerServicer(object):
 
 def add_ParameterServerServicer_to_server(servicer, server):
     rpc_method_handlers = {
-            'ReceiveGradients': grpc.unary_unary_rpc_method_handler(
+            'ReceiveGradients': grpc.stream_unary_rpc_method_handler(
                     servicer.ReceiveGradients,
-                    request_deserializer=parameter__server__pb2.GradientRequest.FromString,
-                    response_serializer=parameter__server__pb2.EmptyResponse.SerializeToString,
+                    request_deserializer=grpc__parameter__server_dot_parameter__server__pb2.GradientRequest.FromString,
+                    response_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.SerializeToString,
             ),
-            'SendAveragedGradients': grpc.unary_unary_rpc_method_handler(
+            'SendAveragedGradients': grpc.unary_stream_rpc_method_handler(
                     servicer.SendAveragedGradients,
-                    request_deserializer=parameter__server__pb2.EmptyRequest.FromString,
-                    response_serializer=parameter__server__pb2.GradientResponse.SerializeToString,
+                    request_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
+                    response_serializer=grpc__parameter__server_dot_parameter__server__pb2.GradientResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -86,7 +86,7 @@ class ParameterServer(object):
     """Missing associated documentation comment in .proto file."""
 
     @staticmethod
-    def ReceiveGradients(request,
+    def ReceiveGradients(request_iterator,
             target,
             options=(),
             channel_credentials=None,
@@ -96,12 +96,12 @@ class ParameterServer(object):
             wait_for_ready=None,
             timeout=None,
             metadata=None):
-        return grpc.experimental.unary_unary(
-            request,
+        return grpc.experimental.stream_unary(
+            request_iterator,
             target,
             '/parameter_server.ParameterServer/ReceiveGradients',
-            parameter__server__pb2.GradientRequest.SerializeToString,
-            parameter__server__pb2.EmptyResponse.FromString,
+            grpc__parameter__server_dot_parameter__server__pb2.GradientRequest.SerializeToString,
+            grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -123,12 +123,12 @@ class ParameterServer(object):
             wait_for_ready=None,
             timeout=None,
             metadata=None):
-        return grpc.experimental.unary_unary(
+        return grpc.experimental.unary_stream(
             request,
             target,
             '/parameter_server.ParameterServer/SendAveragedGradients',
-            parameter__server__pb2.EmptyRequest.SerializeToString,
-            parameter__server__pb2.GradientResponse.FromString,
+            grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+            grpc__parameter__server_dot_parameter__server__pb2.GradientResponse.FromString,
             options,
             channel_credentials,
             insecure,

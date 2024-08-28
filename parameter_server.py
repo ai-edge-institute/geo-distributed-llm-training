@@ -1,6 +1,5 @@
 import threading
 import argparse
-from threading import Lock
 
 import torch
 from torch import optim
@@ -9,16 +8,18 @@ import threading
 import torch
 import grpc
 from concurrent import futures
-import parameter_server_pb2
-import parameter_server_pb2_grpc
+import grpc_parameter_server.parameter_server_pb2 as parameter_server_pb2
+import grpc_parameter_server.parameter_server_pb2_grpc as parameter_server_pb2_grpc
 import io
 
-from model.gpt2 import GPT
-from model.gpt2 import GPTConfig as ModelConfig
-from model.gpt2 import CausalSelfAttention, MLP
-
 from utils.utils import load_yaml_config, update_default_configs, print_color
-from utils.training_utils import DEFAULT_CONFIG, initialize_model, print_layer_params, configure_optimizers
+from utils.training_utils import DEFAULT_CONFIG, GRPC_CHUNK_SIZE
+
+from enum import Enum
+
+class Phase(Enum):
+    RECEIVING = 1
+    SENDING = 2
 
 class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
     def __init__(self, config, num_workers):
@@ -27,15 +28,20 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         self.batch_update_size = num_workers
         self.curr_update_size = 0
         self.accumulated_grads = None
-        self.phase = "RECEIVING"  # Can be "RECEIVING" or "SENDING"
+        self.phase = Phase.RECEIVING
+        self.chunk_size = GRPC_CHUNK_SIZE
+        print_color(f"Parameter Server initialized with {num_workers} workers", "yellow")
 
-    def ReceiveGradients(self, request, context):
-        # Deserialize gradients
-        buffer = io.BytesIO(request.serialized_gradients)
+    def ReceiveGradients(self, request_iterator, context):
+        buffer = io.BytesIO()
+        for request in request_iterator:
+            buffer.write(request.gradient_chunk)
+        
+        buffer.seek(0)
         grads = torch.load(buffer)
 
         with self.condition:
-            while self.phase != "RECEIVING":
+            while self.phase != Phase.RECEIVING:
                 self.condition.wait()
 
             if self.accumulated_grads is None:
@@ -45,20 +51,22 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
                     acc_grad += grad
 
             self.curr_update_size += 1
+            print(f"Received gradients from worker. Current update size: {self.curr_update_size}/{self.batch_update_size}")
 
             if self.curr_update_size >= self.batch_update_size:
                 # Average the gradients
                 for grad in self.accumulated_grads:
                     grad /= self.batch_update_size
 
-                self.phase = "SENDING"
+                self.phase = Phase.SENDING
+                print("All gradients received. Switching to SENDING phase.")
                 self.condition.notify_all()
-            
+        
         return parameter_server_pb2.EmptyResponse()
 
     def SendAveragedGradients(self, request, context):
         with self.condition:
-            while self.phase != "SENDING":
+            while self.phase != Phase.SENDING:
                 self.condition.wait()
 
             # Serialize averaged gradients
@@ -66,15 +74,19 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             torch.save(self.accumulated_grads, buffer)
             serialized_grads = buffer.getvalue()
 
+            for i in range(0, len(serialized_grads), self.chunk_size):
+                chunk = serialized_grads[i:i+self.chunk_size]
+                yield parameter_server_pb2.GradientResponse(gradient_chunk=chunk)
+
             self.curr_update_size -= 1
+            print(f"Sent averaged gradients. Remaining updates: {self.curr_update_size}")
 
             if self.curr_update_size == 0:
                 # Reset for next round
                 self.accumulated_grads = None
-                self.phase = "RECEIVING"
+                self.phase = Phase.RECEIVING
+                print("All gradients sent. Switching back to RECEIVING phase.")
                 self.condition.notify_all()
-
-        return parameter_server_pb2.GradientResponse(serialized_gradients=serialized_grads)
 
 def parse_arguments():
     parser = argparse.ArgumentParser(description="Parameter Server")

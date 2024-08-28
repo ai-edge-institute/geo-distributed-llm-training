@@ -1,0 +1,20 @@
+syntax = "proto3";
+
+package parameter_server;
+
+service ParameterServer {
+  rpc ReceiveGradients (stream GradientRequest) returns (EmptyResponse) {}
+  rpc SendAveragedGradients (EmptyRequest) returns (stream GradientResponse) {}
+}
+
+message GradientRequest {
+  bytes gradient_chunk = 1;
+}
+
+message GradientResponse {
+  bytes gradient_chunk = 1;
+}
+
+message EmptyRequest {}
+
+message EmptyResponse {}

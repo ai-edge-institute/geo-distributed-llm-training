@@ -13,16 +13,12 @@ import inspect
 
 from utils.utils import load_yaml_config, update_default_configs, print_color, CheckpointManager
 
-from utils.training_utils import DEFAULT_CONFIG, initialize_model, print_layer_params, configure_optimizers
+from utils.training_utils import DEFAULT_CONFIG, GRPC_CHUNK_SIZE, initialize_model, print_layer_params, configure_optimizers
 
 import torch
 
 from torch.utils.data import Dataset, DataLoader
 from torch.utils.data.distributed import DistributedSampler
-
-from model.gpt2 import GPT
-from model.gpt2 import GPTConfig as ModelConfig
-from model.gpt2 import CausalSelfAttention, MLP
 
 # Distributed Training Functions
 # DistributedDataParallel
@@ -49,8 +45,8 @@ from utils.fsdp_utils import bfloat_support, MixedPrecisionPolicies
 
 # gRPC
 import grpc
-import parameter_server_pb2
-import parameter_server_pb2_grpc
+import grpc_parameter_server.parameter_server_pb2 as parameter_server_pb2
+import grpc_parameter_server.parameter_server_pb2_grpc as parameter_server_pb2_grpc
 import io
 
 class TextDataset(Dataset):
@@ -317,12 +313,20 @@ def main():
                 torch.save(grads, buffer)
                 serialized_grads = buffer.getvalue()
 
-                # Send gradients to the parameter server
-                ps_stub.ReceiveGradients(parameter_server_pb2.GradientRequest(serialized_gradients=serialized_grads))
+                # Send gradients to the parameter server in chunks
+                def gradient_generator():
+                    for i in range(0, len(serialized_grads), GRPC_CHUNK_SIZE):  # 4MB chunks
+                        yield parameter_server_pb2.GradientRequest(gradient_chunk=serialized_grads[i:i+GRPC_CHUNK_SIZE])
+
+                ps_stub.ReceiveGradients(gradient_generator())
 
                 # Fetch the averaged gradients
-                response = ps_stub.SendAveragedGradients(parameter_server_pb2.EmptyRequest())
-                avg_grads = torch.load(io.BytesIO(response.serialized_gradients))
+                avg_grads_buffer = io.BytesIO()
+                for response in ps_stub.SendAveragedGradients(parameter_server_pb2.EmptyRequest()):
+                    avg_grads_buffer.write(response.gradient_chunk)
+                
+                avg_grads_buffer.seek(0)
+                avg_grads = torch.load(avg_grads_buffer)
 
                 # Update the model with the averaged gradients
                 for p, avg_p in zip(global_sync_model.parameters(), avg_grads):
@@ -391,13 +395,12 @@ def main():
                 break
 
             # Perform gradient accumulation steps
-            with model.no_sync() if (iter_num + 1) % config['gradient_accumulation_steps'] != 0 else nullcontext():
-                with ctx:
-                    logits, loss = model(X, Y)
-                    loss = loss / config['gradient_accumulation_steps'] # scale the loss to account for gradient accumulation
-                                                                        # normalize the gradient under the hood
-                # backward pass, with gradient scaling if training in fp16
-                scaler.scale(loss).backward()
+            with ctx:
+                logits, loss = model(X, Y)
+                loss = loss / config['gradient_accumulation_steps'] # scale the loss to account for gradient accumulation
+                                                                    # normalize the gradient under the hood
+            # backward pass, with gradient scaling if training in fp16
+            scaler.scale(loss).backward()
             if (iter_num + 1) % config['gradient_accumulation_steps'] == 0:
                 # clip the gradients if necessary
                 if config['grad_clip'] != 0.0:
