@@ -80,14 +80,13 @@ def parse_arguments():
     parser = argparse.ArgumentParser(description="Parameter Server")
     parser.add_argument('--rpc_master_port', type=int, default=4242, help='Port of the RPC master node (the parameter server).')
     parser.add_argument('--rpc_num_workers', type=int, default=1, help='Number of workers for training, excluding the parameter server.')
-    parser.add_argument('--grpc_max_thread', type=int, default=10, help='Max number of threads for the gRPC server.')
     parser.add_argument('--config', type=str, help='Path to the YAML configuration file.')
     args = parser.parse_args()
 
     return args
 
-def serve(config, rpc_master_port, rpc_num_workers, grpc_max_thread):
-    server = grpc.server(futures.ThreadPoolExecutor(max_workers=grpc_max_thread))
+def serve(config, rpc_master_port, rpc_num_workers):
+    server = grpc.server(futures.ThreadPoolExecutor(max_workers=rpc_num_workers))
     parameter_server_pb2_grpc.add_ParameterServerServicer_to_server(
         ParameterServer(config, rpc_num_workers), server)
     server.add_insecure_port(f'[::]:{rpc_master_port}')
@@ -99,14 +98,13 @@ def main():
     args = parse_arguments()
     rpc_master_port = args.rpc_master_port
     rpc_num_workers = args.rpc_num_workers
-    grpc_max_thread = args.grpc_max_thread
 
     config = DEFAULT_CONFIG
     # Load and merge YAML configuration if provided
     yaml_config = load_yaml_config(args.config)
     config = update_default_configs(config, yaml_config)
 
-    serve(config, rpc_master_port, rpc_num_workers, grpc_max_thread)
+    serve(config, rpc_master_port, rpc_num_workers)
 
 
 if __name__ == "__main__":
