@@ -8,14 +8,71 @@ from utils.utils import print_color
 from model.gpt2 import GPT
 from model.gpt2 import GPTConfig as ModelConfig
 
+import random
+import numpy as np
+
 # Define a random seed for initializing the model
 # Note: The DataLoader will use its own internal random seed
-RANDOM_SEED = 42
+RANDOM_SEED = 4096
 
+DEFAULT_CONFIG = {
+        "model": "gpt2", # model name, used for logging
+        "out_dir": 'out',
+        "max_checkpoints": 10, # maximum number of checkpoints to save
+        "eval_interval": 1000,
+        "log_interval": 1,
+        "eval_iters": 200,   # number of iterations to evaluate for; -1 means all
+        "eval_only": False, # if True, script exits right after the first eval
+        "always_save_checkpoint": True, # if True, always save a checkpoint after each eval
+        "init_from": 'scratch', # 'scratch' or 'resume' or 'gpt2*'
+        # wandb logging
+        "wandb_log": False, # disabled by default
+        "wandb_project": 'owt',
+        "wandb_run_name": 'gpt2',   # 'run' + str(time.time())
+        # data
+        "dataset": 'openwebtext',
+        "gradient_accumulation_steps": 20,   # used to simulate larger batch sizes 
+                                            # in local device (CPU or GPU)
+        "batch_size": 12,           # XXX: Can we have different batch sizes for different processes?
+                                    # if "gradient_accumulation_steps" is set, this is the per-GPU micro-batch size
+        "eval_batch_size": 12,     # batch size for validation set; 
+                                    # This batch size should be the same across all processes
+        "block_size": 1024, # context length
+        "vocab_size": None, # DO NOT SET MANUALLY, will be inferred from the dataset
+        # model
+        "n_layer": 12,
+        "n_head": 12,
+        "n_embd": 768,
+        "dropout": 0.0, # for pretraining 0 is good, for finetuning try 0.1+
+        "bias": False,  # do we use bias inside LayerNorm and Linear layers?
+        # training
+        "num_epochs": 1,    # number of epochs to train for
+                            # FIXME: iters. per epoch can be different when batch size is different across processes
+        # adamw optimizer
+        "learning_rate": 6e-4,  # max learning rate
+        "weight_decay": 1e-1,
+        "beta1": 0.9,
+        "beta2": 0.95,
+        "grad_clip": 1.0,   # clip gradients at this value, or disable if == 0.0
+        # learning rate decay settings
+        "decay_lr": True,   # whether to decay the learning rate
+        "warmup_iters": 2000,   # how many steps to warm up for
+        "lr_decay_iters": None,     # DO NOT SET MANUALLY, will be set automatically;
+                                    # should be ~= max_iters per Chinchilla
+        "min_lr": 6e-5, # minimum learning rate, should be ~= learning_rate/10 per Chinchilla
+        # Federated learning settings
+        "global_sync_iters": 5000,  # global synchronization every N iterations
+                                    # should be a multiple of gradient_accumulation_steps
+        # system
+        "device": 'cuda',   # examples: 'cpu', 'cuda', 'cuda:0', 'cuda:1' etc., or try 'mps' on macbooks. 
+                            # Only use for single GPU training. For multi-GPU training, override with DDP. 
+        "dtype": 'bfloat16' if torch.cuda.is_available() and torch.cuda.is_bf16_supported() else 'float16', # 'float32', 'bfloat16', or 'float16', the latter will auto implement a GradScaler
+    }
     
 def initialize_model(model_args, init_from, out_dir, device, print_info=False):
     if init_from == 'scratch':
-        torch.manual_seed(RANDOM_SEED) # ensure every worker/ps has the same initialization
+        # Set seeds for reproducibility
+        torch.manual_seed(RANDOM_SEED)
 
         print_color("Initializing a new model from scratch", 'yellow') if print_info else None
         if model_args['vocab_size'] is None:

@@ -13,7 +13,7 @@ import inspect
 
 from utils.utils import load_yaml_config, update_default_configs, print_color, CheckpointManager
 
-from utils.training_utils import RANDOM_SEED, initialize_model, print_layer_params, configure_optimizers
+from utils.training_utils import DEFAULT_CONFIG, initialize_model, print_layer_params, configure_optimizers
 
 import torch
 
@@ -47,10 +47,11 @@ from torch.distributed.fsdp.wrap import (
 )
 from utils.fsdp_utils import bfloat_support, MixedPrecisionPolicies
 
-# PyTorch RPC
-import torch.distributed.rpc as rpc
-from utils.rpc_utils import call_method, remote_method
-from parameter_server import ParameterServer, get_parameter_server
+# gRPC
+import grpc
+import parameter_server_pb2
+import parameter_server_pb2_grpc
+import io
 
 class TextDataset(Dataset):
     def __init__(self, file_path, block_size):
@@ -92,26 +93,6 @@ def init_dataloader(config):
 
     return train_loader, val_loader
     
-def init_rpc_parameter_synchronization(rpc_master_addr, rpc_master_port, rpc_num_workers, rpc_worker_rank):
-    # We will use RPC for parameter synchronization
-
-    rpc_world_size = rpc_num_workers + 1  # Number of workers + 1 for the parameter server
-
-    print(f"Initializing RPC for rpc worker {rpc_worker_rank}...")
-
-    rpc_backend_options = rpc.TensorPipeRpcBackendOptions(
-        init_method=f"tcp://{rpc_master_addr}:{rpc_master_port}",
-    )
-
-    rpc.init_rpc(
-        f"worker{rpc_worker_rank}",
-        rank=rpc_worker_rank,
-        world_size=rpc_world_size,
-        rpc_backend_options=rpc_backend_options
-    )
-
-    print(f"RPC worker {rpc_worker_rank}: RPC initialized.")
-
 @torch.no_grad()
 def estimate_loss(model, eval_iters, config, val_dataloader):
     model.eval()
@@ -194,65 +175,12 @@ def print_local_model_info(model):
         # print(f"{rank} - {name} - {param.grad}")
         print(f"{rank} - {name} - {param.data.shape}")
 
+
 def main():
     args = parse_arguments()
 
-    # Default configuration, generated based on train.py from nanoGPT repo
-    # Can be overridden by the YAML configuration
-    config = {
-        "model": "gpt2", # model name, used for logging
-        "out_dir": 'out',
-        "max_checkpoints": 10, # maximum number of checkpoints to save
-        "eval_interval": 1000,
-        "log_interval": 1,
-        "eval_iters": 200,   # number of iterations to evaluate for; -1 means all
-        "eval_only": False, # if True, script exits right after the first eval
-        "always_save_checkpoint": True, # if True, always save a checkpoint after each eval
-        "init_from": 'scratch', # 'scratch' or 'resume' or 'gpt2*'
-        # wandb logging
-        "wandb_log": False, # disabled by default
-        "wandb_project": 'owt',
-        "wandb_run_name": 'gpt2',   # 'run' + str(time.time())
-        # data
-        "dataset": 'openwebtext',
-        "gradient_accumulation_steps": 20,   # used to simulate larger batch sizes 
-                                            # in local device (CPU or GPU)
-        "batch_size": 12,           # XXX: Can we have different batch sizes for different processes?
-                                    # if "gradient_accumulation_steps" is set, this is the per-GPU micro-batch size
-        "eval_batch_size": 12,     # batch size for validation set; 
-                                    # This batch size should be the same across all processes
-        "block_size": 1024, # context length
-        "vocab_size": None, # DO NOT SET MANUALLY, will be inferred from the dataset
-        # model
-        "n_layer": 12,
-        "n_head": 12,
-        "n_embd": 768,
-        "dropout": 0.0, # for pretraining 0 is good, for finetuning try 0.1+
-        "bias": False,  # do we use bias inside LayerNorm and Linear layers?
-        # training
-        "num_epochs": 1,    # number of epochs to train for
-                            # FIXME: iters. per epoch can be different when batch size is different across processes
-        # adamw optimizer
-        "learning_rate": 6e-4,  # max learning rate
-        "weight_decay": 1e-1,
-        "beta1": 0.9,
-        "beta2": 0.95,
-        "grad_clip": 1.0,   # clip gradients at this value, or disable if == 0.0
-        # learning rate decay settings
-        "decay_lr": True,   # whether to decay the learning rate
-        "warmup_iters": 2000,   # how many steps to warm up for
-        "lr_decay_iters": None,     # DO NOT SET MANUALLY, will be set automatically;
-                                    # should be ~= max_iters per Chinchilla
-        "min_lr": 6e-5, # minimum learning rate, should be ~= learning_rate/10 per Chinchilla
-        # Federated learning settings
-        "global_sync_iters": 5000,  # global synchronization every N iterations
-                                    # should be a multiple of gradient_accumulation_steps
-        # system
-        "device": 'cuda',   # examples: 'cpu', 'cuda', 'cuda:0', 'cuda:1' etc., or try 'mps' on macbooks. 
-                            # Only use for single GPU training. For multi-GPU training, override with DDP. 
-        "dtype": 'bfloat16' if torch.cuda.is_available() and torch.cuda.is_bf16_supported() else 'float16', # 'float32', 'bfloat16', or 'float16', the latter will auto implement a GradScaler
-    }
-
+    # Start with default config
+    config = DEFAULT_CONFIG
     # Load and merge YAML configuration if provided
     yaml_config = load_yaml_config(args.config)
     config = update_default_configs(config, yaml_config)
@@ -277,6 +205,9 @@ def main():
     rpc_worker_rank = args.rpc_worker_rank
     local_rank = args.local_rank
 
+    # Initialize gRPC channel and stub for the parameter server
+    channel = grpc.insecure_channel(f"{rpc_master_addr}:{rpc_master_port}")
+    ps_stub = parameter_server_pb2_grpc.ParameterServerStub(channel)
 
     # Set the training device based on the local rank
     if 'cuda' in config['device']:
@@ -286,12 +217,6 @@ def main():
     else:
         # Use CPU for training
         device = config['device']
-
-    # Initialize the RPC communication with the parameter server only on the master process
-    init_rpc_parameter_synchronization(rpc_master_addr=rpc_master_addr, rpc_master_port=rpc_master_port, 
-                                       rpc_num_workers=rpc_num_workers, rpc_worker_rank=rpc_worker_rank)
-    # Get the ParameterServer RRef
-    ps_rref = rpc.remote("ps", get_parameter_server, args=(config, args.rpc_num_workers, args.rpc_worker_rank))
 
     saving_dir = os.path.join(config['out_dir'], f"worker_{rpc_worker_rank}")
     config['out_dir'] = saving_dir
@@ -310,7 +235,6 @@ def main():
     # Create a cpu model for global synchronization
     global_sync_model = copy.deepcopy(model).to('cpu')  # model for parameter server synchronization, placed on CPU
     print_layer_params(model)
-
     # Enable faster training with mixed precision
     torch.backends.cuda.matmul.allow_tf32 = True # allow tf32 on matmul
     torch.backends.cudnn.allow_tf32 = True # allow tf32 on cudnn 
@@ -388,18 +312,23 @@ def main():
                 # Get the gradients from the global_sync_model
                 grads = [p.grad.clone() for p in global_sync_model.parameters()]
 
-                # Send the gradients to the parameter server and receive the averaged gradients
-                avg_grads = rpc.rpc_sync(
-                    ps_rref.owner(),
-                    ParameterServer.update_and_fetch_model,
-                    args=(ps_rref, grads)
-                )
+                # Serialize gradients
+                buffer = io.BytesIO()
+                torch.save(grads, buffer)
+                serialized_grads = buffer.getvalue()
+
+                # Send gradients to the parameter server
+                ps_stub.ReceiveGradients(parameter_server_pb2.GradientRequest(serialized_gradients=serialized_grads))
+
+                # Fetch the averaged gradients
+                response = ps_stub.SendAveragedGradients(parameter_server_pb2.EmptyRequest())
+                avg_grads = torch.load(io.BytesIO(response.serialized_gradients))
 
                 # Update the model with the averaged gradients
                 for p, avg_p in zip(global_sync_model.parameters(), avg_grads):
                     p.grad = avg_p.clone()
 
-                # Step the local optimizer
+                # Step the global optimizer
                 global_optimizer.step()
 
                 # This is a last-ditch effort. We destroy the previous optimizer and FSDP instance, free up memory, and then re-establish the FSDP instance.
@@ -508,8 +437,8 @@ def main():
                 )
             iter_num += 1
 
-    rpc.shutdown()
-    
+    # Clean up gRPC channel
+    channel.close()
 
 if __name__ == '__main__':
     main()

@@ -3,7 +3,7 @@ import distributed_ops_pb2
 import distributed_ops_pb2_grpc
 
 def run():
-    with grpc.insecure_channel('localhost:50051') as channel:
+    with grpc.insecure_channel('18.118.194.87:50051') as channel:
         stub = distributed_ops_pb2_grpc.DistributedOpsServiceStub(channel)
         
         # Test case 1
