@@ -12,8 +12,8 @@ import grpc_parameter_server.parameter_server_pb2 as parameter_server_pb2
 import grpc_parameter_server.parameter_server_pb2_grpc as parameter_server_pb2_grpc
 import io
 
-from utils.utils import load_yaml_config, update_default_configs, print_color
-from utils.training_utils import DEFAULT_CONFIG, GRPC_CHUNK_SIZE
+from utils.utils import print_color
+from utils.training_utils import GRPC_CHUNK_SIZE
 
 from enum import Enum
 
@@ -22,7 +22,7 @@ class Phase(Enum):
     SENDING = 2
 
 class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
-    def __init__(self, config, num_workers):
+    def __init__(self, num_workers):
         self.lock = threading.Lock()
         self.condition = threading.Condition(self.lock)
         self.batch_update_size = num_workers
@@ -92,15 +92,14 @@ def parse_arguments():
     parser = argparse.ArgumentParser(description="Parameter Server")
     parser.add_argument('--rpc_master_port', type=int, default=4242, help='Port of the RPC master node (the parameter server).')
     parser.add_argument('--rpc_num_workers', type=int, default=1, help='Number of workers for training, excluding the parameter server.')
-    parser.add_argument('--config', type=str, help='Path to the YAML configuration file.')
     args = parser.parse_args()
 
     return args
 
-def serve(config, rpc_master_port, rpc_num_workers):
+def serve(rpc_master_port, rpc_num_workers):
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=rpc_num_workers))
     parameter_server_pb2_grpc.add_ParameterServerServicer_to_server(
-        ParameterServer(config, rpc_num_workers), server)
+        ParameterServer(rpc_num_workers), server)
     server.add_insecure_port(f'[::]:{rpc_master_port}')
     print(f"Parameter server starting on [::]:{rpc_master_port}")
     server.start()
@@ -111,12 +110,7 @@ def main():
     rpc_master_port = args.rpc_master_port
     rpc_num_workers = args.rpc_num_workers
 
-    config = DEFAULT_CONFIG
-    # Load and merge YAML configuration if provided
-    yaml_config = load_yaml_config(args.config)
-    config = update_default_configs(config, yaml_config)
-
-    serve(config, rpc_master_port, rpc_num_workers)
+    serve(rpc_master_port, rpc_num_workers)
 
 
 if __name__ == "__main__":
