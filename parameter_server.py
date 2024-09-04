@@ -65,6 +65,7 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         return parameter_server_pb2.EmptyResponse()
 
     def SendAveragedGradients(self, request, context):
+        # Wait for the phase to be SENDING
         with self.condition:
             while self.phase != Phase.SENDING:
                 self.condition.wait()
@@ -74,10 +75,13 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             torch.save(self.accumulated_grads, buffer)
             serialized_grads = buffer.getvalue()
 
-            for i in range(0, len(serialized_grads), self.chunk_size):
-                chunk = serialized_grads[i:i+self.chunk_size]
-                yield parameter_server_pb2.GradientResponse(gradient_chunk=chunk)
+        # Send the gradients in chunks (this part does not need locking)
+        for i in range(0, len(serialized_grads), self.chunk_size):
+            chunk = serialized_grads[i:i + self.chunk_size]
+            yield parameter_server_pb2.GradientResponse(gradient_chunk=chunk)
 
+        # Lock again to update shared state
+        with self.condition:
             self.curr_update_size -= 1
             print(f"Sent averaged gradients. Remaining updates: {self.curr_update_size}")
 
