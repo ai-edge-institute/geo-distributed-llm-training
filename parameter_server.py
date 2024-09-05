@@ -15,11 +15,11 @@ import io
 from utils.utils import print_color
 from utils.training_utils import GRPC_CHUNK_SIZE
 
-from enum import Enum
+from enum import Enum, auto
 
 class Phase(Enum):
-    RECEIVING = 1
-    SENDING = 2
+    RECEIVING = auto()
+    SENDING = auto()
 
 class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
     def __init__(self, num_workers):
