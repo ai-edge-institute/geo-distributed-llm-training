@@ -73,9 +73,8 @@ DEFAULT_CONFIG = {
 
 def seed_everything(seed):
     torch.manual_seed(seed)
-    # random.seed(seed)
-    # np.random.seed(seed)
-    
+    random.seed(seed)
+    np.random.seed(seed)
 
 def initialize_model(model_args, init_from, out_dir, device, print_info=False):
     if init_from == 'scratch':
