@@ -44,6 +44,11 @@ class ParameterServerStub(object):
                 request_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
                 response_deserializer=grpc__parameter__server_dot_parameter__server__pb2.GradientResponse.FromString,
                 _registered_method=True)
+        self.CheckSyncStatus = channel.unary_unary(
+                '/parameter_server.ParameterServer/CheckSyncStatus',
+                request_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+                response_deserializer=grpc__parameter__server_dot_parameter__server__pb2.SyncStatusResponse.FromString,
+                _registered_method=True)
 
 
 class ParameterServerServicer(object):
@@ -61,6 +66,12 @@ class ParameterServerServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def CheckSyncStatus(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_ParameterServerServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -73,6 +84,11 @@ def add_ParameterServerServicer_to_server(servicer, server):
                     servicer.SendAveragedGradients,
                     request_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
                     response_serializer=grpc__parameter__server_dot_parameter__server__pb2.GradientResponse.SerializeToString,
+            ),
+            'CheckSyncStatus': grpc.unary_unary_rpc_method_handler(
+                    servicer.CheckSyncStatus,
+                    request_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
+                    response_serializer=grpc__parameter__server_dot_parameter__server__pb2.SyncStatusResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -129,6 +145,33 @@ class ParameterServer(object):
             '/parameter_server.ParameterServer/SendAveragedGradients',
             grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
             grpc__parameter__server_dot_parameter__server__pb2.GradientResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def CheckSyncStatus(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/parameter_server.ParameterServer/CheckSyncStatus',
+            grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+            grpc__parameter__server_dot_parameter__server__pb2.SyncStatusResponse.FromString,
             options,
             channel_credentials,
             insecure,

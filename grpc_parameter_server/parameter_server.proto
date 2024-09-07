@@ -5,6 +5,7 @@ package parameter_server;
 service ParameterServer {
   rpc ReceiveGradients (stream GradientRequest) returns (EmptyResponse) {}
   rpc SendAveragedGradients (EmptyRequest) returns (stream GradientResponse) {}
+  rpc CheckSyncStatus (EmptyRequest) returns (SyncStatusResponse) {}
 }
 
 message GradientRequest {
@@ -18,3 +19,7 @@ message GradientResponse {
 message EmptyRequest {}
 
 message EmptyResponse {}
+
+message SyncStatusResponse {
+  bool should_sync = 1;
+}

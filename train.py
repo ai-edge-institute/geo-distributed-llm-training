@@ -13,7 +13,7 @@ import inspect
 
 from utils.utils import load_yaml_config, update_default_configs, print_color, CheckpointManager
 
-from utils.training_utils import DEFAULT_CONFIG, GRPC_CHUNK_SIZE, initialize_model, print_layer_params, configure_optimizers
+from utils.training_utils import DEFAULT_CONFIG, GRPC_CHUNK_SIZE, RANDOM_SEED, initialize_model, print_layer_params, configure_optimizers, seed_everything
 
 import torch
 
@@ -218,12 +218,13 @@ def main():
     config['out_dir'] = saving_dir
     os.makedirs(config['out_dir'], exist_ok=True)
 
+    seed_everything(RANDOM_SEED)
     # Model initialization
     model_args = dict(n_layer=config['n_layer'], n_head=config['n_head'], n_embd=config['n_embd'], block_size=config['block_size'],
                       bias=config['bias'], vocab_size=config['vocab_size'], dropout=config['dropout'])
     model, checkpoint = initialize_model(model_args, config['init_from'], config['out_dir'], device)
 
-    torch.manual_seed(1024 + rpc_worker_rank)  # Set seed for reproducibility
+    seed_everything(RANDOM_SEED + rpc_worker_rank)
 
     # report number of parameters
     print_color("number of parameters: %.2fM" % (model.get_num_params()/1e6,))
@@ -283,6 +284,11 @@ def main():
                 very_first_iter_start_time_ms = (time.time() - t0) * 1000
                 print_color(f"Time to start the very first iteration: {very_first_iter_start_time_ms:.2f}ms", 'yellow')
                 logger.info(f"Time to start the very first iteration: {very_first_iter_start_time_ms:.2f}ms")
+                # print the very first batch for debugging
+                print(f"X: {X}")
+                print(f"Y: {Y}")
+                logger.info(f"X: {X}")
+                logger.info(f"Y: {Y}")
             if device_type == 'cuda':
                 # pin arrays x,y, which allows us to move them to GPU asynchronously (non_blocking=True)
                 X, Y = X.to(device, non_blocking=True), Y.to(device, non_blocking=True)
@@ -294,7 +300,9 @@ def main():
             for param_group in local_optimizer.param_groups:
                 param_group['lr'] = lr
 
-            if iter_num > 0 and iter_num % config['global_sync_iters'] == 0:    # global sync with ps
+            # Check if it's time to sync with the parameter server
+            sync_status_response = ps_stub.CheckSyncStatus(parameter_server_pb2.EmptyRequest())
+            if sync_status_response.should_sync:
                 print_color(f"Global sync at iter {iter_num}", 'cyan')
                 logger.info(f"Global sync at iter {iter_num}")
                 trained_model_state = model.to('cpu').state_dict()  # copy the model state to CPU

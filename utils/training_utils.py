@@ -70,12 +70,15 @@ DEFAULT_CONFIG = {
                             # Only use for single GPU training. For multi-GPU training, override with DDP. 
         "dtype": 'bfloat16' if torch.cuda.is_available() and torch.cuda.is_bf16_supported() else 'float16', # 'float32', 'bfloat16', or 'float16', the latter will auto implement a GradScaler
     }
+
+def seed_everything(seed):
+    torch.manual_seed(seed)
+    # random.seed(seed)
+    # np.random.seed(seed)
     
+
 def initialize_model(model_args, init_from, out_dir, device, print_info=False):
     if init_from == 'scratch':
-        # Set seeds for reproducibility
-        torch.manual_seed(RANDOM_SEED)
-
         print_color("Initializing a new model from scratch", 'yellow') if print_info else None
         if model_args['vocab_size'] is None:
             print("defaulting to vocab_size of GPT-2 to 50304 (50257 rounded up for efficiency)") if print_info else None
