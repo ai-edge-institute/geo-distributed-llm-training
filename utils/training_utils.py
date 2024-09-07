@@ -70,7 +70,12 @@ DEFAULT_CONFIG = {
                             # Only use for single GPU training. For multi-GPU training, override with DDP. 
         "dtype": 'bfloat16' if torch.cuda.is_available() and torch.cuda.is_bf16_supported() else 'float16', # 'float32', 'bfloat16', or 'float16', the latter will auto implement a GradScaler
     }
-    
+
+def seed_everything(seed):
+    torch.manual_seed(seed)
+    random.seed(seed)
+    np.random.seed(seed)
+
 def initialize_model(model_args, init_from, out_dir, device, print_info=False):
     if init_from == 'scratch':
         # Set seeds for reproducibility

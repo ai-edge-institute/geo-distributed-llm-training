@@ -13,7 +13,7 @@ import inspect
 
 from utils.utils import load_yaml_config, update_default_configs, print_color, CheckpointManager
 
-from utils.training_utils import DEFAULT_CONFIG, GRPC_CHUNK_SIZE, initialize_model, print_layer_params, configure_optimizers
+from utils.training_utils import DEFAULT_CONFIG, GRPC_CHUNK_SIZE, RANDOM_SEED, initialize_model, print_layer_params, configure_optimizers, seed_everything
 
 import torch
 
@@ -219,11 +219,12 @@ def main():
     os.makedirs(config['out_dir'], exist_ok=True)
 
     # Model initialization
+    seed_everything(RANDOM_SEED)
     model_args = dict(n_layer=config['n_layer'], n_head=config['n_head'], n_embd=config['n_embd'], block_size=config['block_size'],
                       bias=config['bias'], vocab_size=config['vocab_size'], dropout=config['dropout'])
     model, checkpoint = initialize_model(model_args, config['init_from'], config['out_dir'], device)
 
-    torch.manual_seed(1024 + rpc_worker_rank)  # Set seed for reproducibility
+    torch.manual_seed(RANDOM_SEED + rpc_worker_rank)  # Set seed for dataloader
 
     # report number of parameters
     print_color("number of parameters: %.2fM" % (model.get_num_params()/1e6,))
