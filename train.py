@@ -230,8 +230,6 @@ def main():
 
     print_color(f"Model initialized and synchronized for worker {rpc_worker_rank}")
 
-    seed_everything(RANDOM_SEED + rpc_worker_rank)  # Set seed for dataloader
-
     # report number of parameters
     print_color("number of parameters: %.2fM" % (model.get_num_params()/1e6,))
 
