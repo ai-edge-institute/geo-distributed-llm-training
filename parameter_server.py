@@ -18,20 +18,26 @@ from utils.training_utils import GRPC_CHUNK_SIZE
 from enum import Enum, auto
 
 class Phase(Enum):
+    INIT_RECEIVING = auto()
+    INIT_SENDING = auto()
     RECEIVING = auto()
     SENDING = auto()
 
 class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
     def __init__(self, num_workers, sync_interval):
         self.lock = threading.Lock()
-        self.condition = threading.Condition(self.lock)
+        self.init_condition = threading.Condition(self.lock)
+        self.grad_condition = threading.Condition(self.lock)
         self.batch_update_size = num_workers
         self.curr_update_size = 0
         self.accumulated_grads = None
-        self.phase = Phase.RECEIVING
+        self.phase = Phase.INIT_RECEIVING
         self.chunk_size = GRPC_CHUNK_SIZE
         self.sync_interval = sync_interval
-        self.last_sync_time = time.time()
+        self.last_sync_time = None
+        self.model = None
+        self.optimizer = None
+        self.init_send_counter = num_workers - 1
         print_color(f"Parameter Server initialized with {num_workers} workers and {sync_interval}s sync interval", "yellow")
 
     def ReceiveGradients(self, request_iterator, context):
@@ -42,9 +48,9 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         buffer.seek(0)
         grads = torch.load(buffer)
 
-        with self.condition:
+        with self.grad_condition:
             while self.phase != Phase.RECEIVING:
-                self.condition.wait()
+                self.grad_condition.wait()
 
             if self.accumulated_grads is None:
                 self.accumulated_grads = [g.clone() for g in grads]
@@ -56,47 +62,105 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             print(f"Received gradients from worker. Current update size: {self.curr_update_size}/{self.batch_update_size}")
 
             if self.curr_update_size >= self.batch_update_size:
+                # Assert that the number of accumulated gradients matches the number of model parameters
+                assert len(list(self.model.parameters())) == len(self.accumulated_grads), \
+                    "Mismatch between number of model parameters and accumulated gradients"
+
                 # Average the gradients
                 for grad in self.accumulated_grads:
                     grad /= self.batch_update_size
 
+                # Apply gradients to the model
+                for param, grad in zip(self.model.parameters(), self.accumulated_grads):
+                    assert param.shape == grad.shape, \
+                        f"Shape mismatch: param {param.shape}, grad {grad.shape}"
+                    param.grad = grad
+
+                # Step the optimizer
+                self.optimizer.step()
+                self.optimizer.zero_grad()
+
                 self.phase = Phase.SENDING
-                print("All gradients received. Switching to SENDING phase.")
-                self.condition.notify_all()
+                print("All gradients received and applied. Switching to SENDING phase.")
+                self.grad_condition.notify_all()
         
         return parameter_server_pb2.EmptyResponse()
 
-    def SendAveragedGradients(self, request, context):
-        # Wait for the phase to be SENDING
-        with self.condition:
+    def SendUpdatedParameters(self, request, context):
+        with self.grad_condition:
             while self.phase != Phase.SENDING:
-                self.condition.wait()
+                self.grad_condition.wait()
 
-            # Serialize averaged gradients
             buffer = io.BytesIO()
-            torch.save(self.accumulated_grads, buffer)
-            serialized_grads = buffer.getvalue()
+            torch.save(self.model.state_dict(), buffer)
+            serialized_state = buffer.getvalue()
 
-        # Send the gradients in chunks (this part does not need locking)
-        for i in range(0, len(serialized_grads), self.chunk_size):
-            chunk = serialized_grads[i:i + self.chunk_size]
-            yield parameter_server_pb2.GradientResponse(gradient_chunk=chunk)
+        for i in range(0, len(serialized_state), self.chunk_size):
+            chunk = serialized_state[i:i + self.chunk_size]
+            yield parameter_server_pb2.ParameterResponse(parameter_chunk=chunk)
 
-        # Lock again to update shared state
-        with self.condition:
+        with self.grad_condition:
             self.curr_update_size -= 1
-            print(f"Sent averaged gradients. Remaining updates: {self.curr_update_size}")
+            print(f"Sent updated parameters. Remaining updates: {self.curr_update_size}")
 
             if self.curr_update_size == 0:
-                # Reset for next round
                 self.accumulated_grads = None
                 self.phase = Phase.RECEIVING
                 self.last_sync_time = time.time()  # Update last_sync_time here
-                print("All gradients sent. Switching back to RECEIVING phase.")
-                self.condition.notify_all()
+                print("All parameters sent. Switching back to RECEIVING phase.")
+                self.grad_condition.notify_all()
+
+    def ReceiveInitialModel(self, request_iterator, context):
+        with self.init_condition:
+            assert self.phase == Phase.INIT_RECEIVING, "Parameter Server is not in INIT_RECEIVING phase"
+
+            buffer = io.BytesIO()
+            for request in request_iterator:
+                buffer.write(request.model_chunk)
+            
+            buffer.seek(0)
+            self.model = torch.load(buffer, map_location='cpu')
+            self.optimizer = torch.optim.SGD(self.model.parameters(), lr=1.0)   # We are simply applying the gradients directly to the model
+            print("Received initial model and initialized optimizer on Parameter Server")
+            
+            self.phase = Phase.INIT_SENDING
+            print("Switching to INIT_SENDING phase.")
+            self.init_condition.notify_all()
+
+        return parameter_server_pb2.EmptyResponse()
+
+    def SendInitialModel(self, request, context):
+        with self.init_condition:
+            while self.phase != Phase.INIT_SENDING:
+                self.init_condition.wait()
+
+            if self.model is None:
+                context.abort(grpc.StatusCode.FAILED_PRECONDITION, "Initial model not set")
+            
+            buffer = io.BytesIO()
+            torch.save(self.model, buffer)
+            serialized_model = buffer.getvalue()
+
+        for i in range(0, len(serialized_model), self.chunk_size):
+            chunk = serialized_model[i:i + self.chunk_size]
+            yield parameter_server_pb2.ModelResponse(model_chunk=chunk)
+
+        with self.init_condition:
+            self.init_send_counter -= 1
+            print(f"Sent initial model to a worker. Remaining workers: {self.init_send_counter}")
+
+            if self.init_send_counter == 0:
+                self.phase = Phase.RECEIVING
+                print("All initial models sent. Switching to RECEIVING phase.")
+                assert self.last_sync_time is None, "Last sync time should be None"
+                self.last_sync_time = time.time()
+                self.init_condition.notify_all()
+                self.grad_condition.notify_all()
 
     def CheckSyncStatus(self, request, context):
-        with self.condition:
+        with self.grad_condition:
+            while self.phase != Phase.RECEIVING:
+                self.grad_condition.wait()  # Wait for the RECEIVING phase to start
             current_time = time.time()
             should_sync = (current_time - self.last_sync_time) >= self.sync_interval
         return parameter_server_pb2.SyncStatusResponse(should_sync=should_sync)

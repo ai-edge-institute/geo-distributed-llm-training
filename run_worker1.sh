@@ -1,5 +1,5 @@
 export OMP_NUM_THREADS=4
-python train.py --local_rank 0 \
+python train.py --local_rank 3 \
                 --rpc_master_addr $1 \
                 --rpc_master_port 4242 \
                 --rpc_num_workers 2 \
