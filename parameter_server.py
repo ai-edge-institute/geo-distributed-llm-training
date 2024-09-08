@@ -18,18 +18,23 @@ from utils.training_utils import GRPC_CHUNK_SIZE
 from enum import Enum, auto
 
 class Phase(Enum):
+    INIT_RECEIVING = auto()
+    INIT_SENDING = auto()
     RECEIVING = auto()
     SENDING = auto()
 
 class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
     def __init__(self, num_workers):
         self.lock = threading.Lock()
-        self.condition = threading.Condition(self.lock)
+        self.init_condition = threading.Condition(self.lock)
+        self.grad_condition = threading.Condition(self.lock)
         self.batch_update_size = num_workers
         self.curr_update_size = 0
         self.accumulated_grads = None
-        self.phase = Phase.RECEIVING
+        self.phase = Phase.INIT_RECEIVING
         self.chunk_size = GRPC_CHUNK_SIZE
+        self.initial_state = None
+        self.init_send_counter = num_workers - 1
         print_color(f"Parameter Server initialized with {num_workers} workers", "yellow")
 
     def ReceiveGradients(self, request_iterator, context):
@@ -40,9 +45,9 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         buffer.seek(0)
         grads = torch.load(buffer)
 
-        with self.condition:
+        with self.grad_condition:
             while self.phase != Phase.RECEIVING:
-                self.condition.wait()
+                self.grad_condition.wait()
 
             if self.accumulated_grads is None:
                 self.accumulated_grads = [g.clone() for g in grads]
@@ -60,37 +65,76 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
 
                 self.phase = Phase.SENDING
                 print("All gradients received. Switching to SENDING phase.")
-                self.condition.notify_all()
+                self.grad_condition.notify_all()
         
         return parameter_server_pb2.EmptyResponse()
 
     def SendAveragedGradients(self, request, context):
-        # Wait for the phase to be SENDING
-        with self.condition:
+        with self.grad_condition:
             while self.phase != Phase.SENDING:
-                self.condition.wait()
+                self.grad_condition.wait()
 
-            # Serialize averaged gradients
             buffer = io.BytesIO()
             torch.save(self.accumulated_grads, buffer)
             serialized_grads = buffer.getvalue()
 
-        # Send the gradients in chunks (this part does not need locking)
         for i in range(0, len(serialized_grads), self.chunk_size):
             chunk = serialized_grads[i:i + self.chunk_size]
             yield parameter_server_pb2.GradientResponse(gradient_chunk=chunk)
 
-        # Lock again to update shared state
-        with self.condition:
+        with self.grad_condition:
             self.curr_update_size -= 1
             print(f"Sent averaged gradients. Remaining updates: {self.curr_update_size}")
 
             if self.curr_update_size == 0:
-                # Reset for next round
                 self.accumulated_grads = None
                 self.phase = Phase.RECEIVING
                 print("All gradients sent. Switching back to RECEIVING phase.")
-                self.condition.notify_all()
+                self.grad_condition.notify_all()
+
+    def ReceiveInitialParameter(self, request_iterator, context):
+        with self.init_condition:
+            assert self.phase == Phase.INIT_RECEIVING, "Parameter Server is not in INIT_RECEIVING phase in the beginning of the training"
+
+            buffer = io.BytesIO()
+            for request in request_iterator:
+                buffer.write(request.parameter_chunk)
+            
+            buffer.seek(0)
+            self.initial_state = torch.load(buffer)
+            print("Received initial parameters from worker 0")
+            
+            self.phase = Phase.INIT_SENDING
+            print("Switching to INIT_SENDING phase.")
+            self.init_condition.notify_all()
+
+        return parameter_server_pb2.EmptyResponse()
+
+    def SendInitialParameter(self, request, context):
+        with self.init_condition:
+            while self.phase != Phase.INIT_SENDING:
+                self.init_condition.wait()
+
+            if self.initial_state is None:
+                context.abort(grpc.StatusCode.FAILED_PRECONDITION, "Initial parameters not set")
+            
+            buffer = io.BytesIO()
+            torch.save(self.initial_state, buffer)
+            serialized_state = buffer.getvalue()
+
+        for i in range(0, len(serialized_state), self.chunk_size):
+            chunk = serialized_state[i:i + self.chunk_size]
+            yield parameter_server_pb2.ParameterResponse(parameter_chunk=chunk)
+
+        with self.init_condition:
+            self.init_send_counter -= 1
+            print(f"Sent initial parameters to a worker. Remaining workers: {self.init_send_counter}")
+
+            if self.init_send_counter == 0:
+                self.phase = Phase.RECEIVING
+                print("All initial parameters sent. Switching to RECEIVING phase.")
+                self.init_condition.notify_all()
+                self.grad_condition.notify_all()  # Notify gradient-related methods that we're now in RECEIVING phase
 
 def parse_arguments():
     parser = argparse.ArgumentParser(description="Parameter Server")

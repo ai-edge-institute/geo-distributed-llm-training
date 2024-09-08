@@ -20,30 +20,6 @@ import torch
 from torch.utils.data import Dataset, DataLoader
 from torch.utils.data.distributed import DistributedSampler
 
-# Distributed Training Functions
-# DistributedDataParallel
-from torch.nn.parallel import DistributedDataParallel as DDP
-import torch.distributed as dist
-from torch.distributed import init_process_group, destroy_process_group
-import torch.cuda.nccl as nccl
-# FSDP
-from torch.distributed.fsdp import (
-    FullyShardedDataParallel as FSDP,
-    MixedPrecision,
-    BackwardPrefetch,
-    ShardingStrategy,
-    FullStateDictConfig,
-    StateDictType,
-)
-from torch.distributed.fsdp.wrap import (
-    ModuleWrapPolicy,
-    transformer_auto_wrap_policy,
-    enable_wrap,
-    wrap,
-)
-from utils.fsdp_utils import bfloat_support, MixedPrecisionPolicies
-
-# gRPC
 import grpc
 import grpc_parameter_server.parameter_server_pb2 as parameter_server_pb2
 import grpc_parameter_server.parameter_server_pb2_grpc as parameter_server_pb2_grpc
@@ -157,7 +133,7 @@ def parse_arguments():
     parser.add_argument('--rpc_master_addr', type=str, default='localhost', help='Address of the RPC master node (the parameter server).')
     parser.add_argument('--rpc_master_port', type=int, default=4242, help='Port of the RPC master node (the parameter server).')
     parser.add_argument('--rpc_num_workers', type=int, default=1, help='Number of workers for training, excluding the parameter server.')
-    parser.add_argument('--rpc_worker_rank', type=int, default=1, help='Rank of the worker. Should be from 1 to num_workers.')  # Worker rank should be from 1 to num_workers; 0 is reserved for the PS
+    parser.add_argument('--rpc_worker_rank', type=int, required=True, help='Rank of the worker. Should be from 0 to num_workers-1.')
     parser.add_argument('--local_rank', type=int, help='Local rank (GPU number) of the process for distributed training. Should be from 0 to num_gpus-1.')
     args = parser.parse_args()
 
@@ -219,10 +195,37 @@ def main():
     os.makedirs(config['out_dir'], exist_ok=True)
 
     # Model initialization
-    seed_everything(RANDOM_SEED)
+    seed_everything(RANDOM_SEED + rpc_worker_rank)  # Use different seeds for each worker
     model_args = dict(n_layer=config['n_layer'], n_head=config['n_head'], n_embd=config['n_embd'], block_size=config['block_size'],
                       bias=config['bias'], vocab_size=config['vocab_size'], dropout=config['dropout'])
     model, checkpoint = initialize_model(model_args, config['init_from'], config['out_dir'], device)
+
+    # Synchronize initial model parameters
+    if rpc_worker_rank == 0:
+        # Worker 0 sends its parameters to the parameter server
+        model_state = model.state_dict()
+        buffer = io.BytesIO()
+        torch.save(model_state, buffer)
+        serialized_state = buffer.getvalue()
+
+        def parameter_generator():
+            for i in range(0, len(serialized_state), GRPC_CHUNK_SIZE):
+                yield parameter_server_pb2.ParameterRequest(parameter_chunk=serialized_state[i:i+GRPC_CHUNK_SIZE])
+        
+
+        ps_stub.ReceiveInitialParameter(parameter_generator())
+        print(f"Sending initial parameters to the parameter server for worker {rpc_worker_rank}")
+    else:
+        # Other workers receive the initial state from the parameter server
+        state_buffer = io.BytesIO()
+        for response in ps_stub.SendInitialParameter(parameter_server_pb2.EmptyRequest()):
+            state_buffer.write(response.parameter_chunk)
+        
+        state_buffer.seek(0)
+        initial_state = torch.load(state_buffer)
+        model.load_state_dict(initial_state)
+
+    print_color(f"Model initialized and synchronized for worker {rpc_worker_rank}", 'green')
 
     seed_everything(RANDOM_SEED + rpc_worker_rank)  # Set seed for dataloader
 
@@ -316,7 +319,7 @@ def main():
 
                 # Send gradients to the parameter server in chunks
                 def gradient_generator():
-                    for i in range(0, len(serialized_grads), GRPC_CHUNK_SIZE):  # 4MB chunks
+                    for i in range(0, len(serialized_grads), GRPC_CHUNK_SIZE):
                         yield parameter_server_pb2.GradientRequest(gradient_chunk=serialized_grads[i:i+GRPC_CHUNK_SIZE])
 
                 ps_stub.ReceiveGradients(gradient_generator())

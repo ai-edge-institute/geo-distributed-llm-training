@@ -24,7 +24,7 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n,grpc_parameter_server/parameter_server.proto\x12\x10parameter_server\")\n\x0fGradientRequest\x12\x16\n\x0egradient_chunk\x18\x01 \x01(\x0c\"*\n\x10GradientResponse\x12\x16\n\x0egradient_chunk\x18\x01 \x01(\x0c\"\x0e\n\x0c\x45mptyRequest\"\x0f\n\rEmptyResponse2\xce\x01\n\x0fParameterServer\x12Z\n\x10ReceiveGradients\x12!.parameter_server.GradientRequest\x1a\x1f.parameter_server.EmptyResponse\"\x00(\x01\x12_\n\x15SendAveragedGradients\x12\x1e.parameter_server.EmptyRequest\x1a\".parameter_server.GradientResponse\"\x00\x30\x01\x62\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n,grpc_parameter_server/parameter_server.proto\x12\x10parameter_server\")\n\x0fGradientRequest\x12\x16\n\x0egradient_chunk\x18\x01 \x01(\x0c\"*\n\x10GradientResponse\x12\x16\n\x0egradient_chunk\x18\x01 \x01(\x0c\"+\n\x10ParameterRequest\x12\x17\n\x0fparameter_chunk\x18\x01 \x01(\x0c\",\n\x11ParameterResponse\x12\x17\n\x0fparameter_chunk\x18\x01 \x01(\x0c\"\x0e\n\x0c\x45mptyRequest\"\x0f\n\rEmptyResponse2\x93\x03\n\x0fParameterServer\x12Z\n\x10ReceiveGradients\x12!.parameter_server.GradientRequest\x1a\x1f.parameter_server.EmptyResponse\"\x00(\x01\x12_\n\x15SendAveragedGradients\x12\x1e.parameter_server.EmptyRequest\x1a\".parameter_server.GradientResponse\"\x00\x30\x01\x12\x62\n\x17ReceiveInitialParameter\x12\".parameter_server.ParameterRequest\x1a\x1f.parameter_server.EmptyResponse\"\x00(\x01\x12_\n\x14SendInitialParameter\x12\x1e.parameter_server.EmptyRequest\x1a#.parameter_server.ParameterResponse\"\x00\x30\x01\x62\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -35,10 +35,14 @@ if not _descriptor._USE_C_DESCRIPTORS:
   _globals['_GRADIENTREQUEST']._serialized_end=107
   _globals['_GRADIENTRESPONSE']._serialized_start=109
   _globals['_GRADIENTRESPONSE']._serialized_end=151
-  _globals['_EMPTYREQUEST']._serialized_start=153
-  _globals['_EMPTYREQUEST']._serialized_end=167
-  _globals['_EMPTYRESPONSE']._serialized_start=169
-  _globals['_EMPTYRESPONSE']._serialized_end=184
-  _globals['_PARAMETERSERVER']._serialized_start=187
-  _globals['_PARAMETERSERVER']._serialized_end=393
+  _globals['_PARAMETERREQUEST']._serialized_start=153
+  _globals['_PARAMETERREQUEST']._serialized_end=196
+  _globals['_PARAMETERRESPONSE']._serialized_start=198
+  _globals['_PARAMETERRESPONSE']._serialized_end=242
+  _globals['_EMPTYREQUEST']._serialized_start=244
+  _globals['_EMPTYREQUEST']._serialized_end=258
+  _globals['_EMPTYRESPONSE']._serialized_start=260
+  _globals['_EMPTYRESPONSE']._serialized_end=275
+  _globals['_PARAMETERSERVER']._serialized_start=278
+  _globals['_PARAMETERSERVER']._serialized_end=681
 # @@protoc_insertion_point(module_scope)

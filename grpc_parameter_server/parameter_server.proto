@@ -5,6 +5,8 @@ package parameter_server;
 service ParameterServer {
   rpc ReceiveGradients (stream GradientRequest) returns (EmptyResponse) {}
   rpc SendAveragedGradients (EmptyRequest) returns (stream GradientResponse) {}
+  rpc ReceiveInitialParameter (stream ParameterRequest) returns (EmptyResponse) {}
+  rpc SendInitialParameter (EmptyRequest) returns (stream ParameterResponse) {}
 }
 
 message GradientRequest {
@@ -13,6 +15,14 @@ message GradientRequest {
 
 message GradientResponse {
   bytes gradient_chunk = 1;
+}
+
+message ParameterRequest {
+  bytes parameter_chunk = 1;
+}
+
+message ParameterResponse {
+  bytes parameter_chunk = 1;
 }
 
 message EmptyRequest {}
