@@ -157,6 +157,7 @@ def main():
     yaml_config = load_yaml_config(args.config)
     config = update_default_configs(config, yaml_config)
 
+
     # Attempt to derive vocab_size from the dataset
     data_dir = os.path.join('data', config['dataset'])
     meta_path = os.path.join(data_dir, 'meta.pkl')
@@ -194,6 +195,9 @@ def main():
     config['out_dir'] = saving_dir
     os.makedirs(config['out_dir'], exist_ok=True)
 
+    # Create logger
+    logger = create_logger(config['out_dir'], config)
+
     # Model initialization
     seed_everything(RANDOM_SEED + rpc_worker_rank)  # Use different seeds for each worker
     model_args = dict(n_layer=config['n_layer'], n_head=config['n_head'], n_embd=config['n_embd'], block_size=config['block_size'],
@@ -202,30 +206,29 @@ def main():
 
     # Synchronize initial model parameters
     if rpc_worker_rank == 0:
-        # Worker 0 sends its parameters to the parameter server
-        model_state = model.state_dict()
+        # Worker 0 sends its model to the parameter server
         buffer = io.BytesIO()
-        torch.save(model_state, buffer)
-        serialized_state = buffer.getvalue()
+        torch.save(model, buffer)
+        serialized_model = buffer.getvalue()
 
-        def parameter_generator():
-            for i in range(0, len(serialized_state), GRPC_CHUNK_SIZE):
-                yield parameter_server_pb2.ParameterRequest(parameter_chunk=serialized_state[i:i+GRPC_CHUNK_SIZE])
-        
+        def model_generator():
+            for i in range(0, len(serialized_model), GRPC_CHUNK_SIZE):
+                yield parameter_server_pb2.ModelRequest(model_chunk=serialized_model[i:i+GRPC_CHUNK_SIZE])
 
-        ps_stub.ReceiveInitialParameter(parameter_generator())
-        print(f"Sending initial parameters to the parameter server for worker {rpc_worker_rank}")
-    else:
-        # Other workers receive the initial state from the parameter server
-        state_buffer = io.BytesIO()
-        for response in ps_stub.SendInitialParameter(parameter_server_pb2.EmptyRequest()):
-            state_buffer.write(response.parameter_chunk)
-        
-        state_buffer.seek(0)
-        initial_state = torch.load(state_buffer)
-        model.load_state_dict(initial_state)
+        ps_stub.ReceiveInitialModel(model_generator())
+        print(f"Sent initial model to the parameter server for worker {rpc_worker_rank}")
 
-    print_color(f"Model initialized and synchronized for worker {rpc_worker_rank}", 'green')
+    else: 
+        # Other workers receive the initial model from the parameter server
+        model_buffer = io.BytesIO()
+        for response in ps_stub.SendInitialModel(parameter_server_pb2.EmptyRequest()):
+            model_buffer.write(response.model_chunk)
+    
+        model_buffer.seek(0)
+        model = torch.load(model_buffer)
+        model = model.to(device)
+
+    print_color(f"Model initialized and synchronized for worker {rpc_worker_rank}")
 
     seed_everything(RANDOM_SEED + rpc_worker_rank)  # Set seed for dataloader
 
@@ -234,7 +237,7 @@ def main():
 
     # Create a cpu model for global synchronization
     global_sync_model = copy.deepcopy(model).to('cpu')  # model for parameter server synchronization, placed on CPU
-    print_layer_params(model)
+    print_layer_params(model, rpc_worker_rank, logger)
     # Enable faster training with mixed precision
     torch.backends.cuda.matmul.allow_tf32 = True # allow tf32 on matmul
     torch.backends.cudnn.allow_tf32 = True # allow tf32 on cudnn 
@@ -246,8 +249,6 @@ def main():
 
     # Initialize a GradScaler. If enabled=False scaler is a no-op
     scaler = torch.cuda.amp.GradScaler(enabled=(config['dtype'] == 'float16'))
-    
-    logger = create_logger(config['out_dir'], config)
 
     # Initialize DataLoader
     train_loader, val_loader = init_dataloader(config)
@@ -262,9 +263,6 @@ def main():
         local_optimizer.load_state_dict(checkpoint['optimizer'])
     checkpoint = None # free up memory
     checkpoint_manager = CheckpointManager(out_dir=config['out_dir'], max_checkpoints=config['max_checkpoints'])    # manage checkpoints saving
-    global_optimizer = torch.optim.SGD(global_sync_model.parameters(), lr=1.0)  # global optimizer for parameter server synchronization
-                                                                                # using SGD with lr=1.0
-                                                                                # TODO: support more optimizers
     
     # Training loop
     t0 = time.time()
@@ -287,6 +285,8 @@ def main():
                 very_first_iter_start_time_ms = (time.time() - t0) * 1000
                 print_color(f"Time to start the very first iteration: {very_first_iter_start_time_ms:.2f}ms", 'yellow')
                 logger.info(f"Time to start the very first iteration: {very_first_iter_start_time_ms:.2f}ms")
+                print_color(f"X: {X}")
+                print_color(f"Y: {Y}")
             if device_type == 'cuda':
                 # pin arrays x,y, which allows us to move them to GPU asynchronously (non_blocking=True)
                 X, Y = X.to(device, non_blocking=True), Y.to(device, non_blocking=True)
@@ -303,7 +303,6 @@ def main():
                 logger.info(f"Global sync at iter {iter_num}")
                 trained_model_state = model.to('cpu').state_dict()  # copy the model state to CPU
 
-                global_optimizer.zero_grad()    # zero the gradients of the global optimizer
                 # Set the global_sync_model gradients to be the difference between global_sync_model and trained_model_state
                 for (name1, param1), (name2, param2) in zip(global_sync_model.named_parameters(), trained_model_state.items()):
                     assert name1 == name2, "Model parameters do not match"
@@ -324,36 +323,20 @@ def main():
 
                 ps_stub.ReceiveGradients(gradient_generator())
 
-                # Fetch the averaged gradients
-                avg_grads_buffer = io.BytesIO()
-                for response in ps_stub.SendAveragedGradients(parameter_server_pb2.EmptyRequest()):
-                    avg_grads_buffer.write(response.gradient_chunk)
+                # Fetch the updated parameters
+                updated_params_buffer = io.BytesIO()
+                for response in ps_stub.SendUpdatedParameters(parameter_server_pb2.EmptyRequest()):
+                    updated_params_buffer.write(response.parameter_chunk)
                 
-                avg_grads_buffer.seek(0)
-                avg_grads = torch.load(avg_grads_buffer)
+                updated_params_buffer.seek(0)
+                updated_params = torch.load(updated_params_buffer)
+                model.load_state_dict(updated_params)
+                model.to(device)
+                global_sync_model.load_state_dict(updated_params)
 
-                # Update the model with the averaged gradients
-                for p, avg_p in zip(global_sync_model.parameters(), avg_grads):
-                    p.grad = avg_p.clone()
-
-                # Step the global optimizer
-                global_optimizer.step()
-
-                # This is a last-ditch effort. We destroy the previous optimizer and FSDP instance, free up memory, and then re-establish the FSDP instance.
-                # free up memory of the original trained GPU model
-                del model   
-                gc.collect()
-                torch.cuda.empty_cache()
-
-                # re-establish the GPU model for training
-                model = copy.deepcopy(global_sync_model).to(device)  # copy the global_sync_model back to the model
-
-                # re-establish the local optimizer
-                prev_local_optimizer_state = copy.deepcopy(local_optimizer.state_dict())
-                del local_optimizer
-                gc.collect()
-                local_optimizer = configure_optimizers(model, config['weight_decay'], config['learning_rate'], (config['beta1'], config['beta2']), device_type)
-                local_optimizer.load_state_dict(prev_local_optimizer_state)
+                print_color("Model parameters after global sync:", 'red')
+                print_layer_params(model, rpc_worker_rank, logger, log_only=True)
+                print_layer_params(global_sync_model, rpc_worker_rank, logger, log_only=True)
 
             # evaluate the loss on train/val sets and write checkpoints
             if iter_num % config['eval_interval'] == 0:

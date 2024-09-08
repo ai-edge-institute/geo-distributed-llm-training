@@ -124,16 +124,20 @@ def initialize_model(model_args, init_from, out_dir, device, print_info=False):
 
     return model, checkpoint if init_from == 'resume' else None
 
-def print_layer_params(model, layer_idx = 1):
+def print_layer_params(model, rpc_worker_rank, logger, layer_idx=1, log_only=False):
     """
     Selects one layer from the model and outputs its parameters. To check if all workers are
     running with the same initialization, we can compare the parameters of the selected layer.
 
     Parameters:
     model (torch.nn.Module): The deep neural network model.
+    rpc_worker_rank (int): The rank of the worker.
+    layer_idx (int): Index of the layer to print parameters for.
+    log_only (bool): If True, only log the output without printing.
+    logger (logging.Logger): Logger object to use for logging.
 
     Returns:
-    dict: Parameters of the randomly selected layer.
+    dict: Parameters of the selected layer.
     """
     layers = list(model.named_parameters())
     if not layers:
@@ -141,16 +145,13 @@ def print_layer_params(model, layer_idx = 1):
     
     layer_name, params = layers[layer_idx]
 
-    
-    try:
-        local_rank = os.environ['LOCAL_RANK']
-    except KeyError:
-        local_rank = None
+    message = f"On worker rpc rank {rpc_worker_rank}: Selected layer {layer_name} - parameters {params}" if rpc_worker_rank is not None else f"On single worker or PS: Selected layer {layer_name} - parameters {params}"
 
-    if local_rank is None:
-        print_color(f"On worker {local_rank}: Selected layer {layer_name} - parameters {params}")
+    if log_only:
+        logger.info(message)
     else:
-        print_color(f"On single worker or PS: Selected layer {layer_name} - parameters {params}")
+        print_color(message)
+        logger.info(message)
 
     return
 

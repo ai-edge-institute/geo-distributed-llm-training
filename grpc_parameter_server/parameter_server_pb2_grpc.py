@@ -34,23 +34,23 @@ class ParameterServerStub(object):
         Args:
             channel: A grpc.Channel.
         """
+        self.ReceiveInitialModel = channel.stream_unary(
+                '/parameter_server.ParameterServer/ReceiveInitialModel',
+                request_serializer=grpc__parameter__server_dot_parameter__server__pb2.ModelRequest.SerializeToString,
+                response_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
+                _registered_method=True)
+        self.SendInitialModel = channel.unary_stream(
+                '/parameter_server.ParameterServer/SendInitialModel',
+                request_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+                response_deserializer=grpc__parameter__server_dot_parameter__server__pb2.ModelResponse.FromString,
+                _registered_method=True)
         self.ReceiveGradients = channel.stream_unary(
                 '/parameter_server.ParameterServer/ReceiveGradients',
                 request_serializer=grpc__parameter__server_dot_parameter__server__pb2.GradientRequest.SerializeToString,
                 response_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
                 _registered_method=True)
-        self.SendAveragedGradients = channel.unary_stream(
-                '/parameter_server.ParameterServer/SendAveragedGradients',
-                request_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
-                response_deserializer=grpc__parameter__server_dot_parameter__server__pb2.GradientResponse.FromString,
-                _registered_method=True)
-        self.ReceiveInitialParameter = channel.stream_unary(
-                '/parameter_server.ParameterServer/ReceiveInitialParameter',
-                request_serializer=grpc__parameter__server_dot_parameter__server__pb2.ParameterRequest.SerializeToString,
-                response_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
-                _registered_method=True)
-        self.SendInitialParameter = channel.unary_stream(
-                '/parameter_server.ParameterServer/SendInitialParameter',
+        self.SendUpdatedParameters = channel.unary_stream(
+                '/parameter_server.ParameterServer/SendUpdatedParameters',
                 request_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
                 response_deserializer=grpc__parameter__server_dot_parameter__server__pb2.ParameterResponse.FromString,
                 _registered_method=True)
@@ -59,25 +59,25 @@ class ParameterServerStub(object):
 class ParameterServerServicer(object):
     """Missing associated documentation comment in .proto file."""
 
+    def ReceiveInitialModel(self, request_iterator, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def SendInitialModel(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
     def ReceiveGradients(self, request_iterator, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
-    def SendAveragedGradients(self, request, context):
-        """Missing associated documentation comment in .proto file."""
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details('Method not implemented!')
-        raise NotImplementedError('Method not implemented!')
-
-    def ReceiveInitialParameter(self, request_iterator, context):
-        """Missing associated documentation comment in .proto file."""
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details('Method not implemented!')
-        raise NotImplementedError('Method not implemented!')
-
-    def SendInitialParameter(self, request, context):
+    def SendUpdatedParameters(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -86,23 +86,23 @@ class ParameterServerServicer(object):
 
 def add_ParameterServerServicer_to_server(servicer, server):
     rpc_method_handlers = {
+            'ReceiveInitialModel': grpc.stream_unary_rpc_method_handler(
+                    servicer.ReceiveInitialModel,
+                    request_deserializer=grpc__parameter__server_dot_parameter__server__pb2.ModelRequest.FromString,
+                    response_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.SerializeToString,
+            ),
+            'SendInitialModel': grpc.unary_stream_rpc_method_handler(
+                    servicer.SendInitialModel,
+                    request_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
+                    response_serializer=grpc__parameter__server_dot_parameter__server__pb2.ModelResponse.SerializeToString,
+            ),
             'ReceiveGradients': grpc.stream_unary_rpc_method_handler(
                     servicer.ReceiveGradients,
                     request_deserializer=grpc__parameter__server_dot_parameter__server__pb2.GradientRequest.FromString,
                     response_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.SerializeToString,
             ),
-            'SendAveragedGradients': grpc.unary_stream_rpc_method_handler(
-                    servicer.SendAveragedGradients,
-                    request_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
-                    response_serializer=grpc__parameter__server_dot_parameter__server__pb2.GradientResponse.SerializeToString,
-            ),
-            'ReceiveInitialParameter': grpc.stream_unary_rpc_method_handler(
-                    servicer.ReceiveInitialParameter,
-                    request_deserializer=grpc__parameter__server_dot_parameter__server__pb2.ParameterRequest.FromString,
-                    response_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.SerializeToString,
-            ),
-            'SendInitialParameter': grpc.unary_stream_rpc_method_handler(
-                    servicer.SendInitialParameter,
+            'SendUpdatedParameters': grpc.unary_stream_rpc_method_handler(
+                    servicer.SendUpdatedParameters,
                     request_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
                     response_serializer=grpc__parameter__server_dot_parameter__server__pb2.ParameterResponse.SerializeToString,
             ),
@@ -116,6 +116,60 @@ def add_ParameterServerServicer_to_server(servicer, server):
  # This class is part of an EXPERIMENTAL API.
 class ParameterServer(object):
     """Missing associated documentation comment in .proto file."""
+
+    @staticmethod
+    def ReceiveInitialModel(request_iterator,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.stream_unary(
+            request_iterator,
+            target,
+            '/parameter_server.ParameterServer/ReceiveInitialModel',
+            grpc__parameter__server_dot_parameter__server__pb2.ModelRequest.SerializeToString,
+            grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def SendInitialModel(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_stream(
+            request,
+            target,
+            '/parameter_server.ParameterServer/SendInitialModel',
+            grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+            grpc__parameter__server_dot_parameter__server__pb2.ModelResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
 
     @staticmethod
     def ReceiveGradients(request_iterator,
@@ -145,7 +199,7 @@ class ParameterServer(object):
             _registered_method=True)
 
     @staticmethod
-    def SendAveragedGradients(request,
+    def SendUpdatedParameters(request,
             target,
             options=(),
             channel_credentials=None,
@@ -158,61 +212,7 @@ class ParameterServer(object):
         return grpc.experimental.unary_stream(
             request,
             target,
-            '/parameter_server.ParameterServer/SendAveragedGradients',
-            grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
-            grpc__parameter__server_dot_parameter__server__pb2.GradientResponse.FromString,
-            options,
-            channel_credentials,
-            insecure,
-            call_credentials,
-            compression,
-            wait_for_ready,
-            timeout,
-            metadata,
-            _registered_method=True)
-
-    @staticmethod
-    def ReceiveInitialParameter(request_iterator,
-            target,
-            options=(),
-            channel_credentials=None,
-            call_credentials=None,
-            insecure=False,
-            compression=None,
-            wait_for_ready=None,
-            timeout=None,
-            metadata=None):
-        return grpc.experimental.stream_unary(
-            request_iterator,
-            target,
-            '/parameter_server.ParameterServer/ReceiveInitialParameter',
-            grpc__parameter__server_dot_parameter__server__pb2.ParameterRequest.SerializeToString,
-            grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
-            options,
-            channel_credentials,
-            insecure,
-            call_credentials,
-            compression,
-            wait_for_ready,
-            timeout,
-            metadata,
-            _registered_method=True)
-
-    @staticmethod
-    def SendInitialParameter(request,
-            target,
-            options=(),
-            channel_credentials=None,
-            call_credentials=None,
-            insecure=False,
-            compression=None,
-            wait_for_ready=None,
-            timeout=None,
-            metadata=None):
-        return grpc.experimental.unary_stream(
-            request,
-            target,
-            '/parameter_server.ParameterServer/SendInitialParameter',
+            '/parameter_server.ParameterServer/SendUpdatedParameters',
             grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
             grpc__parameter__server_dot_parameter__server__pb2.ParameterResponse.FromString,
             options,
