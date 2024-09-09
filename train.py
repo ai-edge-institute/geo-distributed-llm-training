@@ -4,11 +4,8 @@ import pickle
 import numpy as np
 import math
 import time
-import wandb
 import copy
 import gc
-
-os.environ['WANDB_MODE'] = 'offline' # disable wandb syncing and avoid prompting for login
 from contextlib import nullcontext
 import logging
 from tqdm import tqdm
@@ -16,7 +13,7 @@ import inspect
 
 from utils.utils import load_yaml_config, update_default_configs, print_color, CheckpointManager
 
-from utils.training_utils import RANDOM_SEED, initialize_model, print_layer_params, configure_optimizers
+from utils.training_utils import DEFAULT_CONFIG, GRPC_CHUNK_SIZE, RANDOM_SEED, initialize_model, print_layer_params, configure_optimizers, seed_everything
 
 import torch
 
@@ -50,10 +47,10 @@ from torch.distributed.fsdp.wrap import (
 )
 from utils.fsdp_utils import bfloat_support, MixedPrecisionPolicies
 
-# PyTorch RPC
-import torch.distributed.rpc as rpc
-from utils.rpc_utils import call_method, remote_method
-from parameter_server import ParameterServer, get_parameter_server
+import grpc
+import grpc_parameter_server.parameter_server_pb2 as parameter_server_pb2
+import grpc_parameter_server.parameter_server_pb2_grpc as parameter_server_pb2_grpc
+import io
 
 class TextDataset(Dataset):
     def __init__(self, file_path, block_size):
@@ -69,7 +66,7 @@ class TextDataset(Dataset):
         y = torch.from_numpy(self.data[idx+1:idx+1+self.block_size].astype(np.int64))
         return x, y
     
-def init_dataloader(config, dist_training):
+def init_dataloader(config, dist_training, dataloader_workers=8):
     # TODO: We can make this more general by allowing different process with diff. batch sizes
     data_dir = os.path.join('data', config['dataset'])
     train_file_path = os.path.join(data_dir, 'train.bin')
@@ -97,13 +94,13 @@ def init_dataloader(config, dist_training):
     device_type = 'cuda' if 'cuda' in device else 'cpu'
     if device_type == 'cuda':
         train_loader = DataLoader(train_dataset, batch_size=config['batch_size'], shuffle=(train_sampler is None), sampler=train_sampler, 
-                                pin_memory=True, num_workers=2, persistent_workers=True)
+                                pin_memory=True, num_workers=dataloader_workers, persistent_workers=True)
         val_loader = DataLoader(val_dataset, batch_size=config['eval_batch_size'], shuffle=(val_sampler is None), sampler=val_sampler, 
-                                pin_memory=True, num_workers=2, persistent_workers=True)
+                                pin_memory=True, num_workers=dataloader_workers, persistent_workers=True)
     else:
         train_loader = DataLoader(train_dataset, batch_size=config['batch_size'], shuffle=(train_sampler is None), sampler=train_sampler, 
                                   persistent_workers=True)
-        val_loader = DataLoader(val_dataset, batch_size=config['batch_size'], shuffle=False, sampler=val_sampler, 
+        val_loader = DataLoader(val_dataset, batch_size=config['batch_size'], shuffle=(val_sampler is None), sampler=val_sampler, 
                                 persistent_workers=True)
 
     return train_loader, val_loader
@@ -142,19 +139,6 @@ def initialize_training(backend):
 
     return dist_rank, dist_local_rank, dist_world_size, device
 
-def setup_master_process(dist_rank):
-    # Determine if the current process is the master process.
-    master_process = dist_rank == 0  # Check if this is the master process
-    seed_offset = dist_rank  # Set random seed offset based on the global rank
-    return master_process, seed_offset
-
-def setup_single_process():
-    # Setup for a single-process (non-distributed) training.
-    master_process = True  # Single process is always the master
-    seed_offset = 0  # Random seed offset is 0
-    dist_world_size = 1  # World size is 1 for single-process training
-    return master_process, seed_offset, dist_world_size
-
 def set_fsdp_config(config):
     # FSDP configuration
 
@@ -185,26 +169,6 @@ def set_fsdp_config(config):
     wrapping_policy = ModuleWrapPolicy({CausalSelfAttention, MLP})
 
     return model_sharding_strategy, mp_policy, wrapping_policy
-    
-def init_rpc_parameter_synchronization(rpc_master_addr, rpc_master_port, rpc_num_workers, rpc_worker_rank):
-    # We will use RPC for parameter synchronization
-
-    rpc_world_size = rpc_num_workers + 1  # Number of workers + 1 for the parameter server
-
-    print(f"Initializing RPC for rpc worker {rpc_worker_rank}...")
-
-    rpc_backend_options = rpc.TensorPipeRpcBackendOptions(
-        init_method=f"tcp://{rpc_master_addr}:{rpc_master_port}",
-    )
-
-    rpc.init_rpc(
-        f"worker{rpc_worker_rank}",
-        rank=rpc_worker_rank,
-        world_size=rpc_world_size,
-        rpc_backend_options=rpc_backend_options
-    )
-
-    print(f"RPC worker {rpc_worker_rank}: RPC initialized.")
 
 @torch.no_grad()
 def estimate_loss(model, eval_iters, config, val_dataloader, dist_training):
@@ -249,30 +213,29 @@ def estimate_loss(model, eval_iters, config, val_dataloader, dist_training):
             inner_pbar.close()
             print(f"Validation Loss: {val_loss:.4f}")
     else:
-        if rank == 0:
-            inner_pbar = tqdm.tqdm(
-                range(eval_iters), colour="green", desc="Validation Epoch"
-            )
-            with torch.no_grad():
-                for batch_idx, (X, Y) in tqdm(enumerate(val_dataloader)):
-                    if batch_idx >= eval_iters:
-                        break
+        inner_pbar = tqdm.tqdm(
+            range(eval_iters), colour="green", desc="Validation Epoch"
+        )
+        with torch.no_grad():
+            for batch_idx, (X, Y) in tqdm(enumerate(val_dataloader)):
+                if batch_idx >= eval_iters:
+                    break
 
-                    if device_type == 'cuda':
-                        # pin arrays x,y, which allows us to move them to GPU asynchronously (non_blocking=True)
-                        X, Y = X.to(config['device'], non_blocking=True), Y.to(config['device'], non_blocking=True)
-                    else:
-                        X, Y = X.to(config['device']), Y.to(config['device'])
+                if device_type == 'cuda':
+                    # pin arrays x,y, which allows us to move them to GPU asynchronously (non_blocking=True)
+                    X, Y = X.to(config['device'], non_blocking=True), Y.to(config['device'], non_blocking=True)
+                else:
+                    X, Y = X.to(config['device']), Y.to(config['device'])
 
-                    logits, loss = model(X, Y)
-                    losses[0] += loss.item() # summing up batch loss
-                    losses[1] += 1           # count steps
+                logits, loss = model(X, Y)
+                losses[0] += loss.item() # summing up batch loss
+                losses[1] += 1           # count steps
 
-                    inner_pbar.update(1)
-            
-            val_loss = losses[0] / losses[1]
-            inner_pbar.close()
-            print(f"Validation Loss: {val_loss:.4f}")
+                inner_pbar.update(1)
+        
+        val_loss = losses[0] / losses[1]
+        inner_pbar.close()
+        print(f"Validation Loss: {val_loss:.4f}")
     
     model.train()
 
@@ -292,12 +255,12 @@ def get_lr(iter_num, warmup_iters, learning_rate, lr_decay_iters, min_lr):
     coeff = 0.5 * (1.0 + math.cos(math.pi * decay_ratio))
     return min_lr + coeff * (learning_rate - min_lr)
 
-def create_logger(log_dir, config):
+def create_logger(log_dir, config, dist_local_rank):
     model_name = config['model']
 
     logger = logging.getLogger(f'Training Log')
     logger.setLevel(logging.INFO)  # Set to INFO to avoid logging debug-level messages
-    file_handler = logging.FileHandler(f'{log_dir}/{model_name}.log', mode='w')
+    file_handler = logging.FileHandler(f'{log_dir}/{model_name}-{dist_local_rank}.log', mode='w')
     formatter = logging.Formatter('%(message)s')  # Simplified format without time or debug level
     file_handler.setFormatter(formatter)
     logger.addHandler(file_handler)
@@ -309,7 +272,7 @@ def parse_arguments():
     parser.add_argument('--rpc_master_addr', type=str, default='localhost', help='Address of the RPC master node (the parameter server).')
     parser.add_argument('--rpc_master_port', type=int, default=4242, help='Port of the RPC master node (the parameter server).')
     parser.add_argument('--rpc_num_workers', type=int, default=1, help='Number of workers for training, excluding the parameter server.')
-    parser.add_argument('--rpc_worker_rank', type=int, default=1, help='Rank of the worker. Should be from 1 to num_workers.')  # Worker rank should be from 1 to num_workers; 0 is reserved for the PS
+    parser.add_argument('--rpc_worker_rank', type=int, required=True, help='RPC rank of the worker relative to the rpc parameter server. All FSDP workers share the same rpc worker rank. The rank should be an integer between 0 and num_workers-1.')
     args = parser.parse_args()
 
     return args
@@ -322,68 +285,12 @@ def print_local_model_info(model):
         # print(f"{rank} - {name} - {param.grad}")
         print(f"{rank} - {name} - {param.data.shape}")
 
+
 def main():
     args = parse_arguments()
 
-    # Default configuration, generated based on train.py from nanoGPT repo
-    # Can be overridden by the YAML configuration
-    config = {
-        "model": "gpt2", # model name, used for logging
-        "out_dir": 'out',
-        "max_checkpoints": 10, # maximum number of checkpoints to save
-        "eval_interval": 1000,
-        "log_interval": 1,
-        "eval_iters": 200,   # number of iterations to evaluate for; -1 means all
-        "eval_only": False, # if True, script exits right after the first eval
-        "always_save_checkpoint": True, # if True, always save a checkpoint after each eval
-        "init_from": 'scratch', # 'scratch' or 'resume' or 'gpt2*'
-        # wandb logging
-        "wandb_log": False, # disabled by default
-        "wandb_project": 'owt',
-        "wandb_run_name": 'gpt2',   # 'run' + str(time.time())
-        # data
-        "dataset": 'openwebtext',
-        "gradient_accumulation_steps": 20,   # used to simulate larger batch sizes 
-                                            # in local device (CPU or GPU)
-        "batch_size": 12,           # XXX: Can we have different batch sizes for different processes?
-                                    # if "gradient_accumulation_steps" is set, this is the per-GPU micro-batch size
-        "eval_batch_size": 12,     # batch size for validation set; 
-                                    # This batch size should be the same across all processes
-        "block_size": 1024, # context length
-        "vocab_size": None, # DO NOT SET MANUALLY, will be inferred from the dataset
-        # model
-        "n_layer": 12,
-        "n_head": 12,
-        "n_embd": 768,
-        "dropout": 0.0, # for pretraining 0 is good, for finetuning try 0.1+
-        "bias": False,  # do we use bias inside LayerNorm and Linear layers?
-        # training
-        "num_epochs": 1,    # number of epochs to train for
-                            # FIXME: iters. per epoch can be different when batch size is different across processes
-        # adamw optimizer
-        "learning_rate": 6e-4,  # max learning rate
-        "weight_decay": 1e-1,
-        "beta1": 0.9,
-        "beta2": 0.95,
-        "grad_clip": 1.0,   # clip gradients at this value, or disable if == 0.0
-        # learning rate decay settings
-        "decay_lr": True,   # whether to decay the learning rate
-        "warmup_iters": 2000,   # how many steps to warm up for
-        "lr_decay_iters": None,     # DO NOT SET MANUALLY, will be set automatically;
-                                    # should be ~= max_iters per Chinchilla
-        "min_lr": 6e-5, # minimum learning rate, should be ~= learning_rate/10 per Chinchilla
-        # Distributed training settings
-        "backend": 'nccl',  # 'nccl', 'gloo', etc. 'nccl' for NVLink and 'gloo' for 'PCI-e' communication
-        "sharding_strategy": 'full_shard',  # 'full_shard': Parameters, gradients, and optimizer states are sharded
-                                            # 'no_shard': Reduced to DDP with no sharding
-                                            # TODO: support more sharding strategies https://pytorch.org/docs/stable/_modules/torch/distributed/fsdp/api.html#ShardingStrategy
-        "global_sync_iters": 5000, # global synchronization every N iterations
-        # system
-        "device": 'cuda',   # examples: 'cpu', 'cuda', 'cuda:0', 'cuda:1' etc., or try 'mps' on macbooks. 
-                            # Only use for single GPU training. For multi-GPU training, override with DDP. 
-        "dtype": 'bfloat16' if torch.cuda.is_available() and torch.cuda.is_bf16_supported() else 'float16', # 'float32', 'bfloat16', or 'float16', the latter will auto implement a GradScaler
-    }
-
+    # Start with default config
+    config = DEFAULT_CONFIG
     # Load and merge YAML configuration if provided
     yaml_config = load_yaml_config(args.config)
     config = update_default_configs(config, yaml_config)
@@ -401,46 +308,79 @@ def main():
 
     print_color(config, 'yellow')
 
-    # Initial distributed training setup, currently using DDP only
+    # Initial distributed training setup
     dist_training = int(os.environ.get('RANK', -1)) != -1     # check if we are training distributedly
     if dist_training:
         dist_rank, dist_local_rank, dist_world_size, device = initialize_training(config['backend'])
-        master_process, seed_offset = setup_master_process(dist_rank)
+        master_process = dist_rank == 0  # Check if this is the master process
         config["device"] = device   # override the device with the DDP device
     else:
-        master_process, seed_offset, dist_world_size = setup_single_process()
+        master_process = True  # Single process is always the master
+        dist_local_rank = 0
+        dist_world_size = 1  # World size is 1 for single-process training
         device = config['device']
 
-    config['tokens_per_iter'] = config['gradient_accumulation_steps'] * dist_world_size * config['batch_size'] * config['block_size']
-    print(f"tokens per iteration will be: {config['tokens_per_iter']:,}")
 
-    if master_process:
-        # Create the output directory if it does not exist
-        os.makedirs(config['out_dir'], exist_ok=True)
+    # Create the output directory if it does not exist
+    os.makedirs(config['out_dir'], exist_ok=True)
 
+    # We get everything about the RPC from the arguments
+    rpc_master_addr = args.rpc_master_addr
+    rpc_master_port = args.rpc_master_port
+    rpc_num_workers = args.rpc_num_workers
+    rpc_worker_rank = args.rpc_worker_rank
 
     # Initialize the RPC
     if master_process:
-        # Initialize the RPC communication with the parameter server only on the master process
-        init_rpc_parameter_synchronization(args.rpc_master_addr, args.rpc_master_port, args.rpc_num_workers, args.rpc_worker_rank)
-        # Get the ParameterServer RRef
-        ps_rref = rpc.remote("ps", get_parameter_server, args=(config, args.rpc_num_workers, args.rpc_worker_rank))
+        # nitialize the RPC communication with the parameter server only on the master processI
+        channel = grpc.insecure_channel(f"{rpc_master_addr}:{rpc_master_port}")
+        ps_stub = parameter_server_pb2_grpc.ParameterServerStub(channel)
+
+    # Create logger
+    logger = create_logger(config['out_dir'], config, dist_local_rank)
 
     # Model initialization
+    seed_everything(RANDOM_SEED * rpc_worker_rank + dist_rank)  # Use different seeds for each worker
+
     model_args = dict(n_layer=config['n_layer'], n_head=config['n_head'], n_embd=config['n_embd'], block_size=config['block_size'],
                       bias=config['bias'], vocab_size=config['vocab_size'], dropout=config['dropout'])
     model, checkpoint = initialize_model(model_args, config['init_from'], config['out_dir'], device)
 
+    # Synchronize initial model parameters on the master process
+    if master_process:
+        if rpc_worker_rank == 0:
+            # Worker 0 sends its model to the parameter server
+            buffer = io.BytesIO()
+            torch.save(model, buffer)
+            serialized_model = buffer.getvalue()
+
+            def model_generator():
+                for i in range(0, len(serialized_model), GRPC_CHUNK_SIZE):
+                    yield parameter_server_pb2.ModelRequest(model_chunk=serialized_model[i:i+GRPC_CHUNK_SIZE])
+
+            ps_stub.ReceiveInitialModel(model_generator())
+            print_color(f"Sent initial model to the parameter server for worker {rpc_worker_rank}")
+
+        else: 
+            # Other workers receive the initial model from the parameter server
+            model_buffer = io.BytesIO()
+            for response in ps_stub.SendInitialModel(parameter_server_pb2.EmptyRequest()):
+                model_buffer.write(response.model_chunk)
+        
+            model_buffer.seek(0)
+            model = torch.load(model_buffer)
+            model = model.to(device)
+
+        print_color(f"Model initialized and synchronized for worker {rpc_worker_rank}")
+
     # report number of parameters
     print_color("number of parameters: %.2fM" % (model.get_num_params()/1e6,))
 
-    if master_process:
+    # Create a cpu model for global synchronization
+    if master_process
         global_sync_model = copy.deepcopy(model).to('cpu')  # model for parameter server synchronization, placed on CPU
-        print_layer_params(model)
-    
-    if config['wandb_log'] and master_process:
-        wandb.init(project=config['wandb_project'], name=config['wandb_run_name'], config=config)
-    logger = create_logger(config['out_dir'], config)
+        print_layer_params(model, rpc_worker_rank, logger)
+        
 
     # Initialize DataLoader
     train_loader, val_loader = init_dataloader(config, dist_training)
@@ -475,10 +415,6 @@ def main():
         local_optimizer.load_state_dict(checkpoint['optimizer'])
     checkpoint = None # free up memory
     checkpoint_manager = CheckpointManager(out_dir=config['out_dir'], max_checkpoints=config['max_checkpoints'])    # manage checkpoints saving
-    if master_process:
-        global_optimizer = torch.optim.SGD(global_sync_model.parameters(), lr=1.0)  # global optimizer for parameter server synchronization
-                                                                                    # using SGD with lr=1.0
-                                                                                    # TODO: support more optimizers
     
     # Training loop
     t0 = time.time()
@@ -487,7 +423,7 @@ def main():
     if checkpoint is not None:
         iter_num = checkpoint['iter_num']
         best_val_loss = checkpoint['best_val_loss']
-    raw_model = model.module if dist_training else model  # unwrap DDP container if needed
+    raw_model = model.module if dist_training else model  # unwrap FSDP wrapper if needed
 
     model.train()
     local_optimizer.zero_grad(set_to_none=True)
@@ -502,6 +438,11 @@ def main():
                 very_first_iter_start_time_ms = (time.time() - t0) * 1000
                 print_color(f"Time to start the very first iteration: {very_first_iter_start_time_ms:.2f}ms", 'yellow')
                 logger.info(f"Time to start the very first iteration: {very_first_iter_start_time_ms:.2f}ms")
+                # print the very first batch for debugging
+                print(f"X: {X}")
+                print(f"Y: {Y}")
+                logger.info(f"X: {X}")
+                logger.info(f"Y: {Y}")
             if device_type == 'cuda':
                 # pin arrays x,y, which allows us to move them to GPU asynchronously (non_blocking=True)
                 X, Y = X.to(device, non_blocking=True), Y.to(device, non_blocking=True)
@@ -513,7 +454,9 @@ def main():
             for param_group in local_optimizer.param_groups:
                 param_group['lr'] = lr
 
-            if iter_num > 0 and iter_num % config['global_sync_iters'] == 0:    # global sync with ps
+            # Check if it's time to sync with the parameter server
+            sync_status_response = ps_stub.CheckSyncStatus(parameter_server_pb2.EmptyRequest())
+            if sync_status_response.should_sync:
                 print_color(f"Global sync at iter {iter_num}", 'cyan')
                 logger.info(f"Global sync at iter {iter_num}")
                 if dist_training:
@@ -524,7 +467,6 @@ def main():
                         cpu_state = model.state_dict()
 
                     if master_process:
-                        global_optimizer.zero_grad()    # zero the gradients of the global optimizer
                         # Set the global_sync_model gradients to be the difference between model and model_copy_copy
                         for (name1, param1), (name2, param2) in zip(global_sync_model.named_parameters(), cpu_state.items()):
                             assert name1 == name2, "Model parameters do not match"
@@ -533,20 +475,27 @@ def main():
                         # Get the gradients from the global_sync_model
                         grads = [p.grad.clone() for p in global_sync_model.parameters()]
 
-                        # Send the gradients to the parameter server and receive the averaged gradients
-                        avg_grads = rpc.rpc_sync(
-                            ps_rref.owner(),
-                            ParameterServer.update_and_fetch_model,
-                            args=(ps_rref, grads)
-                        )
+                        # Serialize gradients
+                        buffer = io.BytesIO()
+                        torch.save(grads, buffer)
+                        serialized_grads = buffer.getvalue()
 
-                        # Update the model with the averaged gradients
-                        for p, avg_p in zip(global_sync_model.parameters(), avg_grads):
-                            p.grad = avg_p.clone()
+                        # Send gradients to the parameter server in chunks
+                        def gradient_generator():
+                            for i in range(0, len(serialized_grads), GRPC_CHUNK_SIZE):
+                                yield parameter_server_pb2.GradientRequest(gradient_chunk=serialized_grads[i:i+GRPC_CHUNK_SIZE])
 
-                        # Step the local optimizer
-                        global_optimizer.step()
+                        ps_stub.ReceiveGradients(gradient_generator())
 
+                        # Fetch the updated parameters
+                        updated_params_buffer = io.BytesIO()
+                        for response in ps_stub.SendUpdatedParameters(parameter_server_pb2.EmptyRequest()):
+                            updated_params_buffer.write(response.parameter_chunk)
+
+                        updated_params_buffer.seek(0)
+                        updated_params = torch.load(updated_params_buffer)
+                        global_sync_model.load_state_dict(updated_params)
+                    
                     # This is a last-ditch effort. We destroy the previous optimizer and FSDP instance, free up memory, and then re-establish the FSDP instance.
                     # TODO: improve it probably with a more efficient way
 
@@ -574,9 +523,45 @@ def main():
                     local_optimizer = configure_optimizers(model, config['weight_decay'], config['learning_rate'], (config['beta1'], config['beta2']), device_type)
                     local_optimizer.load_state_dict(prev_local_optimizer_state)
                 else:
-                    # Currently, we only consider the case where the model is wrapped with FSDP for PS synchronization
-                    # TODO: support single-process training
-                    pass
+                    cpu_state = model.to('cpu').state_dict()  # copy the model state to CPU
+
+                    # Set the global_sync_model gradients to be the difference between global_sync_model and trained_model_state
+                    for (name1, param1), (name2, param2) in zip(global_sync_model.named_parameters(), cpu_state.items()):
+                        assert name1 == name2, "Model parameters do not match"
+                        param1.grad = param1.data.clone().detach() - param2.data.clone().detach()
+
+                    # Get the gradients from the global_sync_model
+                    grads = [p.grad.clone() for p in global_sync_model.parameters()]
+
+                    # Serialize gradients
+                    buffer = io.BytesIO()
+                    torch.save(grads, buffer)
+                    serialized_grads = buffer.getvalue()
+
+                    # Send gradients to the parameter server in chunks
+                    def gradient_generator():
+                        for i in range(0, len(serialized_grads), GRPC_CHUNK_SIZE):
+                            yield parameter_server_pb2.GradientRequest(gradient_chunk=serialized_grads[i:i+GRPC_CHUNK_SIZE])
+
+                    ps_stub.ReceiveGradients(gradient_generator())
+
+                    # Fetch the updated parameters
+                    updated_params_buffer = io.BytesIO()
+                    for response in ps_stub.SendUpdatedParameters(parameter_server_pb2.EmptyRequest()):
+                        updated_params_buffer.write(response.parameter_chunk)
+                    
+                    updated_params_buffer.seek(0)
+                    updated_params = torch.load(updated_params_buffer)
+                    model.load_state_dict(updated_params)
+                    model.to(device)
+                    global_sync_model.load_state_dict(updated_params)
+
+                if master_process:
+                    print_color("Model parameters after global sync:", 'red')
+                    print_layer_params(global_sync_model, rpc_worker_rank, logger)
+                else:
+                    print_color("Model parameters after global sync:", 'red')
+                    print_layer_params(global_sync_model, rpc_worker_rank, logger, log_only=True)
 
             # evaluate the loss on train/val sets and write checkpoints
             if iter_num % config['eval_interval'] == 0:
@@ -696,12 +681,9 @@ def main():
                     f"| mfu {running_mfu * 100:.2f}%"
                 )
             iter_num += 1
-    
-    if dist_training:
-        destroy_process_group()
 
-    rpc.shutdown()
-    
+    # Clean up gRPC channel
+    channel.close()
 
 if __name__ == '__main__':
     main()

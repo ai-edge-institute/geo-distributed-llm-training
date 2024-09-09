@@ -1,142 +1,190 @@
 import threading
 import argparse
-import os
-import pickle
-import inspect
-from threading import Lock
-
-import torchvision
+import time
 import torch
-import torch.distributed.rpc as rpc
 from torch import optim
 
-from model.gpt2 import GPT
-from model.gpt2 import GPTConfig as ModelConfig
-from model.gpt2 import CausalSelfAttention, MLP
+import threading
+import torch
+import grpc
+from concurrent import futures
+import grpc_parameter_server.parameter_server_pb2 as parameter_server_pb2
+import grpc_parameter_server.parameter_server_pb2_grpc as parameter_server_pb2_grpc
+import io
 
-from utils.utils import load_yaml_config, update_default_configs, print_color
-from utils.training_utils import RANDOM_SEED, initialize_model, print_layer_params, configure_optimizers
+from utils.utils import print_color
+from utils.training_utils import GRPC_CHUNK_SIZE
 
-# The global parameter server instance.
-parameter_server = None
-# A lock to ensure we only have one parameter server.
-global_lock = Lock()
+from enum import Enum, auto
 
-class ParameterServer(object):
-    def __init__(self, config, num_workers):
-        # Set seed for reproducibility
-        torch.manual_seed(1024)
+class Phase(Enum):
+    INIT_RECEIVING = auto()
+    INIT_SENDING = auto()
+    RECEIVING = auto()
+    SENDING = auto()
 
-        # Model initialization
-        model_args = dict(n_layer=config['n_layer'], n_head=config['n_head'], 
-                        n_embd=config['n_embd'], block_size=config['block_size'],
-                        bias=config['bias'], vocab_size=config['vocab_size'], 
-                        dropout=config['dropout'])
-        model, checkpoint = initialize_model(model_args, config['init_from'], config['out_dir'], torch.device('cpu'))   # Initialize the model on CPU
-        print_color("Model initialized on PS.", 'yellow')
-        print_layer_params(model)
-
-        self.model = model  # Remember this is the raw model without and FSDP wrapper
+class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
+    def __init__(self, num_workers, sync_interval):
         self.lock = threading.Lock()
-        self.future_model = torch.futures.Future()
-        self.batch_update_size = num_workers    # number of workers to wait for before updating the model
+        self.init_condition = threading.Condition(self.lock)
+        self.grad_condition = threading.Condition(self.lock)
+        self.batch_update_size = num_workers
         self.curr_update_size = 0
-        self.zero_grad()
+        self.accumulated_grads = None
+        self.phase = Phase.INIT_RECEIVING
+        self.chunk_size = GRPC_CHUNK_SIZE
+        self.sync_interval = sync_interval
+        self.last_sync_time = None
+        self.model = None
+        self.optimizer = None
+        self.init_send_counter = num_workers - 1
+        print_color(f"Parameter Server initialized with {num_workers} workers and {sync_interval}s sync interval", "yellow")
 
-    def get_model(self):
-        return self.model
-    
-    def zero_grad(self):
-        for p in self.model.parameters():
-            p.grad = torch.zeros_like(p)
-    
-    @staticmethod
-    @rpc.functions.async_execution
-    def update_and_fetch_model(ps_rref, grads):
-        # Using the RRef to retrieve the local PS instance
-        self = ps_rref.local_value()
-        with self.lock:
+    def ReceiveGradients(self, request_iterator, context):
+        buffer = io.BytesIO()
+        for request in request_iterator:
+            buffer.write(request.gradient_chunk)
+        
+        buffer.seek(0)
+        grads = torch.load(buffer)
+
+        with self.grad_condition:
+            while self.phase != Phase.RECEIVING:
+                self.grad_condition.wait()
+
+            if self.accumulated_grads is None:
+                self.accumulated_grads = [g.clone() for g in grads]
+            else:
+                for acc_grad, grad in zip(self.accumulated_grads, grads):
+                    acc_grad += grad
+
             self.curr_update_size += 1
-            # accumulate gradients into .grad field
-            for p, g in zip(self.model.parameters(), grads):
-                p.grad += g
-
-            # Save the current future_model and return it to make sure the
-            # returned Future object holds the correct model even if another
-            # thread modifies future_model before this thread returns.
-            fut = self.future_model
+            print(f"Received gradients from worker. Current update size: {self.curr_update_size}/{self.batch_update_size}")
 
             if self.curr_update_size >= self.batch_update_size:
-                # update the model
-                for p in self.model.parameters():
-                    p.grad /= self.batch_update_size
-                averaged_grads = [p.grad.clone() for p in self.model.parameters()]
-                self.curr_update_size = 0
-                self.zero_grad()
-                # by setting the result on the Future object, all previous
-                # requests expecting this updated model will be notified and
-                # the their responses will be sent accordingly.
-                fut.set_result(averaged_grads) # updated model parameters
-                self.future_model = torch.futures.Future()
+                # Assert that the number of accumulated gradients matches the number of model parameters
+                assert len(list(self.model.parameters())) == len(self.accumulated_grads), \
+                    "Mismatch between number of model parameters and accumulated gradients"
 
-        return fut
+                # Average the gradients
+                for grad in self.accumulated_grads:
+                    grad /= self.batch_update_size
 
-def get_parameter_server(config, num_workers, rpc_worker_rank):
-    """
-    Returns a singleton parameter server to all trainer processes.
+                # Apply gradients to the model
+                for param, grad in zip(self.model.parameters(), self.accumulated_grads):
+                    assert param.shape == grad.shape, \
+                        f"Shape mismatch: param {param.shape}, grad {grad.shape}"
+                    param.grad = grad
 
-    Remote workers will call this function to get a handle to the parameter server.
-    """
-    global parameter_server
+                # Step the optimizer
+                self.optimizer.step()
+                self.optimizer.zero_grad()
 
-    # Ensure that we get only one handle to the ParameterServer.
-    with global_lock:
-        if not parameter_server:
-            # construct it once
-            print(f"Constructing parameter server for worker {rpc_worker_rank}...")
-            parameter_server = ParameterServer(config, num_workers)
-        else:
-            print(f"Reusing existing parameter server for worker {rpc_worker_rank}.")
-        return parameter_server
+                self.phase = Phase.SENDING
+                print("All gradients received and applied. Switching to SENDING phase.")
+                self.grad_condition.notify_all()
+        
+        return parameter_server_pb2.EmptyResponse()
 
-def init_rpc_parameter_synchronization(rpc_master_addr, rpc_master_port, rpc_num_workers):
-    # We will use RPC for parameter synchronization
+    def SendUpdatedParameters(self, request, context):
+        with self.grad_condition:
+            while self.phase != Phase.SENDING:
+                self.grad_condition.wait()
 
-    rpc_world_size = rpc_num_workers + 1  # Number of workers + 1 for the parameter server
+            buffer = io.BytesIO()
+            torch.save(self.model.state_dict(), buffer)
+            serialized_state = buffer.getvalue()
 
-    print(f"Initializing RPC for parameter server...")
+        for i in range(0, len(serialized_state), self.chunk_size):
+            chunk = serialized_state[i:i + self.chunk_size]
+            yield parameter_server_pb2.ParameterResponse(parameter_chunk=chunk)
 
-    rpc_backend_options = rpc.TensorPipeRpcBackendOptions(
-        init_method=f"tcp://{rpc_master_addr}:{rpc_master_port}",
-    )
+        with self.grad_condition:
+            self.curr_update_size -= 1
+            print(f"Sent updated parameters. Remaining updates: {self.curr_update_size}")
 
-    rpc.init_rpc(
-        f"ps",
-        rank=0,
-        world_size=rpc_world_size,
-        rpc_backend_options=rpc_backend_options
-    )
+            if self.curr_update_size == 0:
+                self.accumulated_grads = None
+                self.phase = Phase.RECEIVING
+                self.last_sync_time = time.time()  # Update last_sync_time here
+                print("All parameters sent. Switching back to RECEIVING phase.")
+                self.grad_condition.notify_all()
 
-    print(f"Parameter server: RPC initialized.")
+    def ReceiveInitialModel(self, request_iterator, context):
+        with self.init_condition:
+            assert self.phase == Phase.INIT_RECEIVING, "Parameter Server is not in INIT_RECEIVING phase"
+
+            buffer = io.BytesIO()
+            for request in request_iterator:
+                buffer.write(request.model_chunk)
+            
+            buffer.seek(0)
+            self.model = torch.load(buffer, map_location='cpu')
+            self.optimizer = torch.optim.SGD(self.model.parameters(), lr=1.0)   # We are simply applying the gradients directly to the model
+            print("Received initial model and initialized optimizer on Parameter Server")
+            
+            self.phase = Phase.INIT_SENDING
+            print("Switching to INIT_SENDING phase.")
+            self.init_condition.notify_all()
+
+        return parameter_server_pb2.EmptyResponse()
+
+    def SendInitialModel(self, request, context):
+        with self.init_condition:
+            while self.phase != Phase.INIT_SENDING:
+                self.init_condition.wait()
+
+            if self.model is None:
+                context.abort(grpc.StatusCode.FAILED_PRECONDITION, "Initial model not set")
+            
+            buffer = io.BytesIO()
+            torch.save(self.model, buffer)
+            serialized_model = buffer.getvalue()
+
+        for i in range(0, len(serialized_model), self.chunk_size):
+            chunk = serialized_model[i:i + self.chunk_size]
+            yield parameter_server_pb2.ModelResponse(model_chunk=chunk)
+
+        with self.init_condition:
+            self.init_send_counter -= 1
+            print(f"Sent initial model to a worker. Remaining workers: {self.init_send_counter}")
+
+            if self.init_send_counter == 0:
+                self.phase = Phase.RECEIVING
+                print("All initial models sent. Switching to RECEIVING phase.")
+                assert self.last_sync_time is None, "Last sync time should be None"
+                self.last_sync_time = time.time()
+                self.init_condition.notify_all()
+                self.grad_condition.notify_all()
+
+    def CheckSyncStatus(self, request, context):
+        with self.grad_condition:
+            while self.phase != Phase.RECEIVING:
+                self.grad_condition.wait()  # Wait for the RECEIVING phase to start
+            current_time = time.time()
+            should_sync = (current_time - self.last_sync_time) >= self.sync_interval
+        return parameter_server_pb2.SyncStatusResponse(should_sync=should_sync)
 
 def parse_arguments():
-    parser = argparse.ArgumentParser(description="Train a GPT model.")
-    parser.add_argument('--config', type=str, help='Path to the YAML configuration file.')
-    parser.add_argument('--rpc_master_addr', type=str, default='localhost', help='Address of the RPC master node (the parameter server).')
+    parser = argparse.ArgumentParser(description="Parameter Server")
     parser.add_argument('--rpc_master_port', type=int, default=4242, help='Port of the RPC master node (the parameter server).')
     parser.add_argument('--rpc_num_workers', type=int, default=1, help='Number of workers for training, excluding the parameter server.')
+    parser.add_argument('--sync_interval', type=int, default=60, help='Synchronization interval in seconds.')
     args = parser.parse_args()
-
     return args
+
+def serve(rpc_master_port, rpc_num_workers, sync_interval):
+    server = grpc.server(futures.ThreadPoolExecutor(max_workers=rpc_num_workers))
+    parameter_server_pb2_grpc.add_ParameterServerServicer_to_server(
+        ParameterServer(rpc_num_workers, sync_interval), server)
+    server.add_insecure_port(f'[::]:{rpc_master_port}')
+    print(f"Parameter server starting on [::]:{rpc_master_port}")
+    server.start()
+    server.wait_for_termination()
 
 def main():
     args = parse_arguments()
-
-    # Initialize RPC for parameter synchronization
-    init_rpc_parameter_synchronization(args.rpc_master_addr, args.rpc_master_port, args.rpc_num_workers)
-
-    rpc.shutdown()
-
+    serve(args.rpc_master_port, args.rpc_num_workers, args.sync_interval)
 
 if __name__ == "__main__":
     main()

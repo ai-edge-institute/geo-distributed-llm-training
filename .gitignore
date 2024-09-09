@@ -183,4 +183,8 @@ job_output/
 *.log
 
 # anything starts with test
-test*
+test.sh
+test_train.py
+
+# Thrift
+gen-py/
