@@ -40,6 +40,7 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         self.model = None
         self.optimizer = None
         self.init_send_counter = num_workers - 1
+        self.total_big_steps = 0
 
         # Set up logging
         self.setup_logger(log_folder)
@@ -68,29 +69,32 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             buffer.write(request.gradient_chunk)
         
         buffer.seek(0)
-        grads = torch.load(buffer)
+        data = torch.load(buffer)
+        grads = data['grads']
+        big_steps = data['big_steps']
 
         with self.grad_condition:
             while self.phase != Phase.RECEIVING:
                 self.grad_condition.wait()
 
             if self.accumulated_grads is None:
-                self.accumulated_grads = [g.clone() for g in grads]
+                self.accumulated_grads = [g.clone() * big_steps for g in grads]
             else:
                 for acc_grad, grad in zip(self.accumulated_grads, grads):
-                    acc_grad += grad
+                    acc_grad += grad * big_steps
 
+            self.total_big_steps += big_steps
             self.curr_update_size += 1
-            self.log_and_print(f"Received gradients from worker. Current update size: {self.curr_update_size}/{self.batch_update_size}")
+            self.log_and_print(f"Received gradients from worker. Current update size: {self.curr_update_size}/{self.batch_update_size}. Big steps: {big_steps}")
 
             if self.curr_update_size >= self.batch_update_size:
                 # Assert that the number of accumulated gradients matches the number of model parameters
                 assert len(list(self.model.parameters())) == len(self.accumulated_grads), \
                     "Mismatch between number of model parameters and accumulated gradients"
 
-                # Average the gradients
+                # Average the gradients based on the total number of big steps
                 for grad in self.accumulated_grads:
-                    grad /= self.batch_update_size
+                    grad /= self.total_big_steps
 
                 # Apply gradients to the model
                 for param, grad in zip(self.model.parameters(), self.accumulated_grads):
@@ -103,7 +107,7 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
                 self.optimizer.zero_grad()
 
                 self.phase = Phase.SENDING
-                self.log_and_print("All gradients received and applied. Switching to SENDING phase.")
+                self.log_and_print(f"All gradients received and applied. Total big steps: {self.total_big_steps}. Switching to SENDING phase.")
                 self.grad_condition.notify_all()
         
         return parameter_server_pb2.EmptyResponse()
@@ -127,6 +131,7 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
 
             if self.curr_update_size == 0:
                 self.accumulated_grads = None
+                self.total_big_steps = 0
                 self.phase = Phase.RECEIVING
                 self.log_and_print(f"All parameters sent. Switching back to RECEIVING phase. Time since last sync: {time.time() - self.last_sync_time:.2f}s")
                 self.last_sync_time = time.time()

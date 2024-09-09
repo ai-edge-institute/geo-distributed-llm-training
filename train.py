@@ -277,6 +277,55 @@ def parse_arguments():
 
     return args
 
+class ParameterClient:
+    def __init__(self, stub):
+        self.stub = stub
+        self.big_steps_since_last_sync = 0
+        self.total_data_sent = 0
+        self.total_data_received = 0
+
+    def send_gradients(self, model):
+        grads = [param.grad.data for param in model.parameters() if param.grad is not None]
+        
+        data_to_send = {
+            'grads': grads,
+            'big_steps': self.big_steps_since_last_sync
+        }
+        
+        buffer = io.BytesIO()
+        torch.save(data_to_send, buffer)
+        serialized_grads = buffer.getvalue()
+        
+        data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
+        self.total_data_sent += data_size
+
+        def gradient_generator():
+            for i in range(0, len(serialized_grads), GRPC_CHUNK_SIZE):
+                yield parameter_server_pb2.GradientRequest(gradient_chunk=serialized_grads[i:i+GRPC_CHUNK_SIZE])
+
+        self.stub.ReceiveGradients(gradient_generator())
+        
+        self.big_steps_since_last_sync = 0
+        
+        return data_size
+
+    def receive_parameters(self):
+        buffer = io.BytesIO()
+        for response in self.stub.SendUpdatedParameters(parameter_server_pb2.EmptyRequest()):
+            buffer.write(response.parameter_chunk)
+        
+        buffer.seek(0)
+        params = torch.load(buffer)
+        
+        data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
+        self.total_data_received += data_size
+        
+        return params, data_size
+
+    def check_sync_status(self):
+        response = self.stub.CheckSyncStatus(parameter_server_pb2.EmptyRequest())
+        return response.should_sync
+
 def main():
     args = parse_arguments()
 
@@ -323,9 +372,9 @@ def main():
 
     # Initialize the RPC
     if master_process:
-        # nitialize the RPC communication with the parameter server only on the master processI
         channel = grpc.insecure_channel(f"{rpc_master_addr}:{rpc_master_port}")
         ps_stub = parameter_server_pb2_grpc.ParameterServerStub(channel)
+        parameter_client = ParameterClient(ps_stub)
 
     # Create logger
     logger = create_logger(config['out_dir'], config, dist_local_rank)
@@ -411,6 +460,7 @@ def main():
     t0 = time.time()
     iter_num, running_mfu = 0, -1.0
     best_val_loss = 1e9
+    big_steps_since_last_sync = 0
     if checkpoint is not None:
         iter_num = checkpoint['iter_num']
         best_val_loss = checkpoint['best_val_loss']
@@ -519,6 +569,8 @@ def main():
                                                                     # normalize the gradient under the hood
                 loss.backward()
             if (iter_num + 1) % config['gradient_accumulation_steps'] == 0:
+                big_steps_since_last_sync += 1
+
                 # clip the gradients if necessary
                 if config['grad_clip'] != 0.0:
                     if dist_training:
@@ -532,13 +584,13 @@ def main():
                 # Check if it's time to sync with the parameter server
                 should_sync = False
                 if master_process:
-                    sync_status_response = ps_stub.CheckSyncStatus(parameter_server_pb2.EmptyRequest())
-                    should_sync = sync_status_response.should_sync
+                    should_sync = parameter_client.check_sync_status()
 
-                # Broadcast the sync status to all processes
-                should_sync_tensor = torch.tensor([should_sync], dtype=torch.bool, device=device)
-                dist.broadcast(should_sync_tensor, src=0)
-                should_sync = should_sync_tensor.item()
+                if dist_training:
+                    # Broadcast the sync status to all processes
+                    should_sync_tensor = torch.tensor([should_sync], dtype=torch.bool, device=device)
+                    dist.broadcast(should_sync_tensor, src=0)
+                    should_sync = should_sync_tensor.item()
                 
                 if should_sync:
                     if master_process:
@@ -556,29 +608,14 @@ def main():
                             for (name1, param1), (name2, param2) in zip(global_sync_model.named_parameters(), cpu_state.items()):
                                 assert name1 == name2, "Model parameters do not match"
                                 param1.grad = param1.data.clone().detach() - param2.data.clone().detach()
+                            parameter_client.big_steps_since_last_sync = big_steps_since_last_sync
+                            data_sent = parameter_client.send_gradients(global_sync_model)
+                            logger.info(f"Sent gradients to parameter server. Data sent: {data_sent:.2f} MB. "
+                                        f"Total data sent: {parameter_client.total_data_sent:.2f} MB")
 
-                            # Get the gradients from the global_sync_model
-                            grads = [p.grad.clone() for p in global_sync_model.parameters()]
-
-                            # Serialize gradients
-                            buffer = io.BytesIO()
-                            torch.save(grads, buffer)
-                            serialized_grads = buffer.getvalue()
-
-                            # Send gradients to the parameter server in chunks
-                            def gradient_generator():
-                                for i in range(0, len(serialized_grads), GRPC_CHUNK_SIZE):
-                                    yield parameter_server_pb2.GradientRequest(gradient_chunk=serialized_grads[i:i+GRPC_CHUNK_SIZE])
-
-                            ps_stub.ReceiveGradients(gradient_generator())
-
-                            # Fetch the updated parameters
-                            updated_params_buffer = io.BytesIO()
-                            for response in ps_stub.SendUpdatedParameters(parameter_server_pb2.EmptyRequest()):
-                                updated_params_buffer.write(response.parameter_chunk)
-
-                            updated_params_buffer.seek(0)
-                            updated_params = torch.load(updated_params_buffer)
+                            updated_params, data_received = parameter_client.receive_parameters()
+                            logger.info(f"Received updated parameters from parameter server. Data received: {data_received:.2f} MB. "
+                                        f"Total data received: {parameter_client.total_data_received:.2f} MB")
                             global_sync_model.load_state_dict(updated_params)
                         
                         # This is a last-ditch effort. We destroy the previous optimizer and FSDP instance, free up memory, and then re-establish the FSDP instance.
@@ -614,36 +651,23 @@ def main():
                         for (name1, param1), (name2, param2) in zip(global_sync_model.named_parameters(), cpu_state.items()):
                             assert name1 == name2, "Model parameters do not match"
                             param1.grad = param1.data.clone().detach() - param2.data.clone().detach()
-
-                        # Get the gradients from the global_sync_model
-                        grads = [p.grad.clone() for p in global_sync_model.parameters()]
-
-                        # Serialize gradients
-                        buffer = io.BytesIO()
-                        torch.save(grads, buffer)
-                        serialized_grads = buffer.getvalue()
-
-                        # Send gradients to the parameter server in chunks
-                        def gradient_generator():
-                            for i in range(0, len(serialized_grads), GRPC_CHUNK_SIZE):
-                                yield parameter_server_pb2.GradientRequest(gradient_chunk=serialized_grads[i:i+GRPC_CHUNK_SIZE])
-
-                        ps_stub.ReceiveGradients(gradient_generator())
-
-                        # Fetch the updated parameters
-                        updated_params_buffer = io.BytesIO()
-                        for response in ps_stub.SendUpdatedParameters(parameter_server_pb2.EmptyRequest()):
-                            updated_params_buffer.write(response.parameter_chunk)
+                        parameter_client.big_steps_since_last_sync = big_steps_since_last_sync
+                        data_sent = parameter_client.send_gradients(global_sync_model)
+                        logger.info(f"Sent gradients to parameter server. Data sent: {data_sent:.2f} MB. "
+                                    f"Total data sent: {parameter_client.total_data_sent:.2f} MB")
                         
-                        updated_params_buffer.seek(0)
-                        updated_params = torch.load(updated_params_buffer)
+                        updated_params, data_received = parameter_client.receive_parameters()
+                        logger.info(f"Received updated parameters from parameter server. Data received: {data_received:.2f} MB. "
+                                    f"Total data received: {parameter_client.total_data_received:.2f} MB")
                         model.load_state_dict(updated_params)
                         model.to(device)
                         global_sync_model.load_state_dict(updated_params)
 
                     if master_process:
-                        print_color("Model parameters after global sync:", 'red')
-                        print_layer_params(global_sync_model, rpc_worker_rank, logger)
+                        print_color(f"Model parameters after global sync:")
+                        print_layer_params(global_sync_model if dist_training else model, rpc_worker_rank, logger)
+
+                    big_steps_since_last_sync = 0
 
             # timing and logging
             t1 = time.time()
@@ -674,7 +698,8 @@ def main():
             iter_num += 1
 
     # Clean up gRPC channel
-    channel.close()
+    if master_process:
+        channel.close()
 
 if __name__ == '__main__':
     main()
