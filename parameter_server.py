@@ -28,6 +28,7 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         self.lock = threading.Lock()
         self.init_condition = threading.Condition(self.lock)
         self.grad_condition = threading.Condition(self.lock)
+        self.num_workers = num_workers
         self.batch_update_size = num_workers
         self.curr_update_size = 0
         self.accumulated_grads = None
@@ -120,8 +121,14 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             self.optimizer = torch.optim.SGD(self.model.parameters(), lr=1.0)   # We are simply applying the gradients directly to the model
             print("Received initial model and initialized optimizer on Parameter Server")
             
-            self.phase = Phase.INIT_SENDING
-            print("Switching to INIT_SENDING phase.")
+            if self.num_workers == 1:
+                self.phase = Phase.RECEIVING
+                print("Single worker detected. Skipping INIT_SENDING phase and switching directly to RECEIVING phase.")
+                self.grad_condition.notify_all()
+            else:
+                self.phase = Phase.INIT_SENDING
+                print("Switching to INIT_SENDING phase.")
+            
             self.init_condition.notify_all()
 
         return parameter_server_pb2.EmptyResponse()
