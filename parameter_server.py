@@ -1,11 +1,13 @@
 import threading
 import argparse
 import time
+import os
+import sys
+import logging
+
 import torch
 from torch import optim
 
-import threading
-import torch
 import grpc
 from concurrent import futures
 import grpc_parameter_server.parameter_server_pb2 as parameter_server_pb2
@@ -24,7 +26,7 @@ class Phase(Enum):
     SENDING = auto()
 
 class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
-    def __init__(self, num_workers, sync_interval):
+    def __init__(self, num_workers, sync_interval, log_folder):
         self.lock = threading.Lock()
         self.init_condition = threading.Condition(self.lock)
         self.grad_condition = threading.Condition(self.lock)
@@ -38,7 +40,27 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         self.model = None
         self.optimizer = None
         self.init_send_counter = num_workers - 1
-        print_color(f"Parameter Server initialized with {num_workers} workers and {sync_interval}s sync interval", "yellow")
+
+        # Set up logging
+        self.setup_logger(log_folder)
+        self.log_and_print(f"Parameter Server initialized with {num_workers} workers and {sync_interval}s sync interval")
+
+    def setup_logger(self, log_folder):
+        if not os.path.exists(log_folder):
+            os.makedirs(log_folder)
+        log_file = os.path.join(log_folder, 'parameter_server.log')
+        file_handler = logging.FileHandler(log_file)
+        console_handler = logging.StreamHandler(sys.stdout)
+        formatter = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
+        file_handler.setFormatter(formatter)
+        console_handler.setFormatter(formatter)
+        self.logger = logging.getLogger('ParameterServer')
+        self.logger.setLevel(logging.INFO)
+        self.logger.addHandler(file_handler)
+        self.logger.addHandler(console_handler)
+
+    def log_and_print(self, message):
+        self.logger.info(message)
 
     def ReceiveGradients(self, request_iterator, context):
         buffer = io.BytesIO()
@@ -59,7 +81,7 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
                     acc_grad += grad
 
             self.curr_update_size += 1
-            print(f"Received gradients from worker. Current update size: {self.curr_update_size}/{self.batch_update_size}")
+            self.log_and_print(f"Received gradients from worker. Current update size: {self.curr_update_size}/{self.batch_update_size}")
 
             if self.curr_update_size >= self.batch_update_size:
                 # Assert that the number of accumulated gradients matches the number of model parameters
@@ -81,7 +103,7 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
                 self.optimizer.zero_grad()
 
                 self.phase = Phase.SENDING
-                print("All gradients received and applied. Switching to SENDING phase.")
+                self.log_and_print("All gradients received and applied. Switching to SENDING phase.")
                 self.grad_condition.notify_all()
         
         return parameter_server_pb2.EmptyResponse()
@@ -101,13 +123,13 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
 
         with self.grad_condition:
             self.curr_update_size -= 1
-            print(f"Sent updated parameters. Remaining updates: {self.curr_update_size}")
+            self.log_and_print(f"Sent updated parameters. Remaining updates: {self.curr_update_size}")
 
             if self.curr_update_size == 0:
                 self.accumulated_grads = None
                 self.phase = Phase.RECEIVING
-                self.last_sync_time = time.time()  # Update last_sync_time here
-                print("All parameters sent. Switching back to RECEIVING phase.")
+                self.log_and_print(f"All parameters sent. Switching back to RECEIVING phase. Time since last sync: {time.time() - self.last_sync_time:.2f}s")
+                self.last_sync_time = time.time()
                 self.grad_condition.notify_all()
 
     def ReceiveInitialModel(self, request_iterator, context):
@@ -121,16 +143,16 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             buffer.seek(0)
             self.model = torch.load(buffer, map_location='cpu')
             self.optimizer = torch.optim.SGD(self.model.parameters(), lr=1.0)   # We are simply applying the gradients directly to the model
-            print("Received initial model and initialized optimizer on Parameter Server")
+            self.log_and_print("Received initial model and initialized optimizer on Parameter Server")
             
             if self.batch_update_size == 1:
                 self.phase = Phase.RECEIVING
-                print("Single worker detected. Skipping INIT_SENDING phase and switching directly to RECEIVING phase.")
+                self.log_and_print("Single worker detected. Skipping INIT_SENDING phase and switching directly to RECEIVING phase.")
                 self.last_sync_time = time.time()
                 self.grad_condition.notify_all()
             else:
                 self.phase = Phase.INIT_SENDING
-                print("Switching to INIT_SENDING phase.")
+                self.log_and_print("Switching to INIT_SENDING phase.")
             
             self.init_condition.notify_all()
 
@@ -154,11 +176,11 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
 
         with self.init_condition:
             self.init_send_counter -= 1
-            print(f"Sent initial model to a worker. Remaining workers: {self.init_send_counter}")
+            self.log_and_print(f"Sent initial model to a worker. Remaining workers: {self.init_send_counter}")
 
             if self.init_send_counter == 0:
                 self.phase = Phase.RECEIVING
-                print("All initial models sent. Switching to RECEIVING phase.")
+                self.log_and_print("All initial models sent. Switching to RECEIVING phase.")
                 assert self.last_sync_time is None, "Last sync time should be None"
                 self.last_sync_time = time.time()
                 self.init_condition.notify_all()
@@ -177,21 +199,22 @@ def parse_arguments():
     parser.add_argument('--rpc_master_port', type=int, default=4242, help='Port of the RPC master node (the parameter server).')
     parser.add_argument('--rpc_num_workers', type=int, default=1, help='Number of workers for training, excluding the parameter server.')
     parser.add_argument('--sync_interval', type=int, default=60, help='Synchronization interval in seconds.')
+    parser.add_argument('--log_folder', type=str, default='ps_logs', help='Folder to store log files.')
     args = parser.parse_args()
     return args
 
-def serve(rpc_master_port, rpc_num_workers, sync_interval):
+def serve(rpc_master_port, rpc_num_workers, sync_interval, log_folder):
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=rpc_num_workers))
-    parameter_server_pb2_grpc.add_ParameterServerServicer_to_server(
-        ParameterServer(rpc_num_workers, sync_interval), server)
+    parameter_server = ParameterServer(rpc_num_workers, sync_interval, log_folder)
+    parameter_server_pb2_grpc.add_ParameterServerServicer_to_server(parameter_server, server)
     server.add_insecure_port(f'[::]:{rpc_master_port}')
-    print(f"Parameter server starting on [::]:{rpc_master_port}")
+    parameter_server.log_and_print(f"Parameter server starting on [::]:{rpc_master_port}")
     server.start()
     server.wait_for_termination()
 
 def main():
     args = parse_arguments()
-    serve(args.rpc_master_port, args.rpc_num_workers, args.sync_interval)
+    serve(args.rpc_master_port, args.rpc_num_workers, args.sync_interval, args.log_folder)
 
 if __name__ == "__main__":
     main()

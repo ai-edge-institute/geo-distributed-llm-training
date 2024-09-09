@@ -429,11 +429,11 @@ def main():
                 very_first_iter_start_time_ms = (time.time() - t0) * 1000
                 print_color(f"Time to start the very first iteration: {very_first_iter_start_time_ms:.2f}ms", 'yellow')
                 logger.info(f"Time to start the very first iteration: {very_first_iter_start_time_ms:.2f}ms")
-                # print the very first batch for debugging
-                print(f"X: {X}")
-                print(f"Y: {Y}")
-                logger.info(f"X: {X}")
-                logger.info(f"Y: {Y}")
+                # Print the first 5 values of X and Y after flattening for verifying that each worker is training with different data
+                print(f"X: {X.flatten()[:5]}")
+                print(f"Y: {Y.flatten()[:5]}")
+                logger.info(f"X: {X.flatten()[:5]}")
+                logger.info(f"Y: {Y.flatten()[:5]}")
             if device_type == 'cuda':
                 # pin arrays x,y, which allows us to move them to GPU asynchronously (non_blocking=True)
                 X, Y = X.to(device, non_blocking=True), Y.to(device, non_blocking=True)
@@ -444,122 +444,6 @@ def main():
             lr = get_lr(iter_num, config['warmup_iters'], config['learning_rate'], config['lr_decay_iters'], config['min_lr']) if config['decay_lr'] else config['learning_rate']
             for param_group in local_optimizer.param_groups:
                 param_group['lr'] = lr
-
-            # Check if it's time to sync with the parameter server
-            should_sync = False
-            if master_process:
-                sync_status_response = ps_stub.CheckSyncStatus(parameter_server_pb2.EmptyRequest())
-                should_sync = sync_status_response.should_sync
-
-            # Broadcast the sync status to all processes
-            should_sync_tensor = torch.tensor([should_sync], dtype=torch.bool, device=device)
-            dist.broadcast(should_sync_tensor, src=0)
-            should_sync = should_sync_tensor.item()
-            
-            if should_sync:
-                if master_process:
-                    print_color(f"Global sync at iter {iter_num}", 'cyan')
-                    logger.info(f"Global sync at iter {iter_num}")
-                if dist_training:
-                    save_policy = FullStateDictConfig(offload_to_cpu=True, rank0_only=True)
-                    with FSDP.state_dict_type(
-                        model, StateDictType.FULL_STATE_DICT, save_policy
-                    ):
-                        cpu_state = model.state_dict()
-
-                    if master_process:
-                        # Set the global_sync_model gradients to be the difference between model and model_copy_copy
-                        for (name1, param1), (name2, param2) in zip(global_sync_model.named_parameters(), cpu_state.items()):
-                            assert name1 == name2, "Model parameters do not match"
-                            param1.grad = param1.data.clone().detach() - param2.data.clone().detach()
-
-                        # Get the gradients from the global_sync_model
-                        grads = [p.grad.clone() for p in global_sync_model.parameters()]
-
-                        # Serialize gradients
-                        buffer = io.BytesIO()
-                        torch.save(grads, buffer)
-                        serialized_grads = buffer.getvalue()
-
-                        # Send gradients to the parameter server in chunks
-                        def gradient_generator():
-                            for i in range(0, len(serialized_grads), GRPC_CHUNK_SIZE):
-                                yield parameter_server_pb2.GradientRequest(gradient_chunk=serialized_grads[i:i+GRPC_CHUNK_SIZE])
-
-                        ps_stub.ReceiveGradients(gradient_generator())
-
-                        # Fetch the updated parameters
-                        updated_params_buffer = io.BytesIO()
-                        for response in ps_stub.SendUpdatedParameters(parameter_server_pb2.EmptyRequest()):
-                            updated_params_buffer.write(response.parameter_chunk)
-
-                        updated_params_buffer.seek(0)
-                        updated_params = torch.load(updated_params_buffer)
-                        global_sync_model.load_state_dict(updated_params)
-                    
-                    # This is a last-ditch effort. We destroy the previous optimizer and FSDP instance, free up memory, and then re-establish the FSDP instance.
-                    # TODO: improve it probably with a more efficient way
-
-                    # free up memory of the original FSDP model
-                    del model   
-                    gc.collect()
-                    torch.cuda.empty_cache()
-
-                    # re-establish the FSDP model  
-                    if master_process:
-                        model = copy.deepcopy(global_sync_model).to(device)  # copy the global_sync_model back to the model
-                    else:
-                        model, _ = initialize_model(model_args, 'scratch', config['out_dir'], device)
-                    model = FSDP(
-                        model,
-                        sharding_strategy=model_sharding_strategy,
-                        auto_wrap_policy=wrapping_policy,
-                        mixed_precision=mp_policy,
-                        device_id=device,
-                        sync_module_states=True,    # sync module states across workers using parameters on rank 0
-                    )
-                    prev_local_optimizer_state = copy.deepcopy(local_optimizer.state_dict())
-                    del local_optimizer
-                    gc.collect()
-                    local_optimizer = configure_optimizers(model, config['weight_decay'], config['learning_rate'], (config['beta1'], config['beta2']), device_type)
-                    local_optimizer.load_state_dict(prev_local_optimizer_state)
-                else:
-                    cpu_state = model.to('cpu').state_dict()  # copy the model state to CPU
-
-                    # Set the global_sync_model gradients to be the difference between global_sync_model and trained_model_state
-                    for (name1, param1), (name2, param2) in zip(global_sync_model.named_parameters(), cpu_state.items()):
-                        assert name1 == name2, "Model parameters do not match"
-                        param1.grad = param1.data.clone().detach() - param2.data.clone().detach()
-
-                    # Get the gradients from the global_sync_model
-                    grads = [p.grad.clone() for p in global_sync_model.parameters()]
-
-                    # Serialize gradients
-                    buffer = io.BytesIO()
-                    torch.save(grads, buffer)
-                    serialized_grads = buffer.getvalue()
-
-                    # Send gradients to the parameter server in chunks
-                    def gradient_generator():
-                        for i in range(0, len(serialized_grads), GRPC_CHUNK_SIZE):
-                            yield parameter_server_pb2.GradientRequest(gradient_chunk=serialized_grads[i:i+GRPC_CHUNK_SIZE])
-
-                    ps_stub.ReceiveGradients(gradient_generator())
-
-                    # Fetch the updated parameters
-                    updated_params_buffer = io.BytesIO()
-                    for response in ps_stub.SendUpdatedParameters(parameter_server_pb2.EmptyRequest()):
-                        updated_params_buffer.write(response.parameter_chunk)
-                    
-                    updated_params_buffer.seek(0)
-                    updated_params = torch.load(updated_params_buffer)
-                    model.load_state_dict(updated_params)
-                    model.to(device)
-                    global_sync_model.load_state_dict(updated_params)
-
-                if master_process:
-                    print_color("Model parameters after global sync:", 'red')
-                    print_layer_params(global_sync_model, rpc_worker_rank, logger)
 
             # evaluate the loss on train/val sets and write checkpoints
             if iter_num % config['eval_interval'] == 0:
@@ -644,6 +528,122 @@ def main():
                 local_optimizer.step()
                 # flush the gradients as soon as we can, no need for this memory anymore
                 local_optimizer.zero_grad(set_to_none=True)
+
+                # Check if it's time to sync with the parameter server
+                should_sync = False
+                if master_process:
+                    sync_status_response = ps_stub.CheckSyncStatus(parameter_server_pb2.EmptyRequest())
+                    should_sync = sync_status_response.should_sync
+
+                # Broadcast the sync status to all processes
+                should_sync_tensor = torch.tensor([should_sync], dtype=torch.bool, device=device)
+                dist.broadcast(should_sync_tensor, src=0)
+                should_sync = should_sync_tensor.item()
+                
+                if should_sync:
+                    if master_process:
+                        print_color(f"Global sync at iter {iter_num}", 'cyan')
+                        logger.info(f"Global sync at iter {iter_num}")
+                    if dist_training:
+                        save_policy = FullStateDictConfig(offload_to_cpu=True, rank0_only=True)
+                        with FSDP.state_dict_type(
+                            model, StateDictType.FULL_STATE_DICT, save_policy
+                        ):
+                            cpu_state = model.state_dict()
+
+                        if master_process:
+                            # Set the global_sync_model gradients to be the difference between model and model_copy_copy
+                            for (name1, param1), (name2, param2) in zip(global_sync_model.named_parameters(), cpu_state.items()):
+                                assert name1 == name2, "Model parameters do not match"
+                                param1.grad = param1.data.clone().detach() - param2.data.clone().detach()
+
+                            # Get the gradients from the global_sync_model
+                            grads = [p.grad.clone() for p in global_sync_model.parameters()]
+
+                            # Serialize gradients
+                            buffer = io.BytesIO()
+                            torch.save(grads, buffer)
+                            serialized_grads = buffer.getvalue()
+
+                            # Send gradients to the parameter server in chunks
+                            def gradient_generator():
+                                for i in range(0, len(serialized_grads), GRPC_CHUNK_SIZE):
+                                    yield parameter_server_pb2.GradientRequest(gradient_chunk=serialized_grads[i:i+GRPC_CHUNK_SIZE])
+
+                            ps_stub.ReceiveGradients(gradient_generator())
+
+                            # Fetch the updated parameters
+                            updated_params_buffer = io.BytesIO()
+                            for response in ps_stub.SendUpdatedParameters(parameter_server_pb2.EmptyRequest()):
+                                updated_params_buffer.write(response.parameter_chunk)
+
+                            updated_params_buffer.seek(0)
+                            updated_params = torch.load(updated_params_buffer)
+                            global_sync_model.load_state_dict(updated_params)
+                        
+                        # This is a last-ditch effort. We destroy the previous optimizer and FSDP instance, free up memory, and then re-establish the FSDP instance.
+                        # TODO: improve it probably with a more efficient way
+
+                        # free up memory of the original FSDP model
+                        del model   
+                        gc.collect()
+                        torch.cuda.empty_cache()
+
+                        # re-establish the FSDP model  
+                        if master_process:
+                            model = copy.deepcopy(global_sync_model).to(device)  # copy the global_sync_model back to the model
+                        else:
+                            model, _ = initialize_model(model_args, 'scratch', config['out_dir'], device)
+                        model = FSDP(
+                            model,
+                            sharding_strategy=model_sharding_strategy,
+                            auto_wrap_policy=wrapping_policy,
+                            mixed_precision=mp_policy,
+                            device_id=device,
+                            sync_module_states=True,    # sync module states across workers using parameters on rank 0
+                        )
+                        prev_local_optimizer_state = copy.deepcopy(local_optimizer.state_dict())
+                        del local_optimizer
+                        gc.collect()
+                        local_optimizer = configure_optimizers(model, config['weight_decay'], config['learning_rate'], (config['beta1'], config['beta2']), device_type)
+                        local_optimizer.load_state_dict(prev_local_optimizer_state)
+                    else:
+                        cpu_state = model.to('cpu').state_dict()  # copy the model state to CPU
+
+                        # Set the global_sync_model gradients to be the difference between global_sync_model and trained_model_state
+                        for (name1, param1), (name2, param2) in zip(global_sync_model.named_parameters(), cpu_state.items()):
+                            assert name1 == name2, "Model parameters do not match"
+                            param1.grad = param1.data.clone().detach() - param2.data.clone().detach()
+
+                        # Get the gradients from the global_sync_model
+                        grads = [p.grad.clone() for p in global_sync_model.parameters()]
+
+                        # Serialize gradients
+                        buffer = io.BytesIO()
+                        torch.save(grads, buffer)
+                        serialized_grads = buffer.getvalue()
+
+                        # Send gradients to the parameter server in chunks
+                        def gradient_generator():
+                            for i in range(0, len(serialized_grads), GRPC_CHUNK_SIZE):
+                                yield parameter_server_pb2.GradientRequest(gradient_chunk=serialized_grads[i:i+GRPC_CHUNK_SIZE])
+
+                        ps_stub.ReceiveGradients(gradient_generator())
+
+                        # Fetch the updated parameters
+                        updated_params_buffer = io.BytesIO()
+                        for response in ps_stub.SendUpdatedParameters(parameter_server_pb2.EmptyRequest()):
+                            updated_params_buffer.write(response.parameter_chunk)
+                        
+                        updated_params_buffer.seek(0)
+                        updated_params = torch.load(updated_params_buffer)
+                        model.load_state_dict(updated_params)
+                        model.to(device)
+                        global_sync_model.load_state_dict(updated_params)
+
+                    if master_process:
+                        print_color("Model parameters after global sync:", 'red')
+                        print_layer_params(global_sync_model, rpc_worker_rank, logger)
 
             # timing and logging
             t1 = time.time()
