@@ -277,15 +277,6 @@ def parse_arguments():
 
     return args
 
-def print_local_model_info(model):
-    rank = int(os.environ.get('RANK', -1))
-    for name, param in model.named_parameters():
-        # print(f"{rank} - {name} - {param}")
-        # print(f"{rank} - {name} - {param.data.shape}")
-        # print(f"{rank} - {name} - {param.grad}")
-        print(f"{rank} - {name} - {param.data.shape}")
-
-
 def main():
     args = parse_arguments()
 
@@ -377,7 +368,7 @@ def main():
     print_color("number of parameters: %.2fM" % (model.get_num_params()/1e6,))
 
     # Create a cpu model for global synchronization
-    if master_process
+    if master_process:
         global_sync_model = copy.deepcopy(model).to('cpu')  # model for parameter server synchronization, placed on CPU
         print_layer_params(model, rpc_worker_rank, logger)
         
@@ -455,10 +446,20 @@ def main():
                 param_group['lr'] = lr
 
             # Check if it's time to sync with the parameter server
-            sync_status_response = ps_stub.CheckSyncStatus(parameter_server_pb2.EmptyRequest())
-            if sync_status_response.should_sync:
-                print_color(f"Global sync at iter {iter_num}", 'cyan')
-                logger.info(f"Global sync at iter {iter_num}")
+            should_sync = False
+            if master_process:
+                sync_status_response = ps_stub.CheckSyncStatus(parameter_server_pb2.EmptyRequest())
+                should_sync = sync_status_response.should_sync
+
+            # Broadcast the sync status to all processes
+            should_sync_tensor = torch.tensor([should_sync], dtype=torch.bool, device=device)
+            dist.broadcast(should_sync_tensor, src=0)
+            should_sync = should_sync_tensor.item()
+            
+            if should_sync:
+                if master_process:
+                    print_color(f"Global sync at iter {iter_num}", 'cyan')
+                    logger.info(f"Global sync at iter {iter_num}")
                 if dist_training:
                     save_policy = FullStateDictConfig(offload_to_cpu=True, rank0_only=True)
                     with FSDP.state_dict_type(
@@ -559,9 +560,6 @@ def main():
                 if master_process:
                     print_color("Model parameters after global sync:", 'red')
                     print_layer_params(global_sync_model, rpc_worker_rank, logger)
-                else:
-                    print_color("Model parameters after global sync:", 'red')
-                    print_layer_params(global_sync_model, rpc_worker_rank, logger, log_only=True)
 
             # evaluate the loss on train/val sets and write checkpoints
             if iter_num % config['eval_interval'] == 0:
@@ -577,13 +575,6 @@ def main():
                         f"| step {iter_num:010d} "
                         f"| val loss {val_loss:.4f}"
                     )
-                    if config['wandb_log']:
-                        wandb.log({
-                            "iter": iter_num,
-                            "val/loss": val_loss,
-                            "lr": lr,
-                            "mfu": running_mfu * 100,
-                        })
                 
                 is_best = val_loss < best_val_loss
                 if is_best or config['always_save_checkpoint']:

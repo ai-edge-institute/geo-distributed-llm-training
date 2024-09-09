@@ -62,9 +62,11 @@ DEFAULT_CONFIG = {
         "lr_decay_iters": None,     # DO NOT SET MANUALLY, will be set automatically;
                                     # should be ~= max_iters per Chinchilla
         "min_lr": 6e-5, # minimum learning rate, should be ~= learning_rate/10 per Chinchilla
-        # Federated learning settings
-        "global_sync_iters": 5000,  # global synchronization every N iterations
-                                    # should be a multiple of gradient_accumulation_steps
+        # Distributed training settings
+        "backend": 'nccl',  # 'nccl', 'gloo', etc. 'nccl' for NVLink and 'gloo' for 'PCI-e' communication
+        "sharding_strategy": 'full_shard',  # 'full_shard': Parameters, gradients, and optimizer states are sharded
+                                            # 'no_shard': Reduced to DDP with no sharding
+                                            # TODO: support more sharding strategies https://pytorch.org/docs/stable/_modules/torch/distributed/fsdp/api.html#ShardingStrategy
         # system
         "device": 'cuda',   # examples: 'cpu', 'cuda', 'cuda:0', 'cuda:1' etc., or try 'mps' on macbooks. 
                             # Only use for single GPU training. For multi-GPU training, override with DDP. 

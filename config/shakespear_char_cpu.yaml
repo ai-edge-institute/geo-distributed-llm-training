@@ -33,7 +33,4 @@ beta2: 0.99 # make a bit bigger because number of tokens per iter is small
 
 warmup_iters: 100 # not super necessary potentially
 
-# global_sync_iters: 1000000000000000000000000
-global_sync_iters: 10 # for debugging, don't wait too long
-
 device: 'cpu'
