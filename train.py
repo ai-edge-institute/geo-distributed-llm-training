@@ -399,7 +399,8 @@ def main():
                     yield parameter_server_pb2.ModelRequest(model_chunk=serialized_model[i:i+GRPC_CHUNK_SIZE])
 
             ps_stub.ReceiveInitialModel(model_generator())
-            print_color(f"Sent initial model to the parameter server for worker {rpc_worker_rank}")
+            data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
+            print_color(f"Sent initial model ({data_size:.2f} MB) to the parameter server for worker {rpc_worker_rank}")
 
         else: 
             # Other workers receive the initial model from the parameter server
@@ -410,6 +411,8 @@ def main():
             model_buffer.seek(0)
             model = torch.load(model_buffer)
             model = model.to(device)
+            data_size = model_buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
+            print_color(f"Received initial model ({data_size:.2f} MB) from the parameter server for worker {rpc_worker_rank}")
 
         print_color(f"Model initialized and synchronized for worker {rpc_worker_rank}")
 
@@ -612,9 +615,13 @@ def main():
                             data_sent = parameter_client.send_gradients(global_sync_model)
                             logger.info(f"Sent gradients to parameter server. Data sent: {data_sent:.2f} MB. "
                                         f"Total data sent: {parameter_client.total_data_sent:.2f} MB")
+                            print(f"Sent gradients to parameter server. Data sent: {data_sent:.2f} MB. "
+                                        f"Total data sent: {parameter_client.total_data_sent:.2f} MB")
 
                             updated_params, data_received = parameter_client.receive_parameters()
                             logger.info(f"Received updated parameters from parameter server. Data received: {data_received:.2f} MB. "
+                                        f"Total data received: {parameter_client.total_data_received:.2f} MB")
+                            print(f"Received updated parameters from parameter server. Data received: {data_received:.2f} MB. "
                                         f"Total data received: {parameter_client.total_data_received:.2f} MB")
                             global_sync_model.load_state_dict(updated_params)
                         

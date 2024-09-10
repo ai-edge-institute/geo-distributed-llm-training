@@ -25,6 +25,10 @@ class Phase(Enum):
     RECEIVING = auto()
     SENDING = auto()
 
+class DataCategory(Enum):
+    SEND = auto()
+    RECEIVE = auto()
+
 class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
     def __init__(self, num_workers, sync_interval, log_folder):
         self.lock = threading.Lock()
@@ -41,6 +45,8 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         self.optimizer = None
         self.init_send_counter = num_workers - 1
         self.total_big_steps = 0
+        self.total_data_received = 0
+        self.total_data_sent = 0
 
         # Set up logging
         self.setup_logger(log_folder)
@@ -50,7 +56,7 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         if not os.path.exists(log_folder):
             os.makedirs(log_folder)
         log_file = os.path.join(log_folder, 'parameter_server.log')
-        file_handler = logging.FileHandler(log_file)
+        file_handler = logging.FileHandler(log_file, mode='w')
         console_handler = logging.StreamHandler(sys.stdout)
         formatter = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
         file_handler.setFormatter(formatter)
@@ -63,10 +69,42 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
     def log_and_print(self, message):
         self.logger.info(message)
 
+    def log_data_size(self, data_size, direction):
+        size_mb = data_size / (1024 * 1024)
+        size_gb = size_mb / 1024
+        size_tb = size_gb / 1024
+
+        if size_tb >= 1:
+            size_str = f"{size_tb:.2f} TB"
+        elif size_gb >= 1:
+            size_str = f"{size_gb:.2f} GB"
+        else:
+            size_str = f"{size_mb:.2f} MB"
+
+        total_size_mb = self.total_data_received / (1024 * 1024)
+        total_size_gb = total_size_mb / 1024
+        total_size_tb = total_size_gb / 1024
+
+        if total_size_tb >= 1:
+            total_size_str = f"{total_size_tb:.2f} TB"
+        elif total_size_gb >= 1:
+            total_size_str = f"{total_size_gb:.2f} GB"
+        else:
+            total_size_str = f"{total_size_mb:.2f} MB"
+
+        if direction == DataCategory.RECEIVE:
+            self.log_and_print(f"Received {size_str} of data. Total data received: {total_size_str}")
+        else:
+            assert direction == DataCategory.SEND, "Invalid data category"
+            self.log_and_print(f"Sent {size_str} of data. Total data sent: {total_size_str}")
+
     def ReceiveGradients(self, request_iterator, context):
+        start_time = time.time()  # Start timing the receive operation
         buffer = io.BytesIO()
         for request in request_iterator:
             buffer.write(request.gradient_chunk)
+        end_time = time.time()  # End timing the receive operation
+        self.log_and_print(f"Time taken to receive gradients: {end_time - start_time:.2f} seconds")    
         
         buffer.seek(0)
         data = torch.load(buffer)
@@ -76,6 +114,10 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         with self.grad_condition:
             while self.phase != Phase.RECEIVING:
                 self.grad_condition.wait()
+
+            data_size = buffer.getbuffer().nbytes
+            self.total_data_received += data_size
+            self.log_data_size(data_size, DataCategory.RECEIVE)
 
             if self.accumulated_grads is None:
                 self.accumulated_grads = [g.clone() * big_steps for g in grads]
@@ -120,13 +162,19 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             buffer = io.BytesIO()
             torch.save(self.model.state_dict(), buffer)
             serialized_state = buffer.getvalue()
+            data_size = buffer.getbuffer().nbytes
 
+        start_time = time.time()  # Start timing the send operation
         for i in range(0, len(serialized_state), self.chunk_size):
             chunk = serialized_state[i:i + self.chunk_size]
             yield parameter_server_pb2.ParameterResponse(parameter_chunk=chunk)
+        end_time = time.time()  # End timing the send operation
+        self.log_and_print(f"Time taken to send updated parameters: {end_time - start_time:.2f} seconds")
 
         with self.grad_condition:
             self.curr_update_size -= 1
+            self.total_data_sent += data_size
+            self.log_data_size(data_size, DataCategory.SEND)
             self.log_and_print(f"Sent updated parameters. Remaining updates: {self.curr_update_size}")
 
             if self.curr_update_size == 0:
@@ -141,13 +189,20 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         with self.init_condition:
             assert self.phase == Phase.INIT_RECEIVING, "Parameter Server is not in INIT_RECEIVING phase"
 
+            start_time = time.time()  # Start timing the receive operation
             buffer = io.BytesIO()
             for request in request_iterator:
                 buffer.write(request.model_chunk)
-            
+            end_time = time.time()  # End timing the receive operation
+            self.log_and_print(f"Time taken to receive initial model: {end_time - start_time:.2f} seconds")
+
             buffer.seek(0)
             self.model = torch.load(buffer, map_location='cpu')
             self.optimizer = torch.optim.SGD(self.model.parameters(), lr=1.0)   # We are simply applying the gradients directly to the model
+
+            data_size = buffer.getbuffer().nbytes
+            self.total_data_received += data_size
+            self.log_data_size(data_size, DataCategory.RECEIVE)
             self.log_and_print("Received initial model and initialized optimizer on Parameter Server")
             
             if self.batch_update_size == 1:
@@ -174,13 +229,19 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             buffer = io.BytesIO()
             torch.save(self.model, buffer)
             serialized_model = buffer.getvalue()
+            data_size = buffer.getbuffer().nbytes
 
+        start_time = time.time()  # Start timing the send operation
         for i in range(0, len(serialized_model), self.chunk_size):
             chunk = serialized_model[i:i + self.chunk_size]
             yield parameter_server_pb2.ModelResponse(model_chunk=chunk)
+        end_time = time.time()  # End timing the send operation
+        self.log_and_print(f"Time taken to send initial model: {end_time - start_time:.2f} seconds")
 
         with self.init_condition:
             self.init_send_counter -= 1
+            self.total_data_sent += data_size
+            self.log_data_size(data_size, DataCategory.SEND)
             self.log_and_print(f"Sent initial model to a worker. Remaining workers: {self.init_send_counter}")
 
             if self.init_send_counter == 0:
