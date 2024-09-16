@@ -8,6 +8,7 @@ service ParameterServer {
   rpc ReceiveGradients (stream GradientRequest) returns (EmptyResponse) {}
   rpc SendUpdatedParameters (EmptyRequest) returns (stream ParameterResponse) {}
   rpc CheckSyncStatus (EmptyRequest) returns (SyncStatusResponse) {}
+  rpc GetLatestModelState (EmptyRequest) returns (stream ModelStateResponse) {}
 }
 
 message ModelRequest {
@@ -32,4 +33,8 @@ message EmptyResponse {}
 
 message SyncStatusResponse {
   bool should_sync = 1;
+}
+
+message ModelStateResponse {
+  bytes state_chunk = 1;
 }

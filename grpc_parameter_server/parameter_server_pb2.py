@@ -24,7 +24,7 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n,grpc_parameter_server/parameter_server.proto\x12\x10parameter_server\"#\n\x0cModelRequest\x12\x13\n\x0bmodel_chunk\x18\x01 \x01(\x0c\"$\n\rModelResponse\x12\x13\n\x0bmodel_chunk\x18\x01 \x01(\x0c\")\n\x0fGradientRequest\x12\x16\n\x0egradient_chunk\x18\x01 \x01(\x0c\",\n\x11ParameterResponse\x12\x17\n\x0fparameter_chunk\x18\x01 \x01(\x0c\"\x0e\n\x0c\x45mptyRequest\"\x0f\n\rEmptyResponse\")\n\x12SyncStatusResponse\x12\x13\n\x0bshould_sync\x18\x01 \x01(\x08\x32\xdf\x03\n\x0fParameterServer\x12Z\n\x13ReceiveInitialModel\x12\x1e.parameter_server.ModelRequest\x1a\x1f.parameter_server.EmptyResponse\"\x00(\x01\x12W\n\x10SendInitialModel\x12\x1e.parameter_server.EmptyRequest\x1a\x1f.parameter_server.ModelResponse\"\x00\x30\x01\x12Z\n\x10ReceiveGradients\x12!.parameter_server.GradientRequest\x1a\x1f.parameter_server.EmptyResponse\"\x00(\x01\x12`\n\x15SendUpdatedParameters\x12\x1e.parameter_server.EmptyRequest\x1a#.parameter_server.ParameterResponse\"\x00\x30\x01\x12Y\n\x0f\x43heckSyncStatus\x12\x1e.parameter_server.EmptyRequest\x1a$.parameter_server.SyncStatusResponse\"\x00\x62\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n,grpc_parameter_server/parameter_server.proto\x12\x10parameter_server\"#\n\x0cModelRequest\x12\x13\n\x0bmodel_chunk\x18\x01 \x01(\x0c\"$\n\rModelResponse\x12\x13\n\x0bmodel_chunk\x18\x01 \x01(\x0c\")\n\x0fGradientRequest\x12\x16\n\x0egradient_chunk\x18\x01 \x01(\x0c\",\n\x11ParameterResponse\x12\x17\n\x0fparameter_chunk\x18\x01 \x01(\x0c\"\x0e\n\x0c\x45mptyRequest\"\x0f\n\rEmptyResponse\")\n\x12SyncStatusResponse\x12\x13\n\x0bshould_sync\x18\x01 \x01(\x08\")\n\x12ModelStateResponse\x12\x13\n\x0bstate_chunk\x18\x01 \x01(\x0c\x32\xc0\x04\n\x0fParameterServer\x12Z\n\x13ReceiveInitialModel\x12\x1e.parameter_server.ModelRequest\x1a\x1f.parameter_server.EmptyResponse\"\x00(\x01\x12W\n\x10SendInitialModel\x12\x1e.parameter_server.EmptyRequest\x1a\x1f.parameter_server.ModelResponse\"\x00\x30\x01\x12Z\n\x10ReceiveGradients\x12!.parameter_server.GradientRequest\x1a\x1f.parameter_server.EmptyResponse\"\x00(\x01\x12`\n\x15SendUpdatedParameters\x12\x1e.parameter_server.EmptyRequest\x1a#.parameter_server.ParameterResponse\"\x00\x30\x01\x12Y\n\x0f\x43heckSyncStatus\x12\x1e.parameter_server.EmptyRequest\x1a$.parameter_server.SyncStatusResponse\"\x00\x12_\n\x13GetLatestModelState\x12\x1e.parameter_server.EmptyRequest\x1a$.parameter_server.ModelStateResponse\"\x00\x30\x01\x62\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -45,6 +45,8 @@ if not _descriptor._USE_C_DESCRIPTORS:
   _globals['_EMPTYRESPONSE']._serialized_end=261
   _globals['_SYNCSTATUSRESPONSE']._serialized_start=263
   _globals['_SYNCSTATUSRESPONSE']._serialized_end=304
-  _globals['_PARAMETERSERVER']._serialized_start=307
-  _globals['_PARAMETERSERVER']._serialized_end=786
+  _globals['_MODELSTATERESPONSE']._serialized_start=306
+  _globals['_MODELSTATERESPONSE']._serialized_end=347
+  _globals['_PARAMETERSERVER']._serialized_start=350
+  _globals['_PARAMETERSERVER']._serialized_end=926
 # @@protoc_insertion_point(module_scope)

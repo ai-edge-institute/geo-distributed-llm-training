@@ -273,6 +273,7 @@ def parse_arguments():
     parser.add_argument('--rpc_master_port', type=int, default=4242, help='Port of the RPC master node (the parameter server).')
     parser.add_argument('--rpc_num_workers', type=int, default=1, help='Number of workers for training, excluding the parameter server.')
     parser.add_argument('--rpc_worker_rank', type=int, required=True, help='RPC rank of the worker relative to the rpc parameter server. All FSDP workers share the same rpc worker rank. The rank should be an integer between 0 and num_workers-1.')
+    parser.add_argument('--restore_from_failure', action='store_true', help='Attempt to restore the model from the latest state on the parameter server.')
     args = parser.parse_args()
 
     return args
@@ -280,51 +281,83 @@ def parse_arguments():
 class ParameterClient:
     def __init__(self, stub):
         self.stub = stub
-        self.big_steps_since_last_sync = 0
         self.total_data_sent = 0
         self.total_data_received = 0
 
-    def send_gradients(self, model):
-        grads = [param.grad.data for param in model.parameters() if param.grad is not None]
-        
-        data_to_send = {
-            'grads': grads,
-            'big_steps': self.big_steps_since_last_sync
-        }
-        
+    def send_gradients(self, grads, big_steps, model_version):
         buffer = io.BytesIO()
-        torch.save(data_to_send, buffer)
+        torch.save({'grads': grads, 'big_steps': big_steps, 'model_version': model_version}, buffer)
         serialized_grads = buffer.getvalue()
-        
-        data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
-        self.total_data_sent += data_size
-
-        def gradient_generator():
+        def grad_generator():
             for i in range(0, len(serialized_grads), GRPC_CHUNK_SIZE):
                 yield parameter_server_pb2.GradientRequest(gradient_chunk=serialized_grads[i:i+GRPC_CHUNK_SIZE])
 
-        self.stub.ReceiveGradients(gradient_generator())
+        self.stub.ReceiveGradients(grad_generator())
         
-        self.big_steps_since_last_sync = 0
+        data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
+        self.total_data_sent += data_size
         
         return data_size
 
-    def receive_parameters(self):
+    def get_updated_parameters(self):
         buffer = io.BytesIO()
         for response in self.stub.SendUpdatedParameters(parameter_server_pb2.EmptyRequest()):
             buffer.write(response.parameter_chunk)
         
         buffer.seek(0)
-        params = torch.load(buffer)
+        data = torch.load(buffer)
         
         data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
         self.total_data_received += data_size
         
-        return params, data_size
+        return data['model_state'], data['version'], data_size
 
     def check_sync_status(self):
         response = self.stub.CheckSyncStatus(parameter_server_pb2.EmptyRequest())
         return response.should_sync
+
+    def get_latest_model_state(self):
+        buffer = io.BytesIO()
+        for response in self.stub.GetLatestModelState(parameter_server_pb2.EmptyRequest()):
+            buffer.write(response.state_chunk)
+        
+        buffer.seek(0)
+        state_data = torch.load(buffer)
+        
+        data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
+        self.total_data_received += data_size
+        
+        return state_data['model_state'], state_data['version'], data_size
+
+    def send_initial_model(self, model):
+        buffer = io.BytesIO()
+        torch.save(model, buffer)
+        serialized_model = buffer.getvalue()
+
+        def model_generator():
+            for i in range(0, len(serialized_model), GRPC_CHUNK_SIZE):
+                yield parameter_server_pb2.ModelRequest(model_chunk=serialized_model[i:i+GRPC_CHUNK_SIZE])
+
+        self.stub.ReceiveInitialModel(model_generator())
+        data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
+        self.total_data_sent += data_size
+        
+        return data_size
+
+    def get_initial_model(self):
+        model_buffer = io.BytesIO()
+        for response in self.stub.SendInitialModel(parameter_server_pb2.EmptyRequest()):
+            model_buffer.write(response.model_chunk)
+        
+        model_buffer.seek(0)
+        init_model_data = torch.load(model_buffer)
+        model = init_model_data['model']
+        model_version = init_model_data['version']
+        
+        data_size = model_buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
+        self.total_data_received += data_size
+        
+        return model, model_version, data_size
 
 def main():
     args = parse_arguments()
@@ -372,6 +405,7 @@ def main():
 
     # Initialize the RPC
     if master_process:
+        print(f"Initializing RPC client at worker rank {rpc_worker_rank}")
         channel = grpc.insecure_channel(f"{rpc_master_addr}:{rpc_master_port}")
         ps_stub = parameter_server_pb2_grpc.ParameterServerStub(channel)
         parameter_client = ParameterClient(ps_stub)
@@ -388,33 +422,29 @@ def main():
 
     # Synchronize initial model parameters on the master process
     if master_process:
-        if rpc_worker_rank == 0:
-            # Worker 0 sends its model to the parameter server
-            buffer = io.BytesIO()
-            torch.save(model, buffer)
-            serialized_model = buffer.getvalue()
-
-            def model_generator():
-                for i in range(0, len(serialized_model), GRPC_CHUNK_SIZE):
-                    yield parameter_server_pb2.ModelRequest(model_chunk=serialized_model[i:i+GRPC_CHUNK_SIZE])
-
-            ps_stub.ReceiveInitialModel(model_generator())
-            data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
-            print_color(f"Sent initial model ({data_size:.2f} MB) to the parameter server for worker {rpc_worker_rank}")
-
-        else: 
-            # Other workers receive the initial model from the parameter server
-            model_buffer = io.BytesIO()
-            for response in ps_stub.SendInitialModel(parameter_server_pb2.EmptyRequest()):
-                model_buffer.write(response.model_chunk)
-        
-            model_buffer.seek(0)
-            model = torch.load(model_buffer)
+        if args.restore_from_failure:
+            latest_state, model_version, data_size = parameter_client.get_latest_model_state()
+            print_color(f"Retrieved latest model state (version {model_version}, {data_size:.2f} MB) from parameter server")
+            
+            model = model.to('cpu')
+            model.load_state_dict(latest_state)
             model = model.to(device)
-            data_size = model_buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
-            print_color(f"Received initial model ({data_size:.2f} MB) from the parameter server for worker {rpc_worker_rank}")
+            checkpoint = None  # We don't need to load a checkpoint since we got the state from the parameter server
+            
+            print_color("Model successfully restored from parameter server state")
+        else:
+            if rpc_worker_rank == 0:
+                # Worker 0 sends its model to the parameter server
+                data_size = parameter_client.send_initial_model(model)
+                model_version = 0
+                print_color(f"Sent initial model (version {model_version}, {data_size:.2f} MB) to the parameter server for worker {rpc_worker_rank}")
+            else: 
+                # Other workers receive the initial model from the parameter server
+                model, model_version, data_size = parameter_client.get_initial_model()
+                model = model.to(device)
+                print_color(f"Received initial model (version {model_version}, {data_size:.2f} MB) from the parameter server for worker {rpc_worker_rank}")
 
-        print_color(f"Model initialized and synchronized for worker {rpc_worker_rank}")
+            print_color(f"Model initialized and synchronized for worker {rpc_worker_rank}")
 
     # report number of parameters
     print_color("number of parameters: %.2fM" % (model.get_num_params()/1e6,))
@@ -499,7 +529,7 @@ def main():
                 param_group['lr'] = lr
 
             # evaluate the loss on train/val sets and write checkpoints
-            if iter_num % config['eval_interval'] == 0:
+            if (iter_num + 1) % config['eval_interval'] == 0:
                 val_loss = estimate_loss(model, config['eval_iters'], config, val_loader, dist_training)
                 if master_process:
                     print(
@@ -515,6 +545,8 @@ def main():
                 
                 is_best = val_loss < best_val_loss
                 if is_best or config['always_save_checkpoint']:
+                    if is_best:
+                        best_val_loss = val_loss    # update the best validation loss on all rank
                     if iter_num > 0:
                         # Save the checkpoint
                         if dist_training:
@@ -534,11 +566,9 @@ def main():
                                     'config': config,
                                 }
 
-                                print(f"saving checkpoint to {config['out_dir']}")
                                 curr_epoch = (
                                     f"{iter_num}-{epoch}-{round(val_loss.item(), 4)}.pt"
                                 )
-                                checkpoint_manager.save_checkpoint(checkpoint, curr_epoch)
                         else:
                             checkpoint = {
                                 'model': raw_model.state_dict(),
@@ -549,20 +579,20 @@ def main():
                                 'config': config,
                             }
 
-                            print(f"saving checkpoint to {config['out_dir']}")
                             curr_epoch = (
                                 f"{iter_num}-{epoch}-{round(val_loss.item(), 4)}.pt"
                             )
-                            checkpoint_manager.save_checkpoint(checkpoint, curr_epoch)
 
                         # Save the best checkpoint
                         if is_best and master_process:
-                            best_val_loss = val_loss
                             best_checkpoint_name = f"best-{curr_epoch}"
                             print(f"saving best checkpoint to {config['out_dir']}")
                             checkpoint_manager.save_checkpoint(checkpoint, best_checkpoint_name, is_best=True)
+                        elif master_process:
+                            print(f"saving checkpoint to {config['out_dir']}")
+                            checkpoint_manager.save_checkpoint(checkpoint, curr_epoch, is_best=False)
 
-            if iter_num == 0 and config['eval_only']:
+            if iter_num == 1 and config['eval_only']:
                 break
 
             # Perform gradient accumulation steps
@@ -611,19 +641,20 @@ def main():
                             for (name1, param1), (name2, param2) in zip(global_sync_model.named_parameters(), cpu_state.items()):
                                 assert name1 == name2, "Model parameters do not match"
                                 param1.grad = param1.data.clone().detach() - param2.data.clone().detach()
-                            parameter_client.big_steps_since_last_sync = big_steps_since_last_sync
-                            data_sent = parameter_client.send_gradients(global_sync_model)
+                            grads = [param.grad for param in global_sync_model.parameters()]
+                            data_sent = parameter_client.send_gradients(grads, big_steps_since_last_sync, model_version)
                             logger.info(f"Sent gradients to parameter server. Data sent: {data_sent:.2f} MB. "
                                         f"Total data sent: {parameter_client.total_data_sent:.2f} MB")
                             print(f"Sent gradients to parameter server. Data sent: {data_sent:.2f} MB. "
                                         f"Total data sent: {parameter_client.total_data_sent:.2f} MB")
 
-                            updated_params, data_received = parameter_client.receive_parameters()
+                            updated_params, new_version, data_received = parameter_client.get_updated_parameters()
                             logger.info(f"Received updated parameters from parameter server. Data received: {data_received:.2f} MB. "
                                         f"Total data received: {parameter_client.total_data_received:.2f} MB")
                             print(f"Received updated parameters from parameter server. Data received: {data_received:.2f} MB. "
                                         f"Total data received: {parameter_client.total_data_received:.2f} MB")
                             global_sync_model.load_state_dict(updated_params)
+                            model_version = new_version
                         
                         # This is a last-ditch effort. We destroy the previous optimizer and FSDP instance, free up memory, and then re-establish the FSDP instance.
                         # TODO: improve it probably with a more efficient way
@@ -659,28 +690,28 @@ def main():
                             assert name1 == name2, "Model parameters do not match"
                             param1.grad = param1.data.clone().detach() - param2.data.clone().detach()
                         parameter_client.big_steps_since_last_sync = big_steps_since_last_sync
-                        data_sent = parameter_client.send_gradients(global_sync_model)
+                        data_sent = parameter_client.send_gradients(global_sync_model, big_steps_since_last_sync, model_version)
                         logger.info(f"Sent gradients to parameter server. Data sent: {data_sent:.2f} MB. "
                                     f"Total data sent: {parameter_client.total_data_sent:.2f} MB")
                         
-                        updated_params, data_received = parameter_client.receive_parameters()
+                        updated_params, new_version, data_received = parameter_client.get_updated_parameters()
                         logger.info(f"Received updated parameters from parameter server. Data received: {data_received:.2f} MB. "
                                     f"Total data received: {parameter_client.total_data_received:.2f} MB")
                         model.load_state_dict(updated_params)
                         model.to(device)
                         global_sync_model.load_state_dict(updated_params)
+                        model_version = new_version
 
                     if master_process:
                         print_color(f"Model parameters after global sync:")
                         print_layer_params(global_sync_model if dist_training else model, rpc_worker_rank, logger)
 
                     big_steps_since_last_sync = 0
-
             # timing and logging
             t1 = time.time()
             dt = t1 - t0
             t0 = t1
-            if iter_num % config['log_interval'] == 0 and master_process:
+            if (iter_num + 1) % config['log_interval'] == 0 and master_process:
                 # get loss as float. note: this is a CPU-GPU sync point
                 # scale up to undo the division above, approximating the true total loss (exact would have been a sum)
                 lossf = loss.item()

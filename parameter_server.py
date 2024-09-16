@@ -4,6 +4,7 @@ import time
 import os
 import sys
 import logging
+import copy
 
 import torch
 from torch import optim
@@ -44,9 +45,17 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         self.model = None
         self.optimizer = None
         self.init_send_counter = num_workers - 1
+
+        # Tracking training statistics
         self.total_big_steps = 0
+
+        # Tracking data transfer statistics
         self.total_data_received = 0
         self.total_data_sent = 0
+
+        # Fault tolerance
+        self.latest_model_state = None
+        self.latest_model_version = -1
 
         # Set up logging
         self.setup_logger(log_folder)
@@ -110,6 +119,7 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         data = torch.load(buffer)
         grads = data['grads']
         big_steps = data['big_steps']
+        worker_model_version = data['model_version']
 
         with self.grad_condition:
             while self.phase != Phase.RECEIVING:
@@ -119,15 +129,19 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             self.total_data_received += data_size
             self.log_data_size(data_size, DataCategory.RECEIVE)
 
-            if self.accumulated_grads is None:
-                self.accumulated_grads = [g.clone() * big_steps for g in grads]
+            if worker_model_version != self.latest_model_version:
+                self.log_and_print(f"Received outdated gradients (version {worker_model_version}). Current version: {self.latest_model_version}. Discarding.")
+                big_steps = 0
             else:
-                for acc_grad, grad in zip(self.accumulated_grads, grads):
-                    acc_grad += grad * big_steps
+                if self.accumulated_grads is None:
+                    self.accumulated_grads = [g.clone() * big_steps for g in grads]
+                else:
+                    for acc_grad, grad in zip(self.accumulated_grads, grads):
+                        acc_grad += grad * big_steps
 
             self.total_big_steps += big_steps
             self.curr_update_size += 1
-            self.log_and_print(f"Received gradients from worker. Current update size: {self.curr_update_size}/{self.batch_update_size}. Big steps: {big_steps}")
+            self.log_and_print(f"Received gradients (version {worker_model_version}) from worker. Current update size: {self.curr_update_size}/{self.batch_update_size}. Big steps: {big_steps}")
 
             if self.curr_update_size >= self.batch_update_size:
                 # Assert that the number of accumulated gradients matches the number of model parameters
@@ -150,6 +164,9 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
 
                 self.phase = Phase.SENDING
                 self.log_and_print(f"All gradients received and applied. Total big steps: {self.total_big_steps}. Switching to SENDING phase.")
+
+                self.latest_model_state = copy.deepcopy(self.model.state_dict())
+                self.latest_model_version += 1
                 self.grad_condition.notify_all()
         
         return parameter_server_pb2.EmptyResponse()
@@ -160,22 +177,25 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
                 self.grad_condition.wait()
 
             buffer = io.BytesIO()
-            torch.save(self.model.state_dict(), buffer)
+            torch.save({
+                'model_state': self.model.state_dict(),
+                'version': self.latest_model_version
+            }, buffer)
             serialized_state = buffer.getvalue()
             data_size = buffer.getbuffer().nbytes
 
-        start_time = time.time()  # Start timing the send operation
+        start_time = time.time()
         for i in range(0, len(serialized_state), self.chunk_size):
             chunk = serialized_state[i:i + self.chunk_size]
             yield parameter_server_pb2.ParameterResponse(parameter_chunk=chunk)
-        end_time = time.time()  # End timing the send operation
+        end_time = time.time()
         self.log_and_print(f"Time taken to send updated parameters: {end_time - start_time:.2f} seconds")
 
         with self.grad_condition:
             self.curr_update_size -= 1
             self.total_data_sent += data_size
             self.log_data_size(data_size, DataCategory.SEND)
-            self.log_and_print(f"Sent updated parameters. Remaining updates: {self.curr_update_size}")
+            self.log_and_print(f"Sent updated parameters (version {self.latest_model_version}). Remaining updates: {self.curr_update_size}")
 
             if self.curr_update_size == 0:
                 self.accumulated_grads = None
@@ -189,11 +209,11 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         with self.init_condition:
             assert self.phase == Phase.INIT_RECEIVING, "Parameter Server is not in INIT_RECEIVING phase"
 
-            start_time = time.time()  # Start timing the receive operation
+            start_time = time.time()
             buffer = io.BytesIO()
             for request in request_iterator:
                 buffer.write(request.model_chunk)
-            end_time = time.time()  # End timing the receive operation
+            end_time = time.time()
             self.log_and_print(f"Time taken to receive initial model: {end_time - start_time:.2f} seconds")
 
             buffer.seek(0)
@@ -203,6 +223,8 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             data_size = buffer.getbuffer().nbytes
             self.total_data_received += data_size
             self.log_data_size(data_size, DataCategory.RECEIVE)
+            self.latest_model_state = copy.deepcopy(self.model.state_dict())
+            self.latest_model_version += 1
             self.log_and_print("Received initial model and initialized optimizer on Parameter Server")
             
             if self.batch_update_size == 1:
@@ -227,22 +249,25 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
                 context.abort(grpc.StatusCode.FAILED_PRECONDITION, "Initial model not set")
             
             buffer = io.BytesIO()
-            torch.save(self.model, buffer)
+            torch.save({
+                'model': self.model,
+                'version': self.latest_model_version
+            }, buffer)
             serialized_model = buffer.getvalue()
             data_size = buffer.getbuffer().nbytes
 
-        start_time = time.time()  # Start timing the send operation
+        start_time = time.time()
         for i in range(0, len(serialized_model), self.chunk_size):
             chunk = serialized_model[i:i + self.chunk_size]
             yield parameter_server_pb2.ModelResponse(model_chunk=chunk)
-        end_time = time.time()  # End timing the send operation
+        end_time = time.time()
         self.log_and_print(f"Time taken to send initial model: {end_time - start_time:.2f} seconds")
 
         with self.init_condition:
             self.init_send_counter -= 1
             self.total_data_sent += data_size
             self.log_data_size(data_size, DataCategory.SEND)
-            self.log_and_print(f"Sent initial model to a worker. Remaining workers: {self.init_send_counter}")
+            self.log_and_print(f"Sent initial model (version {self.latest_model_version}) to a worker. Remaining workers: {self.init_send_counter}")
 
             if self.init_send_counter == 0:
                 self.phase = Phase.RECEIVING
@@ -259,6 +284,30 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             current_time = time.time()
             should_sync = (current_time - self.last_sync_time) >= self.sync_interval
         return parameter_server_pb2.SyncStatusResponse(should_sync=should_sync)
+
+    def GetLatestModelState(self, request, context):
+        with self.lock:
+            if self.latest_model_state is None:
+                context.abort(grpc.StatusCode.FAILED_PRECONDITION, "No model state available yet")
+            
+            buffer = io.BytesIO()
+            torch.save({
+                'model_state': self.latest_model_state,
+                'version': self.latest_model_version
+            }, buffer)
+            serialized_state = buffer.getvalue()
+            data_size = buffer.getbuffer().nbytes
+
+        start_time = time.time()
+        for i in range(0, len(serialized_state), self.chunk_size):
+            chunk = serialized_state[i:i + self.chunk_size]
+            yield parameter_server_pb2.ModelStateResponse(state_chunk=chunk)
+        end_time = time.time()
+
+        self.log_and_print(f"Time taken to send latest model state: {end_time - start_time:.2f} seconds")
+        self.total_data_sent += data_size
+        self.log_data_size(data_size, DataCategory.SEND)
+        self.log_and_print(f"Sent latest model state (version {self.latest_model_version}) to a restarted worker.")
 
 def parse_arguments():
     parser = argparse.ArgumentParser(description="Parameter Server")

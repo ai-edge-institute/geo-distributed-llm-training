@@ -59,6 +59,11 @@ class ParameterServerStub(object):
                 request_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
                 response_deserializer=grpc__parameter__server_dot_parameter__server__pb2.SyncStatusResponse.FromString,
                 _registered_method=True)
+        self.GetLatestModelState = channel.unary_stream(
+                '/parameter_server.ParameterServer/GetLatestModelState',
+                request_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+                response_deserializer=grpc__parameter__server_dot_parameter__server__pb2.ModelStateResponse.FromString,
+                _registered_method=True)
 
 
 class ParameterServerServicer(object):
@@ -94,6 +99,12 @@ class ParameterServerServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def GetLatestModelState(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_ParameterServerServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -121,6 +132,11 @@ def add_ParameterServerServicer_to_server(servicer, server):
                     servicer.CheckSyncStatus,
                     request_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
                     response_serializer=grpc__parameter__server_dot_parameter__server__pb2.SyncStatusResponse.SerializeToString,
+            ),
+            'GetLatestModelState': grpc.unary_stream_rpc_method_handler(
+                    servicer.GetLatestModelState,
+                    request_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
+                    response_serializer=grpc__parameter__server_dot_parameter__server__pb2.ModelStateResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -258,6 +274,33 @@ class ParameterServer(object):
             '/parameter_server.ParameterServer/CheckSyncStatus',
             grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
             grpc__parameter__server_dot_parameter__server__pb2.SyncStatusResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def GetLatestModelState(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_stream(
+            request,
+            target,
+            '/parameter_server.ParameterServer/GetLatestModelState',
+            grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+            grpc__parameter__server_dot_parameter__server__pb2.ModelStateResponse.FromString,
             options,
             channel_credentials,
             insecure,
