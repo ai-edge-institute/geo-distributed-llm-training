@@ -33,9 +33,9 @@ DEFAULT_CONFIG = {
         "wandb_run_name": 'gpt2',   # 'run' + str(time.time())
         # data
         "dataset": 'openwebtext',
-        "gradient_accumulation_steps": 20,   # used to simulate larger batch sizes 
+        "gradient_accumulation_steps": 5,   # used to simulate larger batch sizes 
                                             # in local device (CPU or GPU)
-        "batch_size": 12,           # XXX: Can we have different batch sizes for different processes?
+        "batch_size": 24,           # XXX: Can we have different batch sizes for different processes?
                                     # if "gradient_accumulation_steps" is set, this is the per-GPU micro-batch size
         "eval_batch_size": 12,     # batch size for validation set; 
                                     # This batch size should be the same across all processes

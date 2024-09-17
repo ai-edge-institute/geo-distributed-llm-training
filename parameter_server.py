@@ -90,9 +90,14 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         else:
             size_str = f"{size_mb:.2f} MB"
 
-        total_size_mb = self.total_data_received / (1024 * 1024)
-        total_size_gb = total_size_mb / 1024
-        total_size_tb = total_size_gb / 1024
+        if direction == DataCategory.RECEIVE:
+            total_size_mb = self.total_data_received / (1024 * 1024)
+            total_size_gb = total_size_mb / 1024
+            total_size_tb = total_size_gb / 1024
+        else:
+            total_size_mb = self.total_data_sent / (1024 * 1024)
+            total_size_gb = total_size_mb / 1024
+            total_size_tb = total_size_gb / 1024
 
         if total_size_tb >= 1:
             total_size_str = f"{total_size_tb:.2f} TB"
@@ -305,7 +310,8 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         end_time = time.time()
 
         self.log_and_print(f"Time taken to send latest model state: {end_time - start_time:.2f} seconds")
-        self.total_data_sent += data_size
+        with self.lock:
+            self.total_data_sent += data_size
         self.log_data_size(data_size, DataCategory.SEND)
         self.log_and_print(f"Sent latest model state (version {self.latest_model_version}) to a restarted worker.")
 

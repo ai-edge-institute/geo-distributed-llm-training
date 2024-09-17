@@ -658,7 +658,7 @@ def main():
                         
                         # This is a last-ditch effort. We destroy the previous optimizer and FSDP instance, free up memory, and then re-establish the FSDP instance.
                         # TODO: improve it probably with a more efficient way
-
+                        start_time = time.time()
                         # free up memory of the original FSDP model
                         del model   
                         gc.collect()
@@ -682,6 +682,8 @@ def main():
                         gc.collect()
                         local_optimizer = configure_optimizers(model, config['weight_decay'], config['learning_rate'], (config['beta1'], config['beta2']), device_type)
                         local_optimizer.load_state_dict(prev_local_optimizer_state)
+                        end_time = time.time()
+                        model_loading_time = end_time - start_time
                     else:
                         cpu_state = model.to('cpu').state_dict()  # copy the model state to CPU
 
@@ -697,15 +699,20 @@ def main():
                         updated_params, new_version, data_received = parameter_client.get_updated_parameters()
                         logger.info(f"Received updated parameters from parameter server. Data received: {data_received:.2f} MB. "
                                     f"Total data received: {parameter_client.total_data_received:.2f} MB")
+                        
+                        start_time = time.time()
                         model.load_state_dict(updated_params)
                         model.to(device)
                         global_sync_model.load_state_dict(updated_params)
                         model_version = new_version
+                        end_time = time.time()
+                        model_loading_time = end_time - start_time
 
                     if master_process:
                         print_color(f"Model parameters after global sync:")
                         print_layer_params(global_sync_model if dist_training else model, rpc_worker_rank, logger)
-
+                        print(f"Time taken to load model parameters: {model_loading_time:.2f} seconds")
+                        logger.info(f"Time taken to load model parameters: {model_loading_time:.2f} seconds")
                     big_steps_since_last_sync = 0
             # timing and logging
             t1 = time.time()
