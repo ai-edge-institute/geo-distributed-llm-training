@@ -27,16 +27,11 @@ DEFAULT_CONFIG = {
         "eval_only": False, # if True, script exits right after the first eval
         "always_save_checkpoint": True, # if True, always save a checkpoint after each eval
         "init_from": 'scratch', # 'scratch' or 'resume' or 'gpt2*'
-        # wandb logging
-        "wandb_log": False, # disabled by default
-        "wandb_project": 'owt',
-        "wandb_run_name": 'gpt2',   # 'run' + str(time.time())
         # data
         "dataset": 'openwebtext',
-        "gradient_accumulation_steps": 10,   # used to simulate larger batch sizes 
-                                            # in local device (CPU or GPU)
-        "batch_size": 12,           # XXX: Can we have different batch sizes for different processes?
+        "batch_size": 40,           # XXX: Can we have different batch sizes for different processes?
                                     # if "gradient_accumulation_steps" is set, this is the per-GPU micro-batch size
+        "equivalent_batch_size": 480, # This is the batch size for the entire system
         "eval_batch_size": 12,     # batch size for validation set; 
                                     # This batch size should be the same across all processes
         "block_size": 1024, # context length

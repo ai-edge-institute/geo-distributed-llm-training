@@ -85,6 +85,7 @@ class IterableTextDataset(IterableDataset):
         if self.shuffle:
             print_color(f"Dataset: {self.dataset_description} | Shuffling enabled for rank {self.rank}", color='yellow')
             self.logger.info(f"Dataset: {self.dataset_description} | Shuffling enabled for rank {self.rank}")
+            
     def __iter__(self):
         worker_info = torch.utils.data.get_worker_info()
         if worker_info is None:  # single-process data loading
@@ -436,8 +437,6 @@ def main():
         dist_world_size = 1  # World size is 1 for single-process training
         device = config['device']
 
-
-
     # Create the output directory if it does not exist
     os.makedirs(config['out_dir'], exist_ok=True)
 
@@ -545,6 +544,13 @@ def main():
         iter_num = checkpoint['iter_num']
         best_val_loss = checkpoint['best_val_loss']
     raw_model = model.module if dist_training else model  # unwrap FSDP wrapper if needed
+
+    # Calculate the gradient accumulation steps
+    assert config['equivalent_batch_size'] % (config['batch_size'] * dist_world_size) == 0, "Equivalent batch size must be divisible by the product of batch size and world size"
+    config['gradient_accumulation_steps'] = config['equivalent_batch_size'] // (config['batch_size'] * dist_world_size)
+    if master_process:
+        print_color(f"Gradient accumulation steps: {config['gradient_accumulation_steps']}", 'red')
+        logger.info(f"Gradient accumulation steps: {config['gradient_accumulation_steps']}")
 
     model.train()
     local_optimizer.zero_grad(set_to_none=True)
