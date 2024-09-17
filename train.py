@@ -17,7 +17,7 @@ from utils.training_utils import DEFAULT_CONFIG, GRPC_CHUNK_SIZE, RANDOM_SEED, i
 
 import torch
 
-from torch.utils.data import Dataset, DataLoader
+from torch.utils.data import Dataset, DataLoader, IterableDataset
 from torch.utils.data.distributed import DistributedSampler
 
 from model.gpt2 import GPT
@@ -52,56 +52,99 @@ import grpc_parameter_server.parameter_server_pb2 as parameter_server_pb2
 import grpc_parameter_server.parameter_server_pb2_grpc as parameter_server_pb2_grpc
 import io
 
-class TextDataset(Dataset):
-    def __init__(self, file_path, block_size):
+class IterableTextDataset(IterableDataset):
+    def __init__(self, file_path, block_size, dataset_description, logger, shuffle=False, base_seed=0, rank=-1, world_size=-1):
         self.block_size = block_size
         self.data = np.memmap(file_path, dtype=np.uint16, mode='r')
+        self.shuffle = shuffle
+        self.base_seed = base_seed
+        self.rng = np.random.default_rng(self.base_seed)
+        self.rank = rank
+        self.world_size = world_size
+        self.dataset_description = dataset_description
+        self.logger = logger
+
+        start_idx = 0
+        end_idx = len(self.data) - self.block_size
+        if self.rank != -1 and self.world_size != -1:
+            # This is a distributed training case. We need to split the data among the workers
+            total_length = len(self.data) - self.block_size
+            per_rank = total_length // self.world_size
+            start_idx = self.rank * per_rank
+            end_idx = start_idx + per_rank if self.rank != self.world_size - 1 else total_length
+
+            self.data = self.data[start_idx:end_idx + self.block_size]
+
+        print(f"Dataset: {self.dataset_description} | Rank {self.rank}: Base seed: {self.base_seed}")
+        self.logger.info(f"Dataset: {self.dataset_description} | Rank {self.rank}: Base seed: {self.base_seed}")
+
+        self.data_len = len(self.data) - self.block_size
+        print(f"Dataset: {self.dataset_description} | Rank {self.rank}: Data length: {self.data_len} from {start_idx} to {end_idx-1}" if self.rank != -1 else f"Main process: Data length: {self.data_len} from {start_idx} to {end_idx-1}")
+        self.logger.info(f"Dataset: {self.dataset_description} | Rank {self.rank}: Data length: {self.data_len} from {start_idx} to {end_idx-1}" if self.rank != -1 else f"Main process: Data length: {self.data_len} from {start_idx} to {end_idx-1}")
+
+        if self.shuffle:
+            print_color(f"Dataset: {self.dataset_description} | Shuffling enabled for rank {self.rank}", color='yellow')
+            self.logger.info(f"Dataset: {self.dataset_description} | Shuffling enabled for rank {self.rank}")
+    def __iter__(self):
+        worker_info = torch.utils.data.get_worker_info()
+        if worker_info is None:  # single-process data loading
+            start, end = 0, self.data_len
+        else:  # in a worker process
+            per_worker = int(math.ceil(self.data_len / float(worker_info.num_workers)))
+            worker_id = worker_info.id
+            start = worker_id * per_worker
+            end = min(start + per_worker, self.data_len)
+
+        self.logger.info(f"Dataset: {self.dataset_description} | Worker {worker_id if worker_info else 'main'} on rank {self.rank} loading data from {start} to {end-1}")
+
+        # Use a generator for indices instead of a list
+        def index_generator():
+            indices = np.arange(start, end)
+            if self.shuffle:
+                start_time = time.time()
+                self.rng.shuffle(indices)
+                end_time = time.time()
+                self.logger.info(f"Dataset: {self.dataset_description} | Time taken to shuffle for worker {worker_id} on rank {self.rank}: {end_time - start_time}")
+            for idx in indices:
+                yield idx
+
+        indices = index_generator()
+
+        for idx in indices:
+            x = torch.from_numpy(self.data[idx:idx+self.block_size].astype(np.int64))
+            y = torch.from_numpy(self.data[idx+1:idx+1+self.block_size].astype(np.int64))
+            yield x, y
 
     def __len__(self):
-        return len(self.data) - self.block_size
+        return self.data_len
 
-    def __getitem__(self, idx):
-        # Get one block of data
-        x = torch.from_numpy(self.data[idx:idx+self.block_size].astype(np.int64))
-        y = torch.from_numpy(self.data[idx+1:idx+1+self.block_size].astype(np.int64))
-        return x, y
-    
-def init_dataloader(config, dist_training, dataloader_workers=8):
+def init_dataloader(config, base_seed, rpc_worker_rank, logger, dataloader_workers=8):
     # TODO: We can make this more general by allowing different process with diff. batch sizes
     data_dir = os.path.join('data', config['dataset'])
     train_file_path = os.path.join(data_dir, 'train.bin')
     val_file_path = os.path.join(data_dir, 'val.bin')
 
-    # Create datasets
-    train_dataset = TextDataset(train_file_path, config['block_size'])
-    val_dataset = TextDataset(val_file_path, config['block_size'])
-
     rank = int(os.environ.get('RANK', -1))
     world_size = int(os.environ.get('WORLD_SIZE', -1))
 
-    # Create samplers
-    if dist_training:
-        assert rank != -1 and world_size != -1
-        # For training, each rank trains on the whole dataset
-        train_sampler = DistributedSampler(train_dataset, shuffle=True)
-        # For validation, the valid dataset is split among the ranks
-        val_sampler = DistributedSampler(val_dataset, rank=rank, num_replicas=world_size, shuffle=True)
-    else:
-        train_sampler, val_sampler = None, None
+    # Create datasets
+    train_dataset = IterableTextDataset(train_file_path, config['block_size'], "train", shuffle=True, base_seed=base_seed, rank=rank, world_size=world_size, logger=logger)
+    val_dataset = IterableTextDataset(val_file_path, config['block_size'], "val", rank=rank, world_size=world_size, logger=logger)
+
 
     # Create data loaders
     device = config['device']
     device_type = 'cuda' if 'cuda' in device else 'cpu'
     if device_type == 'cuda':
-        train_loader = DataLoader(train_dataset, batch_size=config['batch_size'], shuffle=(train_sampler is None), sampler=train_sampler, 
-                                pin_memory=True, num_workers=dataloader_workers, persistent_workers=True)
-        val_loader = DataLoader(val_dataset, batch_size=config['eval_batch_size'], shuffle=(val_sampler is None), sampler=val_sampler, 
-                                pin_memory=True, num_workers=dataloader_workers, persistent_workers=True)
+        train_loader = DataLoader(train_dataset, batch_size=config['batch_size'], 
+                                pin_memory=True, num_workers=dataloader_workers, persistent_workers=True if dataloader_workers > 0 else False)
+        val_loader = DataLoader(val_dataset, batch_size=config['eval_batch_size'], 
+                                pin_memory=True, num_workers=dataloader_workers, persistent_workers=True if dataloader_workers > 0 else False)
     else:
-        train_loader = DataLoader(train_dataset, batch_size=config['batch_size'], shuffle=(train_sampler is None), sampler=train_sampler, 
-                                  persistent_workers=True)
-        val_loader = DataLoader(val_dataset, batch_size=config['batch_size'], shuffle=(val_sampler is None), sampler=val_sampler, 
-                                persistent_workers=True)
+        train_loader = DataLoader(train_dataset, batch_size=config['batch_size'], 
+                                  persistent_workers=True if dataloader_workers > 0 else False)
+        val_loader = DataLoader(val_dataset, batch_size=config['batch_size'], 
+                                persistent_workers=True if dataloader_workers > 0 else False)
 
     return train_loader, val_loader
 
@@ -394,6 +437,7 @@ def main():
         device = config['device']
 
 
+
     # Create the output directory if it does not exist
     os.makedirs(config['out_dir'], exist_ok=True)
 
@@ -415,6 +459,15 @@ def main():
 
     # Model initialization
     seed_everything(RANDOM_SEED * rpc_worker_rank + dist_rank)  # Use different seeds for each worker
+
+    # Initialize DataLoader
+    if args.restore_from_failure:
+        base_seed = RANDOM_SEED * rpc_worker_rank + dist_rank + int(time.time()) % (2**32-1)
+    else:
+        base_seed = RANDOM_SEED * rpc_worker_rank + dist_rank
+    train_loader, val_loader = init_dataloader(config, base_seed, rpc_worker_rank, logger)
+    max_iters = len(train_loader) * config['num_epochs']
+    config['lr_decay_iters'] = max_iters  # set the lr decay iters based on the max iters
 
     model_args = dict(n_layer=config['n_layer'], n_head=config['n_head'], n_embd=config['n_embd'], block_size=config['block_size'],
                       bias=config['bias'], vocab_size=config['vocab_size'], dropout=config['dropout'])
@@ -453,12 +506,6 @@ def main():
     if master_process:
         global_sync_model = copy.deepcopy(model).to('cpu')  # model for parameter server synchronization, placed on CPU
         print_layer_params(model, rpc_worker_rank, logger)
-        
-
-    # Initialize DataLoader
-    train_loader, val_loader = init_dataloader(config, dist_training)
-    max_iters = len(train_loader) * config['num_epochs']
-    config['lr_decay_iters'] = max_iters  # set the lr decay iters based on the max iters
 
     # Set up the configuration for FSDP
     # TODO: support more diverse configurations
