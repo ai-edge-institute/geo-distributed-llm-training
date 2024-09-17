@@ -54,8 +54,7 @@ DEFAULT_CONFIG = {
         # learning rate decay settings
         "decay_lr": True,   # whether to decay the learning rate
         "warmup_iters": 2000,   # how many steps to warm up for
-        "lr_decay_iters": None,     # DO NOT SET MANUALLY, will be set automatically;
-                                    # should be ~= max_iters per Chinchilla
+        "lr_decay_iters": 600000,   # should be ~= max_iters per Chinchilla
         "min_lr": 6e-5, # minimum learning rate, should be ~= learning_rate/10 per Chinchilla
         # Distributed training settings
         "backend": 'nccl',  # 'nccl', 'gloo', etc. 'nccl' for NVLink and 'gloo' for 'PCI-e' communication

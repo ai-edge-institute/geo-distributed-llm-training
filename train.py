@@ -466,7 +466,7 @@ def main():
         base_seed = RANDOM_SEED * rpc_worker_rank + dist_rank
     train_loader, val_loader = init_dataloader(config, base_seed, rpc_worker_rank, logger)
     max_iters = len(train_loader) * config['num_epochs']
-    config['lr_decay_iters'] = max_iters  # set the lr decay iters based on the max iters
+    # config['lr_decay_iters'] = max_iters  # set the lr decay iters based on the max iters
 
     model_args = dict(n_layer=config['n_layer'], n_head=config['n_head'], n_embd=config['n_embd'], block_size=config['block_size'],
                       bias=config['bias'], vocab_size=config['vocab_size'], dropout=config['dropout'])
