@@ -134,15 +134,16 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             self.total_data_received += data_size
             self.log_data_size(data_size, DataCategory.RECEIVE)
 
+            use_received_grads_for_grads_update = 1
             if worker_model_version != self.latest_model_version:
                 self.log_and_print(f"Received outdated gradients (version {worker_model_version}). Current version: {self.latest_model_version}. Discarding.")
-                big_steps = 0
+                use_received_grads_for_grads_update = 0
             else:
                 if self.accumulated_grads is None:
-                    self.accumulated_grads = [g.clone() * big_steps for g in grads]
+                    self.accumulated_grads = [g.clone() * use_received_grads_for_grads_update for g in grads]
                 else:
                     for acc_grad, grad in zip(self.accumulated_grads, grads):
-                        acc_grad += grad * big_steps
+                        acc_grad += grad * use_received_grads_for_grads_update
 
             self.total_big_steps += big_steps
             self.curr_update_size += 1
@@ -153,11 +154,7 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
                 assert len(list(self.model.parameters())) == len(self.accumulated_grads), \
                     "Mismatch between number of model parameters and accumulated gradients"
 
-                # Average the gradients based on the total number of big steps
-                for grad in self.accumulated_grads:
-                    grad /= self.total_big_steps
-
-                # Apply gradients to the model
+                # Apply gradients to the model; We do not average the gradients here
                 for param, grad in zip(self.model.parameters(), self.accumulated_grads):
                     assert param.shape == grad.shape, \
                         f"Shape mismatch: param {param.shape}, grad {grad.shape}"

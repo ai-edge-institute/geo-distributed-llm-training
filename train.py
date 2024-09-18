@@ -305,7 +305,7 @@ def create_logger(log_dir, config, dist_local_rank):
     logger = logging.getLogger(f'Training Log')
     logger.setLevel(logging.INFO)  # Set to INFO to avoid logging debug-level messages
     file_handler = logging.FileHandler(f'{log_dir}/{model_name}-{dist_local_rank}.log', mode='w')
-    formatter = logging.Formatter('%(message)s')  # Simplified format without time or debug level
+    formatter = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
     file_handler.setFormatter(formatter)
     logger.addHandler(file_handler)
     return logger
