@@ -212,53 +212,19 @@ def main():
         
     #####################################################################    
     # Define the LoRA configuration
+    
+    # TODO: Add fully connected layers or not? 
+    
     lora_config = LoraConfig(
         r=8,  # Low-rank dimension
         lora_alpha=32,  # Scaling factor #8? 
         lora_dropout=0.1,  # Dropout probability
+        
         target_modules=['attn.c_attn', 'attn.c_proj', 'mlp.c_fc', 'mlp.c_proj'],  # Target layers to apply LoRA
     )
     
     # Wrap GPT model with PEFT
     model = get_peft_model(model, lora_config)
-    
-    # print_color('########################################', 'purple')
-    # for name, module in model.named_modules():
-    #     if 'lora' in module.__class__.__name__.lower():
-    #         print_color(f"LoRA applied to: {name}", 'purple')
-    # print_color('########################################', 'purple')
-    
-    print_color('########################################', 'blue')
-    for name, param in model.named_parameters():
-        if param.requires_grad:
-            print_color(f"Trainable parameter: {name}", 'blue')
-    print_color('########################################', 'blue')
-            
-    print_color('########################################', 'cyan')
-    for name, param in model.named_parameters():
-        if 'lora' in name:
-            print_color(f"LoRA parameter: {name}, requires_grad: {param.requires_grad}", 'cyan')
-    print_color('########################################', 'cyan')
-            
-    
-    print_color('########################################', 'red')    
-    trainable_params = 0
-    frozen_params = 0
-
-    for name, param in model.named_parameters():
-        param_count = param.numel()
-        if param.requires_grad:
-            trainable_params += param_count
-        else:
-            frozen_params += param_count
-
-    total_params = trainable_params + frozen_params
-    trainable_percent = 100 * trainable_params / total_params
-
-    print_color(f"Total parameters: {total_params}", 'red')
-    print_color(f"Trainable parameters: {trainable_params} ({trainable_percent:.2f}%)", 'red')
-    print_color(f"Frozen parameters: {frozen_params} ({100 - trainable_percent:.2f}%)", 'red')
-    print_color('########################################', 'red')
     
     #####################################################################
 
@@ -375,41 +341,14 @@ def main():
                 trained_model_state = model.to('cpu').state_dict()  # copy the model state to CPU
 
                 # Set the global_sync_model gradients to be the difference between global_sync_model and trained_model_state
-                cnt = 0
                 for (name1, param1), (name2, param2) in zip(global_sync_model.named_parameters(), trained_model_state.items()):
                     if param1.requires_grad:
-                        cnt += 1
                         assert name1 == name2, "Model parameters do not match"
                         param1.grad = param1.data.clone().detach() - param2.data.clone().detach()
                 
-                print_color(f"number of gradients set as difference: {cnt}", 'cyan')
-                print_color('########################################', 'cyan')
-                print_color('global sync model: ', 'cyan')
-                for name, param in global_sync_model.named_parameters():
-                    if param.requires_grad:
-                        print_color(f"Trainable parameter: {name}", 'cyan')
-                print_color('########################################', 'cyan')
-                
-                print_color('########################################', 'purple')
-                print_color('local model: ', 'purple')
-                for name, param in model.named_parameters():
-                    if param.requires_grad:
-                        print_color(f"Trainable parameter: {name}", 'purple')
-                print_color('########################################', 'purple')
-                
-                print_color('########################################', 'red')
-                for name, p in global_sync_model.named_parameters():
-                    if p.requires_grad and p.grad is None:
-                        print_color(f"No gradient for parameter: {name}", 'red')
-                print_color('########################################', 'red')
 
                 # Get the gradients from the global_sync_model
                 grads = [p.grad.clone() for p in global_sync_model.parameters() if p.requires_grad]
-                
-                
-                print_color('########################################', 'blue')
-                print_color(len(grads), 'blue')
-                print_color('########################################', 'blue')
 
                 # Serialize gradients
                 buffer = io.BytesIO()
@@ -517,6 +456,7 @@ def main():
                 if config['grad_clip'] != 0.0:
                     scaler.unscale_(local_optimizer)
                     torch.nn.utils.clip_grad_norm_(model.parameters(), config['grad_clip'])
+                    
                 # step the optimizer and scaler if training in fp16
                 scaler.step(local_optimizer)
                 scaler.update()
