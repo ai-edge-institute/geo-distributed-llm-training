@@ -152,20 +152,23 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             self.log_and_print(f"Received gradients (version {worker_model_version}) from worker. Current update size: {self.curr_update_size}/{self.batch_update_size}. Big steps: {big_steps}")
 
             if self.curr_update_size >= self.batch_update_size:
-                # Assert that the number of accumulated gradients matches the number of model parameters
-                assert len(list(self.model.parameters())) == len(self.accumulated_grads), \
-                    "Mismatch between number of model parameters and accumulated gradients"
                 
                 # Average the gradients based on the number of workers that have sent gradients
                 self.log_and_print(f"Averaging gradients based on {self.total_aggregated_worker_num} workers")
                 for grad in self.accumulated_grads:
                     grad /= self.total_aggregated_worker_num
                 
+                grad_counter = 0
                 # Apply gradients to the model; We do not average the gradients here
-                for param, grad in zip(self.model.parameters(), self.accumulated_grads):
-                    assert param.shape == grad.shape, \
-                        f"Shape mismatch: param {param.shape}, grad {grad.shape}"
-                    param.grad = grad
+                for param in self.model.parameters():
+                    if param.requires_grad:
+                        grad = self.accumulated_grads[grad_counter]
+                        assert param.shape == grad.shape, \
+                            f"Shape mismatch: param {param.shape}, grad {grad.shape}"
+                        param.grad = grad
+                        grad_counter += 1
+
+                assert grad_counter==len(self.accumulated_grads)
 
                 # Step the optimizer
                 self.optimizer.step()
