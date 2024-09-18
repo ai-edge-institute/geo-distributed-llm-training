@@ -134,16 +134,16 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             self.total_data_received += data_size
             self.log_data_size(data_size, DataCategory.RECEIVE)
 
-            use_received_grads_for_grads_update = 1
+            total_aggregated_worker_num = 0
             if worker_model_version != self.latest_model_version:
                 self.log_and_print(f"Received outdated gradients (version {worker_model_version}). Current version: {self.latest_model_version}. Discarding.")
-                use_received_grads_for_grads_update = 0
             else:
                 if self.accumulated_grads is None:
-                    self.accumulated_grads = [g.clone() * use_received_grads_for_grads_update for g in grads]
+                    self.accumulated_grads = [g.clone() for g in grads]
                 else:
                     for acc_grad, grad in zip(self.accumulated_grads, grads):
-                        acc_grad += grad * use_received_grads_for_grads_update
+                        acc_grad += grad
+                total_aggregated_worker_num += 1
 
             self.total_big_steps += big_steps
             self.curr_update_size += 1
@@ -153,7 +153,12 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
                 # Assert that the number of accumulated gradients matches the number of model parameters
                 assert len(list(self.model.parameters())) == len(self.accumulated_grads), \
                     "Mismatch between number of model parameters and accumulated gradients"
-
+                
+                # Average the gradients based on the number of workers that have sent gradients
+                self.log_and_print(f"Averaging gradients based on {total_aggregated_worker_num} workers")
+                for grad in self.accumulated_grads:
+                    grad /= total_aggregated_worker_num
+                
                 # Apply gradients to the model; We do not average the gradients here
                 for param, grad in zip(self.model.parameters(), self.accumulated_grads):
                     assert param.shape == grad.shape, \
