@@ -21,9 +21,10 @@ DEFAULT_CONFIG = {
         "model": "gpt2", # model name, used for logging
         "out_dir": 'out',
         "max_checkpoints": 10, # maximum number of checkpoints to save
-        "eval_interval": 1000,
+        "eval_interval": 1000, 
         "log_interval": 1,
-        "eval_iters": 200,   # number of iterations to evaluate for; -1 means all
+        "eval_iters": 200,   # number of iterations to evaluate for; -1 means all  
+                            
         "eval_only": False, # if True, script exits right after the first eval
         "always_save_checkpoint": True, # if True, always save a checkpoint after each eval
         "init_from": 'scratch', # 'scratch' or 'resume' or 'gpt2*'
@@ -59,12 +60,14 @@ DEFAULT_CONFIG = {
         # learning rate decay settings
         "decay_lr": True,   # whether to decay the learning rate
         "warmup_iters": 2000,   # how many steps to warm up for
+
         "lr_decay_iters": None,     # DO NOT SET MANUALLY, will be set automatically;
                                     # should be ~= max_iters per Chinchilla
         "min_lr": 6e-5, # minimum learning rate, should be ~= learning_rate/10 per Chinchilla
         # Federated learning settings
         "global_sync_iters": 5000,  # global synchronization every N iterations
                                     # should be a multiple of gradient_accumulation_steps
+                                    
         # system
         "device": 'cuda',   # examples: 'cpu', 'cuda', 'cuda:0', 'cuda:1' etc., or try 'mps' on macbooks. 
                             # Only use for single GPU training. For multi-GPU training, override with DDP. 

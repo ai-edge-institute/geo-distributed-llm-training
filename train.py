@@ -15,6 +15,8 @@ from utils.utils import load_yaml_config, update_default_configs, print_color, C
 
 from utils.training_utils import DEFAULT_CONFIG, GRPC_CHUNK_SIZE, RANDOM_SEED, initialize_model, print_layer_params, configure_optimizers, seed_everything
 
+from peft import LoraConfig, get_peft_model
+
 import torch
 
 from torch.utils.data import Dataset, DataLoader
@@ -203,6 +205,62 @@ def main():
     model_args = dict(n_layer=config['n_layer'], n_head=config['n_head'], n_embd=config['n_embd'], block_size=config['block_size'],
                       bias=config['bias'], vocab_size=config['vocab_size'], dropout=config['dropout'])
     model, checkpoint = initialize_model(model_args, config['init_from'], config['out_dir'], device)
+    
+    print_color("Model architecture:", 'red')
+    for name, module in model.named_modules():
+        print_color(name, 'red')
+        
+    #####################################################################    
+    # Define the LoRA configuration
+    lora_config = LoraConfig(
+        r=8,  # Low-rank dimension
+        lora_alpha=32,  # Scaling factor #8? 
+        lora_dropout=0.1,  # Dropout probability
+        target_modules=['attn.c_attn', 'attn.c_proj', 'mlp.c_fc', 'mlp.c_proj'],  # Target layers to apply LoRA
+    )
+    
+    # Wrap GPT model with PEFT
+    model = get_peft_model(model, lora_config)
+    
+    # print_color('########################################', 'purple')
+    # for name, module in model.named_modules():
+    #     if 'lora' in module.__class__.__name__.lower():
+    #         print_color(f"LoRA applied to: {name}", 'purple')
+    # print_color('########################################', 'purple')
+    
+    print_color('########################################', 'blue')
+    for name, param in model.named_parameters():
+        if param.requires_grad:
+            print_color(f"Trainable parameter: {name}", 'blue')
+    print_color('########################################', 'blue')
+            
+    print_color('########################################', 'cyan')
+    for name, param in model.named_parameters():
+        if 'lora' in name:
+            print_color(f"LoRA parameter: {name}, requires_grad: {param.requires_grad}", 'cyan')
+    print_color('########################################', 'cyan')
+            
+    
+    print_color('########################################', 'red')    
+    trainable_params = 0
+    frozen_params = 0
+
+    for name, param in model.named_parameters():
+        param_count = param.numel()
+        if param.requires_grad:
+            trainable_params += param_count
+        else:
+            frozen_params += param_count
+
+    total_params = trainable_params + frozen_params
+    trainable_percent = 100 * trainable_params / total_params
+
+    print_color(f"Total parameters: {total_params}", 'red')
+    print_color(f"Trainable parameters: {trainable_params} ({trainable_percent:.2f}%)", 'red')
+    print_color(f"Frozen parameters: {frozen_params} ({100 - trainable_percent:.2f}%)", 'red')
+    print_color('########################################', 'red')
+    
+    #####################################################################
 
     # Synchronize initial model parameters
     if rpc_worker_rank == 0:
@@ -235,6 +293,21 @@ def main():
 
     # Create a cpu model for global synchronization
     global_sync_model = copy.deepcopy(model).to('cpu')  # model for parameter server synchronization, placed on CPU
+    
+    print_color('########################################', 'cyan')
+    print_color('global sync model: ', 'cyan')
+    for name, param in global_sync_model.named_parameters():
+        if param.requires_grad:
+            print_color(f"Trainable parameter: {name}", 'cyan')
+    print_color('########################################', 'cyan')
+    
+    print_color('########################################', 'purple')
+    print_color('local model: ', 'purple')
+    for name, param in model.named_parameters():
+        if param.requires_grad:
+            print_color(f"Trainable parameter: {name}", 'purple')
+    print_color('########################################', 'purple')
+            
     print_layer_params(model, rpc_worker_rank, logger)
     # Enable faster training with mixed precision
     torch.backends.cuda.matmul.allow_tf32 = True # allow tf32 on matmul
@@ -302,12 +375,41 @@ def main():
                 trained_model_state = model.to('cpu').state_dict()  # copy the model state to CPU
 
                 # Set the global_sync_model gradients to be the difference between global_sync_model and trained_model_state
+                cnt = 0
                 for (name1, param1), (name2, param2) in zip(global_sync_model.named_parameters(), trained_model_state.items()):
-                    assert name1 == name2, "Model parameters do not match"
-                    param1.grad = param1.data.clone().detach() - param2.data.clone().detach()
+                    if param1.requires_grad:
+                        cnt += 1
+                        assert name1 == name2, "Model parameters do not match"
+                        param1.grad = param1.data.clone().detach() - param2.data.clone().detach()
+                
+                print_color(f"number of gradients set as difference: {cnt}", 'cyan')
+                print_color('########################################', 'cyan')
+                print_color('global sync model: ', 'cyan')
+                for name, param in global_sync_model.named_parameters():
+                    if param.requires_grad:
+                        print_color(f"Trainable parameter: {name}", 'cyan')
+                print_color('########################################', 'cyan')
+                
+                print_color('########################################', 'purple')
+                print_color('local model: ', 'purple')
+                for name, param in model.named_parameters():
+                    if param.requires_grad:
+                        print_color(f"Trainable parameter: {name}", 'purple')
+                print_color('########################################', 'purple')
+                
+                print_color('########################################', 'red')
+                for name, p in global_sync_model.named_parameters():
+                    if p.requires_grad and p.grad is None:
+                        print_color(f"No gradient for parameter: {name}", 'red')
+                print_color('########################################', 'red')
 
                 # Get the gradients from the global_sync_model
-                grads = [p.grad.clone() for p in global_sync_model.parameters()]
+                grads = [p.grad.clone() for p in global_sync_model.parameters() if p.requires_grad]
+                
+                
+                print_color('########################################', 'blue')
+                print_color(len(grads), 'blue')
+                print_color('########################################', 'blue')
 
                 # Serialize gradients
                 buffer = io.BytesIO()
@@ -319,6 +421,7 @@ def main():
                     for i in range(0, len(serialized_grads), GRPC_CHUNK_SIZE):
                         yield parameter_server_pb2.GradientRequest(gradient_chunk=serialized_grads[i:i+GRPC_CHUNK_SIZE])
 
+            
                 ps_stub.ReceiveGradients(gradient_generator())
 
                 # Fetch the updated parameters
@@ -328,13 +431,36 @@ def main():
                 
                 updated_params_buffer.seek(0)
                 updated_params = torch.load(updated_params_buffer)
-                model.load_state_dict(updated_params)
+                
+                # Update only the LoRA parameters in the model
+                model_state_dict = model.load_state_dict(updated_params)
+                
+                for name, param in updated_params.items():
+                    if 'lora' in name:
+                        if name in model_state_dict:
+                            # Ensure tensors are on the same device
+                            param = param.to(model_state_dict[name].device)
+                            model_state_dict[name].copy_(param)
+                        else:
+                            print(f"Warning: {name} not found in model state_dict.")
+
                 model.to(device)
                 global_sync_model.load_state_dict(updated_params)
 
                 print_color("Model parameters after global sync:", 'red')
                 print_layer_params(model, rpc_worker_rank, logger, log_only=True)
                 print_layer_params(global_sync_model, rpc_worker_rank, logger, log_only=True)
+                
+                for name, param in model.named_parameters():
+                    if param.requires_grad:
+                        print_color(f"Trainable parameter: {name}", 'green')
+                        
+                
+                for name, param in global_sync_model.named_parameters():
+                    if param.requires_grad:
+                        print_color(f"Trainable parameter: {name}", 'blue')
+                
+                
 
             # evaluate the loss on train/val sets and write checkpoints
             if iter_num % config['eval_interval'] == 0:
