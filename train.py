@@ -206,9 +206,6 @@ def main():
                       bias=config['bias'], vocab_size=config['vocab_size'], dropout=config['dropout'])
     model, checkpoint = initialize_model(model_args, config['init_from'], config['out_dir'], device)
     
-    print_color("Model architecture:", 'red')
-    for name, module in model.named_modules():
-        print_color(name, 'red')
         
     #####################################################################    
     # Define the LoRA configuration
@@ -223,8 +220,52 @@ def main():
         target_modules=['attn.c_attn', 'attn.c_proj', 'mlp.c_fc', 'mlp.c_proj'],  # Target layers to apply LoRA
     )
     
+    print_color('########################################', 'green')
+    print_color('Before PEFT:\n', 'green')
+    for name, param in model.named_parameters():
+        print_color(f"{name}  ||| requires_grad: {param.requires_grad}", 'green')
+    print_color('########################################', 'green')
+    
     # Wrap GPT model with PEFT
     model = get_peft_model(model, lora_config)
+    
+    print_color('########################################', 'cyan')
+    print_color('After PEFT:\n', 'cyan')
+    for name, param in model.named_parameters():
+        print_color(f"{name}  ||| requires_grad: {param.requires_grad}", 'cyan')
+    print_color('########################################', 'cyan')
+    
+    
+    print_color('########################################', 'blue')
+    print_color('Trainable parameters:\n', 'blue')
+    for name, param in model.named_parameters():
+        if param.requires_grad:
+            print_color(f"{name}", 'blue')
+    print_color('########################################', 'blue')
+            
+    print_color('########################################', 'purple')
+    print_color('LoRA parameter: \n', 'purple')
+    for name, param in model.named_parameters():
+        if 'lora' in name:
+            print_color(f"{name} ||| requires_grad: {param.requires_grad}", 'purple')
+    print_color('########################################', 'purple')
+            
+    
+    print_color('########################################', 'red')    
+    trainable_params = 0
+    frozen_params = 0
+    for name, param in model.named_parameters():
+        param_count = param.numel()
+        if param.requires_grad:
+            trainable_params += param_count
+        else:
+            frozen_params += param_count
+    total_params = trainable_params + frozen_params
+    trainable_percent = 100 * trainable_params / total_params
+    print_color(f"Total parameters: {total_params}", 'red')
+    print_color(f"Trainable parameters: {trainable_params} ({trainable_percent:.2f}%)", 'red')
+    print_color(f"Frozen parameters: {frozen_params} ({100 - trainable_percent:.2f}%)", 'red')
+    print_color('########################################', 'red')
     
     #####################################################################
 
@@ -259,20 +300,6 @@ def main():
 
     # Create a cpu model for global synchronization
     global_sync_model = copy.deepcopy(model).to('cpu')  # model for parameter server synchronization, placed on CPU
-    
-    print_color('########################################', 'cyan')
-    print_color('global sync model: ', 'cyan')
-    for name, param in global_sync_model.named_parameters():
-        if param.requires_grad:
-            print_color(f"Trainable parameter: {name}", 'cyan')
-    print_color('########################################', 'cyan')
-    
-    print_color('########################################', 'purple')
-    print_color('local model: ', 'purple')
-    for name, param in model.named_parameters():
-        if param.requires_grad:
-            print_color(f"Trainable parameter: {name}", 'purple')
-    print_color('########################################', 'purple')
             
     print_layer_params(model, rpc_worker_rank, logger)
     # Enable faster training with mixed precision
@@ -294,23 +321,61 @@ def main():
         
     # Create the local/gloabl step optimier 
     device_type = 'cuda' if 'cuda' in device else 'cpu'
-    local_optimizer = configure_optimizers(model, config['weight_decay'], config['learning_rate'], (config['beta1'], config['beta2']), 
-                                           device_type, print_info=True)
-    if checkpoint is not None:  # if resuming training
-        local_optimizer.load_state_dict(checkpoint['optimizer'])
+    
+    def set_requires_grad(model, lora=True, llm=False):
+                """
+                Sets the requires_grad attribute for LoRA and LLM parameters.
+
+                Args:
+                    model (torch.nn.Module): The model whose parameters are to be modified.
+                    lora (bool): If True, sets requires_grad=True for LoRA parameters.
+                    llm (bool): If True, sets requires_grad=True for LLM parameters.
+                """
+                for name, param in model.named_parameters():
+                    if 'lora' in name:
+                        param.requires_grad = lora
+                    else:
+                        param.requires_grad = llm
+                        
+    
+    set_requires_grad(model, lora=False, llm=True)
+    llm_local_optimizer = configure_optimizers(model, config['weight_decay'], config['learning_rate'], (config['beta1'], config['beta2']), 
+                                                device_type, print_info=True)
+    
+    set_requires_grad(model, lora=True, llm=False)
+    lora_local_optimizer = configure_optimizers(model, config['weight_decay'], config['learning_rate'], (config['beta1'], config['beta2']), 
+                                                device_type, print_info=True)
+    
+    #####################################################################################
+    # # Identify LoRA and LLM parameters
+    # lora_params = [param for name, param in model.named_parameters() if 'lora' in name]
+    # llm_params = [param for name, param in model.named_parameters() if 'lora' not in name]
+
+    # # Create optimizer with parameter groups
+    # optimizer = torch.optim.AdamW([
+    #     {'params': lora_params, 'lr': config['lora_learning_rate']},
+    #     {'params': llm_params, 'lr': config['llm_learning_rate'], 'weight_decay': config['weight_decay']}
+    # ])
+    #####################################################################################
+    
+    # TODO: Add LLM optimizer (?)
+    # if checkpoint is not None:  # if resuming training
+    #     local_optimizer.load_state_dict(checkpoint['optimizer'])
     checkpoint = None # free up memory
     checkpoint_manager = CheckpointManager(out_dir=config['out_dir'], max_checkpoints=config['max_checkpoints'])    # manage checkpoints saving
     
     # Training loop
     t0 = time.time()
     iter_num, running_mfu = 0, -1.0
+    dummy_iter_num = 1
     best_val_loss = 1e9
     if checkpoint is not None:
         iter_num = checkpoint['iter_num']
         best_val_loss = checkpoint['best_val_loss']
 
     model.train()
-    local_optimizer.zero_grad(set_to_none=True)
+    llm_local_optimizer.zero_grad(set_to_none=True)
+    lora_local_optimizer.zero_grad(set_to_none=True)
     print_color("starting training...", 'yellow')
     for epoch in range(config['num_epochs']):
         logger.info(
@@ -329,13 +394,63 @@ def main():
                 X, Y = X.to(device, non_blocking=True), Y.to(device, non_blocking=True)
             else:
                 X, Y = X.to(device), Y.to(device)
+                
+            config['LoRA_par_local_update'] = 5
+            # Toggling requires_grad based on dummy_iter_num
+            if dummy_iter_num == 1:
+                print_color("Initial phase: Enabling LoRA parameters, freezing LLM parameters.", 'cyan')
+                set_requires_grad(model, lora=True, llm=False)
+                # Reconfigure the optimizer to include LoRA parameters
+                local_optimizer = lora_local_optimizer
+                # Log trainable parameters
+                print_color("Trainable parameters after enabling LoRA:", 'green')
+                for name, param in model.named_parameters():
+                    if param.requires_grad:
+                        print_color(f"Trainable parameter: {name}", 'green')
+            
+            
+            elif dummy_iter_num == config['LoRA_par_local_update']+1:
+                print_color("Switch phase: Freezing LoRA parameters, enabling LLM parameters.", 'cyan')
+                set_requires_grad(model, lora=False, llm=True)
+                # Reconfigure the optimizer to include LLM parameters
+                local_optimizer = llm_local_optimizer
+                # Log trainable parameters
+                print_color("Trainable parameters after enabling LLM:", 'green')
+                for name, param in model.named_parameters():
+                    if param.requires_grad:
+                        print_color(f"Trainable parameter: {name}", 'green')
             
             # determine and set the learning rate for this iteration
             lr = get_lr(iter_num, config['warmup_iters'], config['learning_rate'], config['lr_decay_iters'], config['min_lr']) if config['decay_lr'] else config['learning_rate']
             for param_group in local_optimizer.param_groups:
                 param_group['lr'] = lr
+                
+            
+            #####################################################################################    
+            # Phase Switching Logic
+            # if dummy_iter_num == 1:
+            #     set_requires_grad(model, lora=True, llm=False)
+            #     # Freeze LLM parameters by setting their learning rate to zero
+            #     for group in optimizer.param_groups:
+            #         if group['params'] in lora_params:
+            #             group['lr'] = config['lora_learning_rate']
+            #         else:
+            #             group['lr'] = 0
+                
+            
+            # elif dummy_iter_num == config['LoRA_par_local_update'] + 1:
+            #     set_requires_grad(model, lora=False, llm=True)
+            #     # Freeze LoRA parameters by setting their learning rate to zero
+            #     for group in optimizer.param_groups:
+            #         if group['params'] in lora_params:
+            #             group['lr'] = 0
+            #         else:
+            #             group['lr'] = config['llm_learning_rate']
+            #####################################################################################
+            
 
             if iter_num > 0 and iter_num % config['global_sync_iters'] == 0:    # global sync with ps
+                dummy_iter_num = 0
                 print_color(f"Global sync at iter {iter_num}", 'cyan')
                 logger.info(f"Global sync at iter {iter_num}")
                 trained_model_state = model.to('cpu').state_dict()  # copy the model state to CPU
@@ -371,20 +486,35 @@ def main():
                 updated_params_buffer.seek(0)
                 updated_params = torch.load(updated_params_buffer)
                 
-                # Update only the LoRA parameters in the model
-                model_state_dict = model.load_state_dict(updated_params)
-                
-                for name, param in updated_params.items():
-                    if 'lora' in name:
-                        if name in model_state_dict:
-                            # Ensure tensors are on the same device
-                            param = param.to(model_state_dict[name].device)
-                            model_state_dict[name].copy_(param)
-                        else:
-                            print(f"Warning: {name} not found in model state_dict.")
+                # Update all parameters with requires_grad=True in the model
+                # Get a dictionary of model parameters
+                model_params = dict(model.named_parameters())
 
+                for name, param in updated_params.items():
+                    # Check if the parameter exists in the model and requires_grad is True
+                    if name in model_params and model_params[name].requires_grad:
+                        # Ensure tensors are on the same device
+                        param = param.to(model_params[name].device)
+                        # Copy the parameter data
+                        model_params[name].data.copy_(param.data)
+                    else:
+                        print(f"Skipping parameter: {name} (either not in model or requires_grad=False)")
+
+                # Move the model to the correct device if not already
                 model.to(device)
-                global_sync_model.load_state_dict(updated_params)
+
+                # Update the global synchronization model if necessary
+                # Assuming you want to update global_sync_model similarly
+                global_sync_model_params = dict(global_sync_model.named_parameters())
+
+                for name, param in updated_params.items():
+                    if name in global_sync_model_params and global_sync_model_params[name].requires_grad:
+                        # Ensure tensors are on the same device
+                        param = param.to(global_sync_model_params[name].device)
+                        # Copy the parameter data
+                        global_sync_model_params[name].data.copy_(param.data)
+                    else:
+                        print(f"Skipping parameter in global_sync_model: {name} (either not in model or requires_grad=False)")
 
                 print_color("Model parameters after global sync:", 'red')
                 print_layer_params(model, rpc_worker_rank, logger, log_only=True)
@@ -400,7 +530,6 @@ def main():
                         print_color(f"Trainable parameter: {name}", 'blue')
                 
                 
-
             # evaluate the loss on train/val sets and write checkpoints
             if iter_num % config['eval_interval'] == 0:
                 val_loss = estimate_loss(model, config['eval_iters'], config, val_loader)
@@ -461,7 +590,8 @@ def main():
                 scaler.step(local_optimizer)
                 scaler.update()
                 # flush the gradients as soon as we can, no need for this memory anymore
-                local_optimizer.zero_grad(set_to_none=True)
+                llm_local_optimizer.zero_grad(set_to_none=True)
+                lora_local_optimizer.zero_grad(set_to_none=True)
 
             # timing and logging
             t1 = time.time()
@@ -490,6 +620,7 @@ def main():
                     f"| mfu {running_mfu * 100:.2f}%"
                 )
             iter_num += 1
+            dummy_iter_num += 1
 
     # Clean up gRPC channel
     channel.close()
