@@ -179,6 +179,41 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         
         return parameter_server_pb2.EmptyResponse()
 
+    def NotifyParametersReceived(self, request, context):
+        with self.grad_condition:
+            self.curr_update_size -= 1
+            self.log_and_print(f"Notified that parameters (version {self.latest_model_version}) were received. Remaining updates: {self.curr_update_size}")
+
+            if self.curr_update_size == 0:
+                self.accumulated_grads = None
+                self.total_big_steps = 0
+                self.phase = Phase.RECEIVING
+                self.log_and_print(f"All parameters sent and received. Switching back to RECEIVING phase. Time since last sync: {time.time() - self.last_sync_time:.2f}s")
+                self.last_sync_time = time.time()
+                self.grad_condition.notify_all()
+
+        return parameter_server_pb2.EmptyResponse()
+
+    def NotifyModelStateReceived(self, request, context):
+        with self.lock:
+            self.log_and_print(f"Notified that latest model state (version {self.latest_model_version}) was received by a restarted worker.")
+        return parameter_server_pb2.EmptyResponse()
+
+    def NotifyInitialModelReceived(self, request, context):
+        with self.init_condition:
+            self.init_send_counter -= 1
+            self.log_and_print(f"Notified that initial model (version {self.latest_model_version}) was received by a worker. Remaining workers: {self.init_send_counter}")
+
+            if self.init_send_counter == 0:
+                self.phase = Phase.RECEIVING
+                self.log_and_print("All initial models sent and received. Switching to RECEIVING phase.")
+                assert self.last_sync_time is None, "Last sync time should be None"
+                self.last_sync_time = time.time()
+                self.init_condition.notify_all()
+                self.grad_condition.notify_all()
+
+        return parameter_server_pb2.EmptyResponse()
+
     def SendUpdatedParameters(self, request, context):
         with self.grad_condition:
             while self.phase != Phase.SENDING:
@@ -200,18 +235,9 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         self.log_and_print(f"Time taken to send updated parameters: {end_time - start_time:.2f} seconds")
 
         with self.grad_condition:
-            self.curr_update_size -= 1
             self.total_data_sent += data_size
             self.log_data_size(data_size, DataCategory.SEND)
-            self.log_and_print(f"Sent updated parameters (version {self.latest_model_version}). Remaining updates: {self.curr_update_size}")
-
-            if self.curr_update_size == 0:
-                self.accumulated_grads = None
-                self.total_big_steps = 0
-                self.phase = Phase.RECEIVING
-                self.log_and_print(f"All parameters sent. Switching back to RECEIVING phase. Time since last sync: {time.time() - self.last_sync_time:.2f}s")
-                self.last_sync_time = time.time()
-                self.grad_condition.notify_all()
+            self.log_and_print(f"Sent updated parameters (version {self.latest_model_version}). Waiting for client notification.")
 
     def ReceiveInitialModel(self, request_iterator, context):
         with self.init_condition:
@@ -272,26 +298,9 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         self.log_and_print(f"Time taken to send initial model: {end_time - start_time:.2f} seconds")
 
         with self.init_condition:
-            self.init_send_counter -= 1
             self.total_data_sent += data_size
             self.log_data_size(data_size, DataCategory.SEND)
-            self.log_and_print(f"Sent initial model (version {self.latest_model_version}) to a worker. Remaining workers: {self.init_send_counter}")
-
-            if self.init_send_counter == 0:
-                self.phase = Phase.RECEIVING
-                self.log_and_print("All initial models sent. Switching to RECEIVING phase.")
-                assert self.last_sync_time is None, "Last sync time should be None"
-                self.last_sync_time = time.time()
-                self.init_condition.notify_all()
-                self.grad_condition.notify_all()
-
-    def CheckSyncStatus(self, request, context):
-        with self.grad_condition:
-            while self.phase != Phase.RECEIVING:
-                self.grad_condition.wait()  # Wait for the RECEIVING phase to start
-            current_time = time.time()
-            should_sync = (current_time - self.last_sync_time) >= self.sync_interval
-        return parameter_server_pb2.SyncStatusResponse(should_sync=should_sync)
+            self.log_and_print(f"Sent initial model (version {self.latest_model_version}) to a worker. Waiting for client notification.")
 
     def GetLatestModelState(self, request, context):
         with self.lock:
@@ -316,7 +325,15 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         with self.lock:
             self.total_data_sent += data_size
         self.log_data_size(data_size, DataCategory.SEND)
-        self.log_and_print(f"Sent latest model state (version {self.latest_model_version}) to a restarted worker.")
+        self.log_and_print(f"Sent latest model state (version {self.latest_model_version}) to a restarted worker. Waiting for client notification.")
+
+    def CheckSyncStatus(self, request, context):
+        with self.grad_condition:
+            while self.phase != Phase.RECEIVING:
+                self.grad_condition.wait()  # Wait for the RECEIVING phase to start
+            current_time = time.time()
+            should_sync = (current_time - self.last_sync_time) >= self.sync_interval
+        return parameter_server_pb2.SyncStatusResponse(should_sync=should_sync)
 
 def parse_arguments():
     parser = argparse.ArgumentParser(description="Parameter Server")

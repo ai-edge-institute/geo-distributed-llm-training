@@ -34,16 +34,6 @@ class ParameterServerStub(object):
         Args:
             channel: A grpc.Channel.
         """
-        self.ReceiveInitialModel = channel.stream_unary(
-                '/parameter_server.ParameterServer/ReceiveInitialModel',
-                request_serializer=grpc__parameter__server_dot_parameter__server__pb2.ModelRequest.SerializeToString,
-                response_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
-                _registered_method=True)
-        self.SendInitialModel = channel.unary_stream(
-                '/parameter_server.ParameterServer/SendInitialModel',
-                request_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
-                response_deserializer=grpc__parameter__server_dot_parameter__server__pb2.ModelResponse.FromString,
-                _registered_method=True)
         self.ReceiveGradients = channel.stream_unary(
                 '/parameter_server.ParameterServer/ReceiveGradients',
                 request_serializer=grpc__parameter__server_dot_parameter__server__pb2.GradientRequest.SerializeToString,
@@ -54,32 +44,45 @@ class ParameterServerStub(object):
                 request_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
                 response_deserializer=grpc__parameter__server_dot_parameter__server__pb2.ParameterResponse.FromString,
                 _registered_method=True)
-        self.CheckSyncStatus = channel.unary_unary(
-                '/parameter_server.ParameterServer/CheckSyncStatus',
+        self.ReceiveInitialModel = channel.stream_unary(
+                '/parameter_server.ParameterServer/ReceiveInitialModel',
+                request_serializer=grpc__parameter__server_dot_parameter__server__pb2.ModelRequest.SerializeToString,
+                response_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
+                _registered_method=True)
+        self.SendInitialModel = channel.unary_stream(
+                '/parameter_server.ParameterServer/SendInitialModel',
                 request_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
-                response_deserializer=grpc__parameter__server_dot_parameter__server__pb2.SyncStatusResponse.FromString,
+                response_deserializer=grpc__parameter__server_dot_parameter__server__pb2.ModelResponse.FromString,
                 _registered_method=True)
         self.GetLatestModelState = channel.unary_stream(
                 '/parameter_server.ParameterServer/GetLatestModelState',
                 request_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
                 response_deserializer=grpc__parameter__server_dot_parameter__server__pb2.ModelStateResponse.FromString,
                 _registered_method=True)
+        self.CheckSyncStatus = channel.unary_unary(
+                '/parameter_server.ParameterServer/CheckSyncStatus',
+                request_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+                response_deserializer=grpc__parameter__server_dot_parameter__server__pb2.SyncStatusResponse.FromString,
+                _registered_method=True)
+        self.NotifyParametersReceived = channel.unary_unary(
+                '/parameter_server.ParameterServer/NotifyParametersReceived',
+                request_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+                response_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
+                _registered_method=True)
+        self.NotifyModelStateReceived = channel.unary_unary(
+                '/parameter_server.ParameterServer/NotifyModelStateReceived',
+                request_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+                response_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
+                _registered_method=True)
+        self.NotifyInitialModelReceived = channel.unary_unary(
+                '/parameter_server.ParameterServer/NotifyInitialModelReceived',
+                request_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+                response_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
+                _registered_method=True)
 
 
 class ParameterServerServicer(object):
     """Missing associated documentation comment in .proto file."""
-
-    def ReceiveInitialModel(self, request_iterator, context):
-        """Missing associated documentation comment in .proto file."""
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details('Method not implemented!')
-        raise NotImplementedError('Method not implemented!')
-
-    def SendInitialModel(self, request, context):
-        """Missing associated documentation comment in .proto file."""
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details('Method not implemented!')
-        raise NotImplementedError('Method not implemented!')
 
     def ReceiveGradients(self, request_iterator, context):
         """Missing associated documentation comment in .proto file."""
@@ -93,7 +96,13 @@ class ParameterServerServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
-    def CheckSyncStatus(self, request, context):
+    def ReceiveInitialModel(self, request_iterator, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def SendInitialModel(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -105,19 +114,33 @@ class ParameterServerServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def CheckSyncStatus(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def NotifyParametersReceived(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def NotifyModelStateReceived(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def NotifyInitialModelReceived(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_ParameterServerServicer_to_server(servicer, server):
     rpc_method_handlers = {
-            'ReceiveInitialModel': grpc.stream_unary_rpc_method_handler(
-                    servicer.ReceiveInitialModel,
-                    request_deserializer=grpc__parameter__server_dot_parameter__server__pb2.ModelRequest.FromString,
-                    response_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.SerializeToString,
-            ),
-            'SendInitialModel': grpc.unary_stream_rpc_method_handler(
-                    servicer.SendInitialModel,
-                    request_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
-                    response_serializer=grpc__parameter__server_dot_parameter__server__pb2.ModelResponse.SerializeToString,
-            ),
             'ReceiveGradients': grpc.stream_unary_rpc_method_handler(
                     servicer.ReceiveGradients,
                     request_deserializer=grpc__parameter__server_dot_parameter__server__pb2.GradientRequest.FromString,
@@ -128,15 +151,40 @@ def add_ParameterServerServicer_to_server(servicer, server):
                     request_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
                     response_serializer=grpc__parameter__server_dot_parameter__server__pb2.ParameterResponse.SerializeToString,
             ),
-            'CheckSyncStatus': grpc.unary_unary_rpc_method_handler(
-                    servicer.CheckSyncStatus,
+            'ReceiveInitialModel': grpc.stream_unary_rpc_method_handler(
+                    servicer.ReceiveInitialModel,
+                    request_deserializer=grpc__parameter__server_dot_parameter__server__pb2.ModelRequest.FromString,
+                    response_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.SerializeToString,
+            ),
+            'SendInitialModel': grpc.unary_stream_rpc_method_handler(
+                    servicer.SendInitialModel,
                     request_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
-                    response_serializer=grpc__parameter__server_dot_parameter__server__pb2.SyncStatusResponse.SerializeToString,
+                    response_serializer=grpc__parameter__server_dot_parameter__server__pb2.ModelResponse.SerializeToString,
             ),
             'GetLatestModelState': grpc.unary_stream_rpc_method_handler(
                     servicer.GetLatestModelState,
                     request_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
                     response_serializer=grpc__parameter__server_dot_parameter__server__pb2.ModelStateResponse.SerializeToString,
+            ),
+            'CheckSyncStatus': grpc.unary_unary_rpc_method_handler(
+                    servicer.CheckSyncStatus,
+                    request_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
+                    response_serializer=grpc__parameter__server_dot_parameter__server__pb2.SyncStatusResponse.SerializeToString,
+            ),
+            'NotifyParametersReceived': grpc.unary_unary_rpc_method_handler(
+                    servicer.NotifyParametersReceived,
+                    request_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
+                    response_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.SerializeToString,
+            ),
+            'NotifyModelStateReceived': grpc.unary_unary_rpc_method_handler(
+                    servicer.NotifyModelStateReceived,
+                    request_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
+                    response_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.SerializeToString,
+            ),
+            'NotifyInitialModelReceived': grpc.unary_unary_rpc_method_handler(
+                    servicer.NotifyInitialModelReceived,
+                    request_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
+                    response_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -148,60 +196,6 @@ def add_ParameterServerServicer_to_server(servicer, server):
  # This class is part of an EXPERIMENTAL API.
 class ParameterServer(object):
     """Missing associated documentation comment in .proto file."""
-
-    @staticmethod
-    def ReceiveInitialModel(request_iterator,
-            target,
-            options=(),
-            channel_credentials=None,
-            call_credentials=None,
-            insecure=False,
-            compression=None,
-            wait_for_ready=None,
-            timeout=None,
-            metadata=None):
-        return grpc.experimental.stream_unary(
-            request_iterator,
-            target,
-            '/parameter_server.ParameterServer/ReceiveInitialModel',
-            grpc__parameter__server_dot_parameter__server__pb2.ModelRequest.SerializeToString,
-            grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
-            options,
-            channel_credentials,
-            insecure,
-            call_credentials,
-            compression,
-            wait_for_ready,
-            timeout,
-            metadata,
-            _registered_method=True)
-
-    @staticmethod
-    def SendInitialModel(request,
-            target,
-            options=(),
-            channel_credentials=None,
-            call_credentials=None,
-            insecure=False,
-            compression=None,
-            wait_for_ready=None,
-            timeout=None,
-            metadata=None):
-        return grpc.experimental.unary_stream(
-            request,
-            target,
-            '/parameter_server.ParameterServer/SendInitialModel',
-            grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
-            grpc__parameter__server_dot_parameter__server__pb2.ModelResponse.FromString,
-            options,
-            channel_credentials,
-            insecure,
-            call_credentials,
-            compression,
-            wait_for_ready,
-            timeout,
-            metadata,
-            _registered_method=True)
 
     @staticmethod
     def ReceiveGradients(request_iterator,
@@ -258,7 +252,7 @@ class ParameterServer(object):
             _registered_method=True)
 
     @staticmethod
-    def CheckSyncStatus(request,
+    def ReceiveInitialModel(request_iterator,
             target,
             options=(),
             channel_credentials=None,
@@ -268,12 +262,39 @@ class ParameterServer(object):
             wait_for_ready=None,
             timeout=None,
             metadata=None):
-        return grpc.experimental.unary_unary(
+        return grpc.experimental.stream_unary(
+            request_iterator,
+            target,
+            '/parameter_server.ParameterServer/ReceiveInitialModel',
+            grpc__parameter__server_dot_parameter__server__pb2.ModelRequest.SerializeToString,
+            grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def SendInitialModel(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_stream(
             request,
             target,
-            '/parameter_server.ParameterServer/CheckSyncStatus',
+            '/parameter_server.ParameterServer/SendInitialModel',
             grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
-            grpc__parameter__server_dot_parameter__server__pb2.SyncStatusResponse.FromString,
+            grpc__parameter__server_dot_parameter__server__pb2.ModelResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -301,6 +322,114 @@ class ParameterServer(object):
             '/parameter_server.ParameterServer/GetLatestModelState',
             grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
             grpc__parameter__server_dot_parameter__server__pb2.ModelStateResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def CheckSyncStatus(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/parameter_server.ParameterServer/CheckSyncStatus',
+            grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+            grpc__parameter__server_dot_parameter__server__pb2.SyncStatusResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def NotifyParametersReceived(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/parameter_server.ParameterServer/NotifyParametersReceived',
+            grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+            grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def NotifyModelStateReceived(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/parameter_server.ParameterServer/NotifyModelStateReceived',
+            grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+            grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def NotifyInitialModelReceived(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/parameter_server.ParameterServer/NotifyInitialModelReceived',
+            grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+            grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
             options,
             channel_credentials,
             insecure,

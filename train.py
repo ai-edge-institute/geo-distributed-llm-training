@@ -364,6 +364,9 @@ class ParameterClient:
                 data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
                 self.total_data_received += data_size
                 
+                # Notify the server that parameters were received successfully
+                self.stub.NotifyParametersReceived(parameter_server_pb2.EmptyRequest())
+                
                 return data['model_state'], data['version'], data_size
             except grpc.RpcError as e:
                 if attempt == MAX_RETRY_ATTEMPTS - 1:
@@ -394,6 +397,9 @@ class ParameterClient:
                 
                 data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
                 self.total_data_received += data_size
+                
+                # Notify the server that the model state was received successfully
+                self.stub.NotifyModelStateReceived(parameter_server_pb2.EmptyRequest())
                 
                 return state_data['model_state'], state_data['version'], data_size
             except grpc.RpcError as e:
@@ -440,6 +446,9 @@ class ParameterClient:
                 
                 data_size = model_buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
                 self.total_data_received += data_size
+                
+                # Notify the server that the initial model was received successfully
+                self.stub.NotifyInitialModelReceived(parameter_server_pb2.EmptyRequest())
                 
                 return model, model_version, data_size
             except grpc.RpcError as e:
