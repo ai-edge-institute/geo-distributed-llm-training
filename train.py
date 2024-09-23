@@ -16,6 +16,7 @@ from utils.utils import load_yaml_config, update_default_configs, print_color, C
 from utils.training_utils import DEFAULT_CONFIG, GRPC_CHUNK_SIZE, MAX_RETRY_ATTEMPTS, RANDOM_SEED, initialize_model, print_layer_params, configure_optimizers, seed_everything
 
 import torch
+import torch.cuda.amp as amp
 
 from torch.utils.data import Dataset, DataLoader, IterableDataset
 from torch.utils.data.distributed import DistributedSampler
@@ -318,19 +319,26 @@ def parse_arguments():
     parser.add_argument('--rpc_num_workers', type=int, default=1, help='Number of workers for training, excluding the parameter server.')
     parser.add_argument('--rpc_worker_rank', type=int, required=True, help='RPC rank of the worker relative to the rpc parameter server. All FSDP workers share the same rpc worker rank. The rank should be an integer between 0 and num_workers-1.')
     parser.add_argument('--restore_from_failure', action='store_true', help='Attempt to restore the model from the latest state on the parameter server.')
+    parser.add_argument('--use_low_precision', action='store_true', help='Use low precision (BF16) for gradient and parameter communication.')
     args = parser.parse_args()
 
     return args
 
 class ParameterClient:
-    def __init__(self, stub):
+    def __init__(self, stub, use_low_precision=False):
         self.stub = stub
         self.total_data_sent = 0
         self.total_data_received = 0
+        self.use_low_precision = use_low_precision
+        self.dtype = torch.bfloat16 if use_low_precision else torch.float32
 
     def send_gradients(self, grads, big_steps, model_version):
         buffer = io.BytesIO()
-        torch.save({'grads': grads, 'big_steps': big_steps, 'model_version': model_version}, buffer)
+        torch.save({
+            'grads': [g.to(self.dtype) for g in grads],
+            'big_steps': big_steps,
+            'model_version': model_version
+        }, buffer)
         serialized_grads = buffer.getvalue()
         def grad_generator():
             for i in range(0, len(serialized_grads), GRPC_CHUNK_SIZE):
@@ -367,7 +375,10 @@ class ParameterClient:
                 # Notify the server that parameters were received successfully
                 self.stub.NotifyParametersReceived(parameter_server_pb2.EmptyRequest())
                 
-                return data['model_state'], data['version'], data_size
+                # Convert parameters back to float32
+                updated_params = {k: v.float() for k, v in data['model_state'].items()}
+                
+                return updated_params, data['version'], data_size
             except grpc.RpcError as e:
                 if attempt == MAX_RETRY_ATTEMPTS - 1:
                     raise Exception(f"Failed to get updated parameters after {MAX_RETRY_ATTEMPTS} attempts: {e}")
@@ -505,11 +516,15 @@ def main():
         print(f"Initializing RPC client at worker rank {rpc_worker_rank}")
         channel = grpc.insecure_channel(f"{rpc_master_addr}:{rpc_master_port}")
         ps_stub = parameter_server_pb2_grpc.ParameterServerStub(channel)
-        parameter_client = ParameterClient(ps_stub)
+        parameter_client = ParameterClient(ps_stub, use_low_precision=args.use_low_precision)
 
     # Create logger
     logger = create_logger(config['out_dir'], config, dist_local_rank)
 
+
+    if args.use_low_precision:
+        print_color("Using low precision (BF16) for gradient and parameter communication", 'yellow')
+        logger.info("Using low precision (BF16) for gradient and parameter communication")
     # Model initialization
     seed_everything(RANDOM_SEED * rpc_worker_rank + dist_rank)  # Use different seeds for each worker
 

@@ -21,6 +21,8 @@ from utils.training_utils import GRPC_CHUNK_SIZE
 
 from enum import Enum, auto
 
+import torch.cuda.amp as amp
+
 class Phase(Enum):
     INIT_RECEIVING = auto()
     INIT_SENDING = auto()
@@ -32,7 +34,7 @@ class DataCategory(Enum):
     RECEIVE = auto()
 
 class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
-    def __init__(self, num_workers, sync_interval, log_folder):
+    def __init__(self, num_workers, sync_interval, log_folder, use_low_precision=False):
         self.lock = threading.Lock()
         self.init_condition = threading.Condition(self.lock)
         self.grad_condition = threading.Condition(self.lock)
@@ -61,6 +63,9 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         # Set up logging
         self.setup_logger(log_folder)
         self.log_and_print(f"Parameter Server initialized with {num_workers} workers and {sync_interval}s sync interval")
+
+        self.use_low_precision = use_low_precision
+        self.dtype = torch.bfloat16 if use_low_precision else torch.float32
 
     def setup_logger(self, log_folder):
         if not os.path.exists(log_folder):
@@ -140,10 +145,10 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
                 self.log_and_print(f"Received outdated gradients (version {worker_model_version}). Current version: {self.latest_model_version}. Discarding.")
             else:
                 if self.accumulated_grads is None:
-                    self.accumulated_grads = [g.clone() for g in grads]
+                    self.accumulated_grads = [g.float().clone() for g in grads]  # Convert to float32
                 else:
                     for acc_grad, grad in zip(self.accumulated_grads, grads):
-                        acc_grad += grad
+                        acc_grad += grad.float()  # Convert to float32 before adding
                 total_aggregated_worker_num += 1
 
             self.total_big_steps += big_steps
@@ -221,7 +226,7 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
 
             buffer = io.BytesIO()
             torch.save({
-                'model_state': self.model.state_dict(),
+                'model_state': {k: v.to(self.dtype) for k, v in self.model.state_dict().items()},
                 'version': self.latest_model_version
             }, buffer)
             serialized_state = buffer.getvalue()
@@ -341,12 +346,13 @@ def parse_arguments():
     parser.add_argument('--rpc_num_workers', type=int, default=1, help='Number of workers for training, excluding the parameter server.')
     parser.add_argument('--sync_interval', type=int, default=60, help='Synchronization interval in seconds.')
     parser.add_argument('--log_folder', type=str, default='ps_logs', help='Folder to store log files.')
+    parser.add_argument('--use_low_precision', action='store_true', help='Use low precision (BF16) for gradient and parameter communication.')
     args = parser.parse_args()
     return args
 
-def serve(rpc_master_port, rpc_num_workers, sync_interval, log_folder):
+def serve(rpc_master_port, rpc_num_workers, sync_interval, log_folder, use_low_precision):
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=rpc_num_workers))
-    parameter_server = ParameterServer(rpc_num_workers, sync_interval, log_folder)
+    parameter_server = ParameterServer(rpc_num_workers, sync_interval, log_folder, use_low_precision)
     parameter_server_pb2_grpc.add_ParameterServerServicer_to_server(parameter_server, server)
     server.add_insecure_port(f'[::]:{rpc_master_port}')
     parameter_server.log_and_print(f"Parameter server starting on [::]:{rpc_master_port}")
@@ -355,7 +361,7 @@ def serve(rpc_master_port, rpc_num_workers, sync_interval, log_folder):
 
 def main():
     args = parse_arguments()
-    serve(args.rpc_master_port, args.rpc_num_workers, args.sync_interval, args.log_folder)
+    serve(args.rpc_master_port, args.rpc_num_workers, args.sync_interval, args.log_folder, args.use_low_precision)
 
 if __name__ == "__main__":
     main()
