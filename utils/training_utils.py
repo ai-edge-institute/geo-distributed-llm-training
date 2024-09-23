@@ -16,6 +16,7 @@ import numpy as np
 RANDOM_SEED = 4096
 
 GRPC_CHUNK_SIZE = 64 * 1024  # 64 KiB, as suggested by https://github.com/grpc/grpc.github.io/issues/371
+MAX_RETRY_ATTEMPTS = 3  # Maximum number of retry attempts for RPC calls
 
 DEFAULT_CONFIG = {
         "model": "gpt2", # model name, used for logging

@@ -13,7 +13,7 @@ import inspect
 
 from utils.utils import load_yaml_config, update_default_configs, print_color, CheckpointManager
 
-from utils.training_utils import DEFAULT_CONFIG, GRPC_CHUNK_SIZE, RANDOM_SEED, initialize_model, print_layer_params, configure_optimizers, seed_everything
+from utils.training_utils import DEFAULT_CONFIG, GRPC_CHUNK_SIZE, MAX_RETRY_ATTEMPTS, RANDOM_SEED, initialize_model, print_layer_params, configure_optimizers, seed_everything
 
 import torch
 
@@ -336,7 +336,15 @@ class ParameterClient:
             for i in range(0, len(serialized_grads), GRPC_CHUNK_SIZE):
                 yield parameter_server_pb2.GradientRequest(gradient_chunk=serialized_grads[i:i+GRPC_CHUNK_SIZE])
 
-        self.stub.ReceiveGradients(grad_generator())
+        for attempt in range(MAX_RETRY_ATTEMPTS):
+            try:
+                self.stub.ReceiveGradients(grad_generator())
+                break
+            except grpc.RpcError as e:
+                if attempt == MAX_RETRY_ATTEMPTS - 1:
+                    raise Exception(f"Failed to send gradients after {MAX_RETRY_ATTEMPTS} attempts: {e}")
+                print(f"Attempt {attempt + 1} failed. Retrying...")
+                time.sleep(1)  # Wait for 1 second before retrying
         
         data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
         self.total_data_sent += data_size
@@ -344,34 +352,55 @@ class ParameterClient:
         return data_size
 
     def get_updated_parameters(self):
-        buffer = io.BytesIO()
-        for response in self.stub.SendUpdatedParameters(parameter_server_pb2.EmptyRequest()):
-            buffer.write(response.parameter_chunk)
-        
-        buffer.seek(0)
-        data = torch.load(buffer)
-        
-        data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
-        self.total_data_received += data_size
-        
-        return data['model_state'], data['version'], data_size
+        for attempt in range(MAX_RETRY_ATTEMPTS):
+            try:
+                buffer = io.BytesIO()
+                for response in self.stub.SendUpdatedParameters(parameter_server_pb2.EmptyRequest()):
+                    buffer.write(response.parameter_chunk)
+                
+                buffer.seek(0)
+                data = torch.load(buffer)
+                
+                data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
+                self.total_data_received += data_size
+                
+                return data['model_state'], data['version'], data_size
+            except grpc.RpcError as e:
+                if attempt == MAX_RETRY_ATTEMPTS - 1:
+                    raise Exception(f"Failed to get updated parameters after {MAX_RETRY_ATTEMPTS} attempts: {e}")
+                print(f"Attempt {attempt + 1} failed. Retrying...")
+                time.sleep(1)  # Wait for 1 second before retrying
 
     def check_sync_status(self):
-        response = self.stub.CheckSyncStatus(parameter_server_pb2.EmptyRequest())
-        return response.should_sync
+        for attempt in range(MAX_RETRY_ATTEMPTS):
+            try:
+                response = self.stub.CheckSyncStatus(parameter_server_pb2.EmptyRequest())
+                return response.should_sync
+            except grpc.RpcError as e:
+                if attempt == MAX_RETRY_ATTEMPTS - 1:
+                    raise Exception(f"Failed to check sync status after {MAX_RETRY_ATTEMPTS} attempts: {e}")
+                print(f"Attempt {attempt + 1} failed. Retrying...")
+                time.sleep(1)  # Wait for 1 second before retrying
 
     def get_latest_model_state(self):
-        buffer = io.BytesIO()
-        for response in self.stub.GetLatestModelState(parameter_server_pb2.EmptyRequest()):
-            buffer.write(response.state_chunk)
-        
-        buffer.seek(0)
-        state_data = torch.load(buffer)
-        
-        data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
-        self.total_data_received += data_size
-        
-        return state_data['model_state'], state_data['version'], data_size
+        for attempt in range(MAX_RETRY_ATTEMPTS):
+            try:
+                buffer = io.BytesIO()
+                for response in self.stub.GetLatestModelState(parameter_server_pb2.EmptyRequest()):
+                    buffer.write(response.state_chunk)
+                
+                buffer.seek(0)
+                state_data = torch.load(buffer)
+                
+                data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
+                self.total_data_received += data_size
+                
+                return state_data['model_state'], state_data['version'], data_size
+            except grpc.RpcError as e:
+                if attempt == MAX_RETRY_ATTEMPTS - 1:
+                    raise Exception(f"Failed to get latest model state after {MAX_RETRY_ATTEMPTS} attempts: {e}")
+                print(f"Attempt {attempt + 1} failed. Retrying...")
+                time.sleep(1)  # Wait for 1 second before retrying
 
     def send_initial_model(self, model):
         buffer = io.BytesIO()
@@ -382,26 +411,42 @@ class ParameterClient:
             for i in range(0, len(serialized_model), GRPC_CHUNK_SIZE):
                 yield parameter_server_pb2.ModelRequest(model_chunk=serialized_model[i:i+GRPC_CHUNK_SIZE])
 
-        self.stub.ReceiveInitialModel(model_generator())
+        for attempt in range(MAX_RETRY_ATTEMPTS):
+            try:
+                self.stub.ReceiveInitialModel(model_generator())
+                break
+            except grpc.RpcError as e:
+                if attempt == MAX_RETRY_ATTEMPTS - 1:
+                    raise Exception(f"Failed to send initial model after {MAX_RETRY_ATTEMPTS} attempts: {e}")
+                print(f"Attempt {attempt + 1} failed. Retrying...")
+                time.sleep(1)  # Wait for 1 second before retrying
+
         data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
         self.total_data_sent += data_size
         
         return data_size
 
     def get_initial_model(self):
-        model_buffer = io.BytesIO()
-        for response in self.stub.SendInitialModel(parameter_server_pb2.EmptyRequest()):
-            model_buffer.write(response.model_chunk)
-        
-        model_buffer.seek(0)
-        init_model_data = torch.load(model_buffer)
-        model = init_model_data['model']
-        model_version = init_model_data['version']
-        
-        data_size = model_buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
-        self.total_data_received += data_size
-        
-        return model, model_version, data_size
+        for attempt in range(MAX_RETRY_ATTEMPTS):
+            try:
+                model_buffer = io.BytesIO()
+                for response in self.stub.SendInitialModel(parameter_server_pb2.EmptyRequest()):
+                    model_buffer.write(response.model_chunk)
+                
+                model_buffer.seek(0)
+                init_model_data = torch.load(model_buffer)
+                model = init_model_data['model']
+                model_version = init_model_data['version']
+                
+                data_size = model_buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
+                self.total_data_received += data_size
+                
+                return model, model_version, data_size
+            except grpc.RpcError as e:
+                if attempt == MAX_RETRY_ATTEMPTS - 1:
+                    raise Exception(f"Failed to get initial model after {MAX_RETRY_ATTEMPTS} attempts: {e}")
+                print(f"Attempt {attempt + 1} failed. Retrying...")
+                time.sleep(1)  # Wait for 1 second before retrying
 
 def main():
     args = parse_arguments()
@@ -693,7 +738,8 @@ def main():
                             # Set the global_sync_model gradients to be the difference between model and model_copy_copy
                             for (name1, param1), (name2, param2) in zip(global_sync_model.named_parameters(), cpu_state.items()):
                                 assert name1 == name2, "Model parameters do not match"
-                                param1.grad = param1.data.clone().detach() - param2.data.clone().detach()
+                                # print the device placement of the parameters
+                                param1.grad = param1.data.clone().detach() - param2.data.clone().detach().to('cpu') # it seems that when we only have one shard, the `cpu_state` is on GPU, so we need to move it to CPU
                             grads = [param.grad for param in global_sync_model.parameters()]
                             data_sent = parameter_client.send_gradients(grads, big_steps_since_last_sync, model_version)
                             logger.info(f"Sent gradients to parameter server. Data sent: {data_sent:.2f} MB. "
