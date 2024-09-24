@@ -320,6 +320,7 @@ def parse_arguments():
     parser.add_argument('--rpc_worker_rank', type=int, required=True, help='RPC rank of the worker relative to the rpc parameter server. All FSDP workers share the same rpc worker rank. The rank should be an integer between 0 and num_workers-1.')
     parser.add_argument('--restore_from_failure', action='store_true', help='Attempt to restore the model from the latest state on the parameter server.')
     parser.add_argument('--use_low_precision', action='store_true', help='Use low precision (BF16) for gradient and parameter communication.')
+    parser.add_argument('--save_on_sync', action='store_true', help='Save a checkpoint at every global synchronization.')
     args = parser.parse_args()
 
     return args
@@ -602,8 +603,22 @@ def main():
     if checkpoint is not None:  # if resuming training
         local_optimizer.load_state_dict(checkpoint['optimizer'])
     checkpoint = None # free up memory
-    checkpoint_manager = CheckpointManager(out_dir=config['out_dir'], max_checkpoints=config['max_checkpoints'])    # manage checkpoints saving
+    checkpoint_manager = CheckpointManager(out_dir=config['out_dir'], max_checkpoints=config['max_checkpoints'])    # manage regular checkpoints saving
+    sync_checkpoint_manager = CheckpointManager(out_dir=config['out_dir'], max_checkpoints=1000000)  # manage sync checkpoints saving
     
+    if args.save_on_sync and master_process:
+        # We save the beginning model state before starting training
+        checkpoint = {
+            'model': model.state_dict(),
+            'optimizer': local_optimizer.state_dict(),
+            'model_args': model_args,
+            'iter_num': 0,
+            'best_val_loss': 1e9,
+            'config': config,
+        }
+        sync_checkpoint_name = f"sync-model_version-{model_version}-iter-{0}-epoch-{0}.pt"
+        sync_checkpoint_manager.save_checkpoint(checkpoint, sync_checkpoint_name, is_best=False)
+
     # Training loop
     t0 = time.time()
     iter_num, running_mfu = 0, -1.0
@@ -837,6 +852,22 @@ def main():
                         print(f"Time taken to load model parameters: {model_loading_time:.2f} seconds")
                         logger.info(f"Time taken to load model parameters: {model_loading_time:.2f} seconds")
                     big_steps_since_last_sync = 0
+
+                    if args.save_on_sync and master_process:
+                        print_color(f"Saving checkpoint at global sync (iter {iter_num})", 'cyan')
+                        logger.info(f"Saving checkpoint at global sync (iter {iter_num})")
+                        
+                        checkpoint = {
+                            'model': global_sync_model.state_dict() if dist_training else model.state_dict(),
+                            'optimizer': local_optimizer.state_dict(),
+                            'model_args': model_args,
+                            'iter_num': iter_num,
+                            'best_val_loss': best_val_loss,
+                            'config': config,
+                        }
+
+                        sync_checkpoint_name = f"sync-model_version-{model_version}-iter-{iter_num}-epoch-{epoch}.pt"
+                        sync_checkpoint_manager.save_checkpoint(checkpoint, sync_checkpoint_name, is_best=False)
             # timing and logging
             t1 = time.time()
             dt = t1 - t0

@@ -51,6 +51,7 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
 
         # Tracking training statistics
         self.total_big_steps = 0
+        self.total_aggregated_worker_num = 0
 
         # Tracking data transfer statistics
         self.total_data_received = 0
@@ -140,7 +141,6 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             self.total_data_received += data_size
             self.log_data_size(data_size, DataCategory.RECEIVE)
 
-            total_aggregated_worker_num = 0
             if worker_model_version != self.latest_model_version:
                 self.log_and_print(f"Received outdated gradients (version {worker_model_version}). Current version: {self.latest_model_version}. Discarding.")
             else:
@@ -149,7 +149,7 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
                 else:
                     for acc_grad, grad in zip(self.accumulated_grads, grads):
                         acc_grad += grad.float()  # Convert to float32 before adding
-                total_aggregated_worker_num += 1
+                self.total_aggregated_worker_num += 1
 
             self.total_big_steps += big_steps
             self.curr_update_size += 1
@@ -161,9 +161,9 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
                     "Mismatch between number of model parameters and accumulated gradients"
                 
                 # Average the gradients based on the number of workers that have sent gradients
-                self.log_and_print(f"Averaging gradients based on {total_aggregated_worker_num} workers")
+                self.log_and_print(f"Averaging gradients based on {self.total_aggregated_worker_num} workers")
                 for grad in self.accumulated_grads:
-                    grad /= total_aggregated_worker_num
+                    grad /= self.total_aggregated_worker_num
                 
                 # Apply gradients to the model; We do not average the gradients here
                 for param, grad in zip(self.model.parameters(), self.accumulated_grads):
@@ -192,6 +192,7 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             if self.curr_update_size == 0:
                 self.accumulated_grads = None
                 self.total_big_steps = 0
+                self.total_aggregated_worker_num = 0
                 self.phase = Phase.RECEIVING
                 self.log_and_print(f"All parameters sent and received. Switching back to RECEIVING phase. Time since last sync: {time.time() - self.last_sync_time:.2f}s")
                 self.last_sync_time = time.time()
