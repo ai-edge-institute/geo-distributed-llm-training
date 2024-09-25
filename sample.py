@@ -29,15 +29,14 @@ def get_latest_pt_file(directory):
 def parse_arguments():
     parser = argparse.ArgumentParser(description="Train a GPT model.")
     parser.add_argument('--config', type=str, help='Path to the YAML configuration file.')
+    parser.add_argument('--checkpoint_folder', type=str, help='Folder containing the checkpoint file')
+    parser.add_argument('--checkpoint_path', type=str, help='Path to the specific checkpoint file')
     args = parser.parse_args()
 
     return args
 
 config = {
     'init_from': 'resume',    # either 'resume' (from an out_dir) or a gpt2 variant (e.g. 'gpt2-xl')
-    'checkpoint_folder': 'out',                     # folder containing the checkpoint file
-    'checkpoint_path': None,         # ignored if init_from is not 'resume'
-                                                    # if not provided, will use the latest .pt file in the folder
     'start': "\n",            # or "<|endoftext|>" or etc. Can also specify a file, use as: "FILE:prompt.txt"
     'num_samples': 10,        # number of samples to draw
     'max_new_tokens': 500,    # number of tokens generated in each sample
@@ -65,12 +64,12 @@ ctx = nullcontext() if device_type == 'cpu' else torch.amp.autocast(device_type=
 # model
 if config['init_from'] == 'resume':
     # init from a model saved in a specific directory or file
-    if config['checkpoint_path'] is not None:
-        ckpt_path = config['checkpoint_path']
+    if args.checkpoint_path is not None:
+        ckpt_path = args.checkpoint_path
     else:
-        ckpt_path = get_latest_pt_file(config['checkpoint_folder'])
+        ckpt_path = get_latest_pt_file(args.checkpoint_folder)
         if ckpt_path is None:
-            raise ValueError(f"No .pt files found in the directory: {config['checkpoint_folder']}")
+            raise ValueError(f"No .pt files found in the directory: {args.checkpoint_folder}")
     print_color(f"Loading checkpoint from {ckpt_path}...", 'yellow')
     checkpoint = torch.load(ckpt_path, map_location=config['device'])
 
@@ -110,6 +109,8 @@ else:
     enc = tiktoken.get_encoding("gpt2")
     encode = lambda s: enc.encode(s, allowed_special={"<|endoftext|>"})
     decode = lambda l: enc.decode(l)
+
+print_color(f"Generating {config['num_samples']} samples...", 'cyan')
 
 # encode the beginning of the prompt
 if config['start'].startswith('FILE:'):

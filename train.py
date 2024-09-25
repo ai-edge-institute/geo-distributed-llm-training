@@ -605,19 +605,6 @@ def main():
     checkpoint = None # free up memory
     checkpoint_manager = CheckpointManager(out_dir=config['out_dir'], max_checkpoints=config['max_checkpoints'])    # manage regular checkpoints saving
     sync_checkpoint_manager = CheckpointManager(out_dir=config['out_dir'], max_checkpoints=1000000)  # manage sync checkpoints saving
-    
-    if args.save_on_sync and master_process:
-        # We save the beginning model state before starting training
-        checkpoint = {
-            'model': model.state_dict(),
-            'optimizer': local_optimizer.state_dict(),
-            'model_args': model_args,
-            'iter_num': 0,
-            'best_val_loss': 1e9,
-            'config': config,
-        }
-        sync_checkpoint_name = f"sync-model_version-{model_version}-iter-{0}-epoch-{0}.pt"
-        sync_checkpoint_manager.save_checkpoint(checkpoint, sync_checkpoint_name, is_best=False)
 
     # Training loop
     t0 = time.time()
@@ -635,6 +622,21 @@ def main():
     if master_process:
         print_color(f"Gradient accumulation steps: {config['gradient_accumulation_steps']}", 'red')
         logger.info(f"Gradient accumulation steps: {config['gradient_accumulation_steps']}")
+
+
+    if args.save_on_sync and master_process:
+        # We save the beginning model state before starting training
+        checkpoint = {
+            'model': global_sync_model.state_dict(),
+            'optimizer': local_optimizer.state_dict(),
+            'model_args': model_args,
+            'iter_num': 0,
+            'best_val_loss': 1e9,
+            'config': config,
+        }
+        sync_checkpoint_name = f"sync-model_version-{model_version}-iter-{0}-epoch-{0}.pt"
+        sync_checkpoint_manager.save_checkpoint(checkpoint, sync_checkpoint_name, is_best=False)
+
 
     model.train()
     local_optimizer.zero_grad(set_to_none=True)

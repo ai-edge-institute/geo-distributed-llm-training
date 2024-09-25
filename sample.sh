@@ -1,0 +1,1 @@
+CUDA_VISIBLE_DEVICES=1 python sample.py --checkpoint_path $1
