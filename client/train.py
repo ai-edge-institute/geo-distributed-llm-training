@@ -822,17 +822,51 @@ def main():
                         model_loading_time = end_time - start_time
                     else:
                         start_time = time.time()
-                        model_state_dict = model.load_state_dict(updated_params)
+
+                        # Update all parameters with requires_grad=True in the model
+                        # Get a dictionary of model parameters
+                        model_params = dict(model.named_parameters())
                         for name, param in updated_params.items():
-                            if 'lora' in name:
-                                if name in model_state_dict:
-                                    # Ensure tensors are on the same device
-                                    param = param.to(model_state_dict[name].device)
-                                    model_state_dict[name].copy_(param)
-                                else:
-                                    print(f"Warning: {name} not found in model state_dict.")
+                            # Check if the parameter exists in the model and requires_grad is True
+                            if name in model_params and model_params[name].requires_grad:
+                                # Ensure tensors are on the same device
+                                param = param.to(model_params[name].device)
+                                # Copy the parameter data
+                                model_params[name].data.copy_(param.data)
+                            else:
+                                print(f"Skipping parameter: {name} (either not in model or requires_grad=False)")
+
+                        # Move the model to the correct device if not already
                         model.to(device)
-                        global_sync_model.load_state_dict(updated_params)
+
+                        # Update the global synchronization model if necessary
+                        # Assuming you want to update global_sync_model similarly
+                        global_sync_model_params = dict(global_sync_model.named_parameters())
+
+                        for name, param in updated_params.items():
+                            if name in global_sync_model_params and global_sync_model_params[name].requires_grad:
+                                # Ensure tensors are on the same device
+                                param = param.to(global_sync_model_params[name].device)
+                                # Copy the parameter data
+                                global_sync_model_params[name].data.copy_(param.data)
+                            else:
+                                print(f"Skipping parameter in global_sync_model: {name} (either not in model or requires_grad=False)")
+                        
+                        # # Update only the LoRA parameters in the model
+                        # model_state_dict = model.load_state_dict(updated_params)
+                        
+                        # for name, param in updated_params.items():
+                        #     if 'lora' in name:
+                        #         if name in model_state_dict:
+                        #             # Ensure tensors are on the same device
+                        #             param = param.to(model_state_dict[name].device)
+                        #             model_state_dict[name].copy_(param)
+                        #         else:
+                        #             print(f"Warning: {name} not found in model state_dict.")
+
+                        # model.to(device)
+                        # global_sync_model.load_state_dict(updated_params)
+
                         model_version = new_version
                         end_time = time.time()
                         model_loading_time = end_time - start_time
