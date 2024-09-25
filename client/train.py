@@ -384,10 +384,6 @@ def main():
     )
 
     model, checkpoint = initialize_model(config.init_from, config.model, device)
-
-    print_color("Model architecture:", 'red')
-    for name, module in model.named_modules():
-        print_color(name, 'red')
         
     #####################################################################    
     # Define the LoRA configuration
@@ -448,20 +444,6 @@ def main():
             "cpu"
         )  # model for parameter server synchronization, placed on CPU
         print_layer_params(model, args.rpc_worker_rank, logger)
-
-        print_color('########################################', 'cyan')
-        print_color('global sync model: ', 'cyan')
-        for name, param in global_sync_model.named_parameters():
-            if param.requires_grad:
-                print_color(f"Trainable parameter: {name}", 'cyan')
-        print_color('########################################', 'cyan')
-
-        print_color('########################################', 'purple')
-        print_color('local model: ', 'purple')
-        for name, param in model.named_parameters():
-            if param.requires_grad:
-                print_color(f"Trainable parameter: {name}", 'purple')
-        print_color('########################################', 'purple')
 
     # Set up the configuration for FSDP
     # TODO: support more diverse configurations
@@ -833,8 +815,8 @@ def main():
                                 param = param.to(model_params[name].device)
                                 # Copy the parameter data
                                 model_params[name].data.copy_(param.data)
-                            else:
-                                print(f"Skipping parameter: {name} (either not in model or requires_grad=False)")
+                            # else:
+                            #     print(f"Skipping parameter: {name} (either not in model or requires_grad=False)")
 
                         # Move the model to the correct device if not already
                         model.to(device)
@@ -849,8 +831,8 @@ def main():
                                 param = param.to(global_sync_model_params[name].device)
                                 # Copy the parameter data
                                 global_sync_model_params[name].data.copy_(param.data)
-                            else:
-                                print(f"Skipping parameter in global_sync_model: {name} (either not in model or requires_grad=False)")
+                            # else:
+                            #     print(f"Skipping parameter in global_sync_model: {name} (either not in model or requires_grad=False)")
                         
                         # # Update only the LoRA parameters in the model
                         # model_state_dict = model.load_state_dict(updated_params)
@@ -884,14 +866,7 @@ def main():
                         logger.info(
                             f"Time taken to load model parameters: {model_loading_time:.2f} seconds"
                         )
-                        for name, param in model.named_parameters():
-                            if param.requires_grad:
-                                print_color(f"Trainable parameter: {name}", 'green')
-                                
                         
-                        for name, param in global_sync_model.named_parameters():
-                            if param.requires_grad:
-                                print_color(f"Trainable parameter: {name}", 'blue')
                     big_steps_since_last_sync = 0
 
                     if args.save_on_sync and master_process:
