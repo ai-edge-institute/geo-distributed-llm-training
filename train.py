@@ -576,22 +576,21 @@ def main():
             # Perform gradient accumulation steps
             with ctx:
                 logits, loss = model(X, Y)
-                loss = loss / config['gradient_accumulation_steps'] # scale the loss to account for gradient accumulation
-                                                                    # normalize the gradient under the hood
+                
             # backward pass, with gradient scaling if training in fp16
             scaler.scale(loss).backward()
-            if (iter_num + 1) % config['gradient_accumulation_steps'] == 0:
-                # clip the gradients if necessary
-                if config['grad_clip'] != 0.0:
-                    scaler.unscale_(local_optimizer)
-                    torch.nn.utils.clip_grad_norm_(model.parameters(), config['grad_clip'])
-                    
-                # step the optimizer and scaler if training in fp16
-                scaler.step(local_optimizer)
-                scaler.update()
-                # flush the gradients as soon as we can, no need for this memory anymore
-                llm_local_optimizer.zero_grad(set_to_none=True)
-                lora_local_optimizer.zero_grad(set_to_none=True)
+            
+            # clip the gradients if necessary
+            if config['grad_clip'] != 0.0:
+                scaler.unscale_(local_optimizer)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), config['grad_clip'])
+                
+            # step the optimizer and scaler if training in fp16
+            scaler.step(local_optimizer)
+            scaler.update()
+            # flush the gradients as soon as we can, no need for this memory anymore
+            llm_local_optimizer.zero_grad(set_to_none=True)
+            lora_local_optimizer.zero_grad(set_to_none=True)
 
             # timing and logging
             t1 = time.time()
@@ -599,9 +598,7 @@ def main():
             t0 = t1
             if iter_num % config['log_interval'] == 0:
                 # get loss as float. note: this is a CPU-GPU sync point
-                # scale up to undo the division above, approximating the true total loss (exact would have been a sum)
                 lossf = loss.item()
-                lossf *= config['gradient_accumulation_steps']  # scale the loss back up for logging
                 if iter_num >= 5: # let the training loop settle a bit
                     mfu = model.estimate_mfu(config['batch_size'], dt)
                     running_mfu = mfu if running_mfu == -1.0 else 0.9 * running_mfu + 0.1 * mfu
