@@ -5,23 +5,18 @@ import os
 import sys
 import logging
 import copy
-import random
 
 import torch
-from torch import optim
 
 import grpc
 from concurrent import futures
-import grpc_parameter_server.parameter_server_pb2 as parameter_server_pb2
-import grpc_parameter_server.parameter_server_pb2_grpc as parameter_server_pb2_grpc
+import shared.grpc_parameter_server.parameter_server_pb2 as parameter_server_pb2
+import shared.grpc_parameter_server.parameter_server_pb2_grpc as parameter_server_pb2_grpc
 import io
 
-from utils.utils import print_color
-from utils.training_utils import GRPC_CHUNK_SIZE
+from shared.config import GRPC_CHUNK_SIZE
 
 from enum import Enum, auto
-
-import torch.cuda.amp as amp
 
 class Phase(Enum):
     INIT_RECEIVING = auto()

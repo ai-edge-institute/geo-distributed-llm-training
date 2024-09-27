@@ -3,10 +3,10 @@ import sys
 import os
 import inspect
 sys.path.append('../')
-from utils.utils import print_color
+from client.utils.utils import print_color
 
-from model.gpt2 import GPT
-from model.gpt2 import GPTConfig as ModelConfig
+from client.model.gpt2 import GPT
+from client.model.gpt2 import GPTConfig as ModelConfig
 
 import random
 import numpy as np

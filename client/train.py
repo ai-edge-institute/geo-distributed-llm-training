@@ -11,9 +11,9 @@ import logging
 from tqdm import tqdm
 import inspect
 
-from utils.utils import load_yaml_config, update_default_configs, print_color, CheckpointManager
+from client.utils.utils import load_yaml_config, update_default_configs, print_color, CheckpointManager
 
-from utils.training_utils import DEFAULT_CONFIG, GRPC_CHUNK_SIZE, MAX_RETRY_ATTEMPTS, RANDOM_SEED, initialize_model, print_layer_params, configure_optimizers, seed_everything
+from client.utils.training_utils import DEFAULT_CONFIG, GRPC_CHUNK_SIZE, MAX_RETRY_ATTEMPTS, RANDOM_SEED, initialize_model, print_layer_params, configure_optimizers, seed_everything
 
 import torch
 import torch.cuda.amp as amp
@@ -21,9 +21,9 @@ import torch.cuda.amp as amp
 from torch.utils.data import Dataset, DataLoader, IterableDataset
 from torch.utils.data.distributed import DistributedSampler
 
-from model.gpt2 import GPT
-from model.gpt2 import GPTConfig as ModelConfig
-from model.gpt2 import CausalSelfAttention, MLP
+from client.model.gpt2 import GPT
+from client.model.gpt2 import GPTConfig as ModelConfig
+from client.model.gpt2 import CausalSelfAttention, MLP
 
 # Distributed Training Functions
 # DistributedDataParallel
@@ -46,11 +46,11 @@ from torch.distributed.fsdp.wrap import (
     enable_wrap,
     wrap,
 )
-from utils.fsdp_utils import bfloat_support, MixedPrecisionPolicies
+from client.utils.fsdp_utils import bfloat_support, MixedPrecisionPolicies
 
 import grpc
-import grpc_parameter_server.parameter_server_pb2 as parameter_server_pb2
-import grpc_parameter_server.parameter_server_pb2_grpc as parameter_server_pb2_grpc
+import shared.grpc_parameter_server.parameter_server_pb2 as parameter_server_pb2
+import shared.grpc_parameter_server.parameter_server_pb2_grpc as parameter_server_pb2_grpc
 import io
 
 class IterableTextDataset(IterableDataset):
@@ -122,7 +122,7 @@ class IterableTextDataset(IterableDataset):
 
 def init_dataloader(config, base_seed, rpc_worker_rank, logger, dataloader_workers=8):
     # TODO: We can make this more general by allowing different process with diff. batch sizes
-    data_dir = os.path.join('data', config['dataset'])
+    data_dir = os.path.join('client/data', config['dataset'])
     train_file_path = os.path.join(data_dir, 'train.bin')
     val_file_path = os.path.join(data_dir, 'val.bin')
 
@@ -258,7 +258,7 @@ def estimate_loss(model, eval_iters, config, val_dataloader, dist_training):
             inner_pbar.close()
             print(f"Validation Loss: {val_loss:.4f}")
     else:
-        inner_pbar = tqdm.tqdm(
+        inner_pbar = tqdm(
             range(eval_iters), colour="green", desc="Validation Epoch"
         )
         with torch.no_grad():
@@ -498,6 +498,7 @@ def main():
         master_process = dist_rank == 0  # Check if this is the master process
         config["device"] = device   # override the device with the DDP device
     else:
+        dist_rank = 0
         master_process = True  # Single process is always the master
         dist_local_rank = 0
         dist_world_size = 1  # World size is 1 for single-process training
@@ -734,11 +735,15 @@ def main():
             if iter_num == 1 and config['eval_only']:
                 break
 
-            # Perform gradient accumulation steps
-            with model.no_sync() if (iter_num + 1) % config['gradient_accumulation_steps'] != 0 else nullcontext():
-                logits, loss = model(X, Y)
-                loss = loss / config['gradient_accumulation_steps'] # scale the loss to account for gradient accumulation
-                                                                    # normalize the gradient under the hood
+            if dist_training:
+                # Perform gradient accumulation steps (if dist training)
+                with model.no_sync() if (iter_num + 1) % config['gradient_accumulation_steps'] != 0 else nullcontext():
+                    logits, loss = model(X, Y)
+                    loss = loss / config['gradient_accumulation_steps'] # scale the loss to account for gradient accumulation
+                                                                        # normalize the gradient under the hood
+                    loss.backward()
+            else:
+                _, loss = model(X, Y)
                 loss.backward()
             if (iter_num + 1) % config['gradient_accumulation_steps'] == 0:
                 big_steps_since_last_sync += 1
@@ -832,7 +837,8 @@ def main():
                             assert name1 == name2, "Model parameters do not match"
                             param1.grad = param1.data.clone().detach() - param2.data.clone().detach()
                         parameter_client.big_steps_since_last_sync = big_steps_since_last_sync
-                        data_sent = parameter_client.send_gradients(global_sync_model, big_steps_since_last_sync, model_version)
+                        grads = [param.grad for param in global_sync_model.parameters()]
+                        data_sent = parameter_client.send_gradients(grads, big_steps_since_last_sync, model_version)
                         logger.info(f"Sent gradients to parameter server. Data sent: {data_sent:.2f} MB. "
                                     f"Total data sent: {parameter_client.total_data_sent:.2f} MB")
                         
@@ -875,27 +881,47 @@ def main():
             dt = t1 - t0
             t0 = t1
             if (iter_num + 1) % config['log_interval'] == 0 and master_process:
-                # get loss as float. note: this is a CPU-GPU sync point
-                # scale up to undo the division above, approximating the true total loss (exact would have been a sum)
-                lossf = loss.item()
-                lossf *= config['gradient_accumulation_steps']  # scale the loss back up for logging
-                if iter_num >= 5: # let the training loop settle a bit
-                    mfu = raw_model.estimate_mfu(config['batch_size'], dt)
-                    running_mfu = mfu if running_mfu == -1.0 else 0.9 * running_mfu + 0.1 * mfu
-                print(
-                    f"epoch {epoch:05d} "
-                    f"| step {iter_num:010d} "
-                    f"| loss {lossf:.4f} "
-                    f"| time {dt * 1000:.2f}ms "
-                    f"| mfu {running_mfu * 100:.2f}%"
-                )
-                logger.info(
-                    f"epoch {epoch:05d} "
-                    f"| step {iter_num:010d} "
-                    f"| loss {lossf:.4f} "
-                    f"| time {dt * 1000:.2f}ms "
-                    f"| mfu {running_mfu * 100:.2f}%"
-                )
+                if dist_training:
+                    # get loss as float. note: this is a CPU-GPU sync point
+                    # scale up to undo the division above, approximating the true total loss (exact would have been a sum)
+                    lossf = loss.item()
+                    lossf *= config['gradient_accumulation_steps']  # scale the loss back up for logging
+                    if iter_num >= 5: # let the training loop settle a bit
+                        mfu = raw_model.estimate_mfu(config['batch_size'], dt)
+                        running_mfu = mfu if running_mfu == -1.0 else 0.9 * running_mfu + 0.1 * mfu
+                    print(
+                        f"epoch {epoch:05d} "
+                        f"| step {iter_num:010d} "
+                        f"| loss {lossf:.4f} "
+                        f"| time {dt * 1000:.2f}ms "
+                        f"| mfu {running_mfu * 100:.2f}%"
+                    )
+                    logger.info(
+                        f"epoch {epoch:05d} "
+                        f"| step {iter_num:010d} "
+                        f"| loss {lossf:.4f} "
+                        f"| time {dt * 1000:.2f}ms "
+                        f"| mfu {running_mfu * 100:.2f}%"
+                    )
+                else:
+                    print(loss)
+                    if iter_num >= 5: # let the training loop settle a bit
+                        mfu = raw_model.estimate_mfu(config['batch_size'], dt)
+                        running_mfu = mfu if running_mfu == -1.0 else 0.9 * running_mfu + 0.1 * mfu
+                    print(
+                        f"epoch {epoch:05d} "
+                        f"| step {iter_num:010d} "
+                        f"| loss {loss:.4f} "
+                        f"| time {dt * 1000:.2f}ms "
+                        f"| mfu {running_mfu * 100:.2f}%"
+                    )
+                    logger.info(
+                        f"epoch {epoch:05d} "
+                        f"| step {iter_num:010d} "
+                        f"| loss {loss:.4f} "
+                        f"| time {dt * 1000:.2f}ms "
+                        f"| mfu {running_mfu * 100:.2f}%"
+                    )
             iter_num += 1
 
     # Clean up gRPC channel

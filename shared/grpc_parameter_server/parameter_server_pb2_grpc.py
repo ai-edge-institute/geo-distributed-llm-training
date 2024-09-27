@@ -3,9 +3,9 @@
 import grpc
 import warnings
 
-from grpc_parameter_server import parameter_server_pb2 as grpc__parameter__server_dot_parameter__server__pb2
+from shared.grpc_parameter_server import parameter_server_pb2 as shared_dot_grpc__parameter__server_dot_parameter__server__pb2
 
-GRPC_GENERATED_VERSION = '1.66.0'
+GRPC_GENERATED_VERSION = '1.66.1'
 GRPC_VERSION = grpc.__version__
 _version_not_supported = False
 
@@ -18,7 +18,7 @@ except ImportError:
 if _version_not_supported:
     raise RuntimeError(
         f'The grpc package installed is at version {GRPC_VERSION},'
-        + f' but the generated code in grpc_parameter_server/parameter_server_pb2_grpc.py depends on'
+        + f' but the generated code in shared/grpc_parameter_server/parameter_server_pb2_grpc.py depends on'
         + f' grpcio>={GRPC_GENERATED_VERSION}.'
         + f' Please upgrade your grpc module to grpcio>={GRPC_GENERATED_VERSION}'
         + f' or downgrade your generated code using grpcio-tools<={GRPC_VERSION}.'
@@ -36,48 +36,48 @@ class ParameterServerStub(object):
         """
         self.ReceiveGradients = channel.stream_unary(
                 '/parameter_server.ParameterServer/ReceiveGradients',
-                request_serializer=grpc__parameter__server_dot_parameter__server__pb2.GradientRequest.SerializeToString,
-                response_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
+                request_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.GradientRequest.SerializeToString,
+                response_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
                 _registered_method=True)
         self.SendUpdatedParameters = channel.unary_stream(
                 '/parameter_server.ParameterServer/SendUpdatedParameters',
-                request_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
-                response_deserializer=grpc__parameter__server_dot_parameter__server__pb2.ParameterResponse.FromString,
+                request_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+                response_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ParameterResponse.FromString,
                 _registered_method=True)
         self.ReceiveInitialModel = channel.stream_unary(
                 '/parameter_server.ParameterServer/ReceiveInitialModel',
-                request_serializer=grpc__parameter__server_dot_parameter__server__pb2.ModelRequest.SerializeToString,
-                response_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
+                request_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ModelRequest.SerializeToString,
+                response_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
                 _registered_method=True)
         self.SendInitialModel = channel.unary_stream(
                 '/parameter_server.ParameterServer/SendInitialModel',
-                request_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
-                response_deserializer=grpc__parameter__server_dot_parameter__server__pb2.ModelResponse.FromString,
+                request_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+                response_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ModelResponse.FromString,
                 _registered_method=True)
         self.GetLatestModelState = channel.unary_stream(
                 '/parameter_server.ParameterServer/GetLatestModelState',
-                request_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
-                response_deserializer=grpc__parameter__server_dot_parameter__server__pb2.ModelStateResponse.FromString,
+                request_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+                response_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ModelStateResponse.FromString,
                 _registered_method=True)
         self.CheckSyncStatus = channel.unary_unary(
                 '/parameter_server.ParameterServer/CheckSyncStatus',
-                request_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
-                response_deserializer=grpc__parameter__server_dot_parameter__server__pb2.SyncStatusResponse.FromString,
+                request_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+                response_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.SyncStatusResponse.FromString,
                 _registered_method=True)
         self.NotifyParametersReceived = channel.unary_unary(
                 '/parameter_server.ParameterServer/NotifyParametersReceived',
-                request_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
-                response_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
+                request_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+                response_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
                 _registered_method=True)
         self.NotifyModelStateReceived = channel.unary_unary(
                 '/parameter_server.ParameterServer/NotifyModelStateReceived',
-                request_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
-                response_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
+                request_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+                response_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
                 _registered_method=True)
         self.NotifyInitialModelReceived = channel.unary_unary(
                 '/parameter_server.ParameterServer/NotifyInitialModelReceived',
-                request_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
-                response_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
+                request_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+                response_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
                 _registered_method=True)
 
 
@@ -143,48 +143,48 @@ def add_ParameterServerServicer_to_server(servicer, server):
     rpc_method_handlers = {
             'ReceiveGradients': grpc.stream_unary_rpc_method_handler(
                     servicer.ReceiveGradients,
-                    request_deserializer=grpc__parameter__server_dot_parameter__server__pb2.GradientRequest.FromString,
-                    response_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.SerializeToString,
+                    request_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.GradientRequest.FromString,
+                    response_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.SerializeToString,
             ),
             'SendUpdatedParameters': grpc.unary_stream_rpc_method_handler(
                     servicer.SendUpdatedParameters,
-                    request_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
-                    response_serializer=grpc__parameter__server_dot_parameter__server__pb2.ParameterResponse.SerializeToString,
+                    request_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
+                    response_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ParameterResponse.SerializeToString,
             ),
             'ReceiveInitialModel': grpc.stream_unary_rpc_method_handler(
                     servicer.ReceiveInitialModel,
-                    request_deserializer=grpc__parameter__server_dot_parameter__server__pb2.ModelRequest.FromString,
-                    response_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.SerializeToString,
+                    request_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ModelRequest.FromString,
+                    response_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.SerializeToString,
             ),
             'SendInitialModel': grpc.unary_stream_rpc_method_handler(
                     servicer.SendInitialModel,
-                    request_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
-                    response_serializer=grpc__parameter__server_dot_parameter__server__pb2.ModelResponse.SerializeToString,
+                    request_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
+                    response_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ModelResponse.SerializeToString,
             ),
             'GetLatestModelState': grpc.unary_stream_rpc_method_handler(
                     servicer.GetLatestModelState,
-                    request_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
-                    response_serializer=grpc__parameter__server_dot_parameter__server__pb2.ModelStateResponse.SerializeToString,
+                    request_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
+                    response_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ModelStateResponse.SerializeToString,
             ),
             'CheckSyncStatus': grpc.unary_unary_rpc_method_handler(
                     servicer.CheckSyncStatus,
-                    request_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
-                    response_serializer=grpc__parameter__server_dot_parameter__server__pb2.SyncStatusResponse.SerializeToString,
+                    request_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
+                    response_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.SyncStatusResponse.SerializeToString,
             ),
             'NotifyParametersReceived': grpc.unary_unary_rpc_method_handler(
                     servicer.NotifyParametersReceived,
-                    request_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
-                    response_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.SerializeToString,
+                    request_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
+                    response_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.SerializeToString,
             ),
             'NotifyModelStateReceived': grpc.unary_unary_rpc_method_handler(
                     servicer.NotifyModelStateReceived,
-                    request_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
-                    response_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.SerializeToString,
+                    request_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
+                    response_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.SerializeToString,
             ),
             'NotifyInitialModelReceived': grpc.unary_unary_rpc_method_handler(
                     servicer.NotifyInitialModelReceived,
-                    request_deserializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
-                    response_serializer=grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.SerializeToString,
+                    request_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
+                    response_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -212,8 +212,8 @@ class ParameterServer(object):
             request_iterator,
             target,
             '/parameter_server.ParameterServer/ReceiveGradients',
-            grpc__parameter__server_dot_parameter__server__pb2.GradientRequest.SerializeToString,
-            grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
+            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.GradientRequest.SerializeToString,
+            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -239,8 +239,8 @@ class ParameterServer(object):
             request,
             target,
             '/parameter_server.ParameterServer/SendUpdatedParameters',
-            grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
-            grpc__parameter__server_dot_parameter__server__pb2.ParameterResponse.FromString,
+            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ParameterResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -266,8 +266,8 @@ class ParameterServer(object):
             request_iterator,
             target,
             '/parameter_server.ParameterServer/ReceiveInitialModel',
-            grpc__parameter__server_dot_parameter__server__pb2.ModelRequest.SerializeToString,
-            grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
+            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ModelRequest.SerializeToString,
+            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -293,8 +293,8 @@ class ParameterServer(object):
             request,
             target,
             '/parameter_server.ParameterServer/SendInitialModel',
-            grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
-            grpc__parameter__server_dot_parameter__server__pb2.ModelResponse.FromString,
+            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ModelResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -320,8 +320,8 @@ class ParameterServer(object):
             request,
             target,
             '/parameter_server.ParameterServer/GetLatestModelState',
-            grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
-            grpc__parameter__server_dot_parameter__server__pb2.ModelStateResponse.FromString,
+            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ModelStateResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -347,8 +347,8 @@ class ParameterServer(object):
             request,
             target,
             '/parameter_server.ParameterServer/CheckSyncStatus',
-            grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
-            grpc__parameter__server_dot_parameter__server__pb2.SyncStatusResponse.FromString,
+            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.SyncStatusResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -374,8 +374,8 @@ class ParameterServer(object):
             request,
             target,
             '/parameter_server.ParameterServer/NotifyParametersReceived',
-            grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
-            grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
+            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -401,8 +401,8 @@ class ParameterServer(object):
             request,
             target,
             '/parameter_server.ParameterServer/NotifyModelStateReceived',
-            grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
-            grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
+            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -428,8 +428,8 @@ class ParameterServer(object):
             request,
             target,
             '/parameter_server.ParameterServer/NotifyInitialModelReceived',
-            grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
-            grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
+            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
             options,
             channel_credentials,
             insecure,
