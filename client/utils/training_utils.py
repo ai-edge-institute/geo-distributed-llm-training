@@ -2,84 +2,33 @@ import torch
 import sys
 import os
 import inspect
+import math
+
 sys.path.append('../')
 from client.utils.utils import print_color
 
 from client.model.gpt2 import GPT
-from client.model.gpt2 import GPTConfig as ModelConfig
+from client.model.gpt2 import GPTConfig
+
+from client.utils.config import TrainingConfig, ModelConfig
 
 import random
 import numpy as np
-
-# Define a random seed for initializing the model
-# Note: The DataLoader will use its own internal random seed
-RANDOM_SEED = 4096
-
-GRPC_CHUNK_SIZE = 64 * 1024  # 64 KiB, as suggested by https://github.com/grpc/grpc.github.io/issues/371
-MAX_RETRY_ATTEMPTS = 3  # Maximum number of retry attempts for RPC calls
-
-DEFAULT_CONFIG = {
-        "model": "gpt2", # model name, used for logging
-        "out_dir": 'out',
-        "max_checkpoints": 10, # maximum number of checkpoints to save
-        "eval_interval": 1000,
-        "log_interval": 1,
-        "eval_iters": 200,   # number of iterations to evaluate for; -1 means all
-        "eval_only": False, # if True, script exits right after the first eval
-        "always_save_checkpoint": True, # if True, always save a checkpoint after each eval
-        "init_from": 'scratch', # 'scratch' or 'resume' or 'gpt2*'
-        # data
-        "dataset": 'openwebtext',
-        "batch_size": 40,           # XXX: Can we have different batch sizes for different processes?
-                                    # if "gradient_accumulation_steps" is set, this is the per-GPU micro-batch size
-        "equivalent_batch_size": 480, # This is the batch size for the entire system
-        "eval_batch_size": 12,     # batch size for validation set; 
-                                    # This batch size should be the same across all processes
-        "block_size": 1024, # context length
-        "vocab_size": None, # DO NOT SET MANUALLY, will be inferred from the dataset
-        # model
-        "n_layer": 12,
-        "n_head": 12,
-        "n_embd": 768,
-        "dropout": 0.0, # for pretraining 0 is good, for finetuning try 0.1+
-        "bias": False,  # do we use bias inside LayerNorm and Linear layers?
-        # training
-        "num_epochs": 1,    # number of epochs to train for
-                            # FIXME: iters. per epoch can be different when batch size is different across processes
-        # adamw optimizer
-        "learning_rate": 6e-4,  # max learning rate
-        "weight_decay": 1e-1,
-        "beta1": 0.9,
-        "beta2": 0.95,
-        "grad_clip": 1.0,   # clip gradients at this value, or disable if == 0.0
-        # learning rate decay settings
-        "decay_lr": True,   # whether to decay the learning rate
-        "warmup_iters": 2000,   # how many steps to warm up for
-        "lr_decay_iters": 600000,   # should be ~= max_iters per Chinchilla
-        "min_lr": 6e-5, # minimum learning rate, should be ~= learning_rate/10 per Chinchilla
-        # Distributed training settings
-        "backend": 'nccl',  # 'nccl', 'gloo', etc. 'nccl' for NVLink and 'gloo' for 'PCI-e' communication
-        "sharding_strategy": 'full_shard',  # 'full_shard': Parameters, gradients, and optimizer states are sharded
-                                            # 'no_shard': Reduced to DDP with no sharding
-                                            # TODO: support more sharding strategies https://pytorch.org/docs/stable/_modules/torch/distributed/fsdp/api.html#ShardingStrategy
-        # system
-        "device": 'cuda',   # examples: 'cpu', 'cuda', 'cuda:0', 'cuda:1' etc., or try 'mps' on macbooks. 
-                            # Only use for single GPU training. For multi-GPU training, override with DDP. 
-        "dtype": 'bfloat16' if torch.cuda.is_available() and torch.cuda.is_bf16_supported() else 'float16', # 'float32', 'bfloat16', or 'float16', the latter will auto implement a GradScaler
-    }
 
 def seed_everything(seed):
     torch.manual_seed(seed)
     random.seed(seed)
     np.random.seed(seed)
 
-def initialize_model(model_args, init_from, out_dir, device, print_info=False):
+def initialize_model(init_from, model_config: ModelConfig, device, print_info=False):
+    model_args = model_config.dict()
+    out_dir = model_config.out_dir
     if init_from == 'scratch':
         print_color("Initializing a new model from scratch", 'yellow') if print_info else None
         if model_args['vocab_size'] is None:
             print("defaulting to vocab_size of GPT-2 to 50304 (50257 rounded up for efficiency)") if print_info else None
             model_args['vocab_size'] = 50304
-        gptconf = ModelConfig(**model_args) # Update the model configuration based on the provided arguments
+        gptconf = GPTConfig(**model_args) # Update the model configuration based on the provided arguments
         model = GPT(gptconf)
     elif init_from == 'resume':
         print_color(f"Resuming training from {out_dir}", 'yellow') if print_info else None
@@ -90,7 +39,7 @@ def initialize_model(model_args, init_from, out_dir, device, print_info=False):
         # the rest of the attributes (e.g. dropout) can stay as desired from command line
         for k in ['n_layer', 'n_head', 'n_embd', 'block_size', 'bias', 'vocab_size']:
             model_args[k] = checkpoint_model_args[k]
-        gptconf = ModelConfig(**model_args)
+        gptconf = GPTConfig(**model_args)
         model = GPT(gptconf)
         state_dict = checkpoint['model']
         # fix the keys of the state dictionary :(
@@ -174,3 +123,79 @@ def configure_optimizers(model, weight_decay, learning_rate, betas, device_type,
     print(f"using fused AdamW: {use_fused}") if print_info else None
 
     return optimizer
+
+# learning rate decay scheduler (cosine with warmup), based on nanoGPT
+def get_lr(iter_num, warmup_iters, learning_rate, lr_decay_iters, min_lr):
+    # 1) linear warmup for warmup_iters steps
+    if iter_num < warmup_iters:
+        return learning_rate * iter_num / warmup_iters
+    # 2) if it > lr_decay_iters, return min learning rate
+    if iter_num > lr_decay_iters:
+        return min_lr
+    # 3) in between, use cosine decay down to min learning rate
+    decay_ratio = (iter_num - warmup_iters) / (lr_decay_iters - warmup_iters)
+    assert 0 <= decay_ratio <= 1
+    coeff = 0.5 * (1.0 + math.cos(math.pi * decay_ratio))
+    return min_lr + coeff * (learning_rate - min_lr)
+
+def setup_distributed_training(config: TrainingConfig, distributed: bool):
+    """
+    Initializes distributed training setup.
+    
+    Args:
+        config: The configuration object.
+
+    Returns:
+        dist_rank: The rank of the process in distributed training.
+        dist_local_rank: The local rank of the process.
+        dist_world_size: The total number of processes in distributed training.
+        device: The device to be used for training.
+        master_process: A boolean indicating if this is the master process.
+    """
+    print(config)
+    if distributed:
+        dist_rank, dist_local_rank, dist_world_size, device = initialize_training(config.backend)
+        master_process = (dist_rank == 0)  # Check if this is the master process
+        config["device"] = device  # Override the device with the DDP device
+    else:
+        dist_rank = 0
+        dist_local_rank = 0
+        dist_world_size = 1  # World size is 1 for single-process training
+        device = config.device
+        master_process = True  # Single process is always the master
+
+    return dist_rank, dist_local_rank, dist_world_size, device, master_process
+
+def initialize_training(backend):
+    """
+    Initialize the Distributed Data Parallel (DDP) environment.
+
+    Args:
+        backend (str): The backend to use for distributed training (e.g., 'nccl', 'gloo').
+
+    Returns:
+        tuple: Contains ddp_rank, ddp_local_rank, ddp_world_size, and device information.
+            - ddp_rank (int): The global rank of the process.
+            - ddp_local_rank (int): The local rank of the process on the node.
+            - ddp_world_size (int): The total number of processes.
+            - device (str): The CUDA device to be used by this process.
+    """
+    # Initialize the process group for distributed training
+    torch.distributed.init_process_group(backend=backend)
+
+    # Retrieve the unique global rank of the process from the environment variable
+    dist_rank = int(os.environ['RANK'])
+
+    # Retrieve the local rank (GPU no. in local node) of the process on the node from the environment variable
+    dist_local_rank = int(os.environ['LOCAL_RANK'])
+
+    # Retrieve the total number of processes from the environment variable
+    dist_world_size = int(os.environ['WORLD_SIZE'])
+
+    # Determine the CUDA device to be used by this process based on the local rank
+    device = f'cuda:{dist_local_rank}'
+
+    # Set the CUDA device for this process
+    torch.cuda.set_device(device)
+
+    return dist_rank, dist_local_rank, dist_world_size, device

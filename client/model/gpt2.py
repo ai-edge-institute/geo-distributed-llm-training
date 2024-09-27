@@ -11,6 +11,8 @@ import math
 import inspect
 from dataclasses import dataclass
 
+from pydantic import BaseModel, Field
+
 import torch
 import torch.nn as nn
 from torch.nn import functional as F
@@ -105,17 +107,16 @@ class Block(nn.Module):
         x = x + self.mlp(self.ln_2(x))
         return x
 
-@dataclass
-class GPTConfig:
-    # Defaults are for the GPT-2 model.
-    # Can be overridden by the YAML model configuration
-    block_size: int = 1024
-    vocab_size: int = 50304 # GPT-2 vocab_size of 50257, padded up to nearest multiple of 64 for efficiency
-    n_layer: int = 12
-    n_head: int = 12
-    n_embd: int = 768
-    dropout: float = 0.0
-    bias: bool = True # True: bias in Linears and LayerNorms, like GPT-2. False: a bit better and faster
+class GPTConfig(BaseModel):
+    """Configuration for the GPT model."""
+    
+    block_size: int = Field(1024, description="Context window length")
+    vocab_size: int = Field(50304, description="Vocabulary size (padded to nearest multiple of 64 for efficiency)")
+    n_layer: int = Field(12, description="Number of transformer layers")
+    n_head: int = Field(12, description="Number of attention heads")
+    n_embd: int = Field(768, description="Size of the embeddings")
+    dropout: float = Field(0.0, description="Dropout rate")
+    bias: bool = Field(True, description="Use bias in Linear and LayerNorm layers")
 
 class GPT(nn.Module):
 
