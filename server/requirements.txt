@@ -2,5 +2,3 @@ grpcio
 grpcio-tools
 protobuf
 torch
-tqdm
-numpy
