@@ -3,11 +3,20 @@ import time
 from client.utils.config import GRPC_CHUNK_SIZE, MAX_RETRY_ATTEMPTS
 
 import torch
+from collections import defaultdict
 
 import grpc
+import grpc_observability
 import shared.grpc_parameter_server.parameter_server_pb2 as parameter_server_pb2
 import shared.grpc_parameter_server.parameter_server_pb2_grpc as parameter_server_pb2_grpc
 import io
+
+from opentelemetry import metrics
+from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import OTLPMetricExporter
+from opentelemetry.sdk.metrics import MeterProvider
+from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
+
+OTEL_EXPORT_INTERVAL_S = 0.5
 
 
 class ParameterClient:
@@ -20,13 +29,63 @@ class ParameterClient:
         self.total_data_received = 0
         self.use_low_precision = use_low_precision
         self.dtype = torch.bfloat16 if use_low_precision else torch.float32
+        self.all_metrics = None
+        self.otel_plugin = None
 
     def connect(self):
-        self.channel = grpc.insecure_channel(f"{self.grpc_address}:{self.grpc_port}")
+        self.all_metrics = defaultdict(list)
+
+        otel_exporter = OTLPMetricExporter(insecure=True)
+        reader = PeriodicExportingMetricReader(
+            exporter=otel_exporter,
+            export_interval_millis=OTEL_EXPORT_INTERVAL_S * 1000,
+        )
+
+        self.meter_provider = MeterProvider(metric_readers=[reader])
+        metrics.set_meter_provider(self.meter_provider)
+        self.meter = self.meter_provider.get_meter("parameter-client")
+
+        self.data_sent_counter = self.meter.create_counter(
+            "data_sent_bytes",
+            description="Total bytes of data sent",
+        )
+
+        self.data_received_counter = self.meter.create_counter(
+            "data_received_bytes",
+            description="Total bytes of data received",
+        )
+
+        self.otel_plugin = grpc_observability.OpenTelemetryPlugin(
+            meter_provider=self.meter_provider
+        )
+        self.otel_plugin.register_global()
+
+        max_retries = 5
+        retry_delay = 10
+
+        for attempt in range(max_retries):
+            try:
+                self.channel = grpc.insecure_channel(f"{self.grpc_address}:{self.grpc_port}")
+                # Optionally, you can check if the channel is ready
+                grpc.channel_ready_future(self.channel).result(timeout=10)
+                print("Channel established successfully.")
+                break  # Exit the loop if successful
+            except (grpc.RpcError, grpc.FutureTimeoutError) as e:
+                print(f"Attempt {attempt + 1} failed: {e}. Retrying in {retry_delay} seconds...")
+                time.sleep(retry_delay)
+        else:
+            print("Failed to establish gRPC channel after several attempts.")
+
         self.stub = parameter_server_pb2_grpc.ParameterServerStub(self.channel)
     
     def close(self):
         self.channel.close()
+        self.otel_plugin.deregister_global()
+        # Sleep to make sure all metrics are exported.
+        time.sleep(5)
+        print("Metrics exported on client side:")
+        for metric in self.all_metrics:
+            print(metric)
 
     def send_gradients(self, grads, big_steps, model_version):
         buffer = io.BytesIO()
@@ -48,10 +107,13 @@ class ParameterClient:
                 if attempt == MAX_RETRY_ATTEMPTS - 1:
                     raise Exception(f"Failed to send gradients after {MAX_RETRY_ATTEMPTS} attempts: {e}")
                 print(f"Attempt {attempt + 1} failed. Retrying...")
-                time.sleep(1)  # Wait for 1 second before retrying
+                time.sleep(5)  # Wait for 5 second before retrying
         
         data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
         self.total_data_sent += data_size
+
+        # Increment the data sent metric
+        self.data_sent_counter.add(data_size)
         
         return data_size
 
@@ -67,6 +129,9 @@ class ParameterClient:
                 
                 data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
                 self.total_data_received += data_size
+
+                # Increment the data received metric
+                self.data_received_counter.add(data_size)
                 
                 # Notify the server that parameters were received successfully
                 self.stub.NotifyParametersReceived(parameter_server_pb2.EmptyRequest())
@@ -79,7 +144,7 @@ class ParameterClient:
                 if attempt == MAX_RETRY_ATTEMPTS - 1:
                     raise Exception(f"Failed to get updated parameters after {MAX_RETRY_ATTEMPTS} attempts: {e}")
                 print(f"Attempt {attempt + 1} failed. Retrying...")
-                time.sleep(1)  # Wait for 1 second before retrying
+                time.sleep(5)  # Wait for 5 second before retrying
 
     def check_sync_status(self):
         for attempt in range(MAX_RETRY_ATTEMPTS):
@@ -90,7 +155,7 @@ class ParameterClient:
                 if attempt == MAX_RETRY_ATTEMPTS - 1:
                     raise Exception(f"Failed to check sync status after {MAX_RETRY_ATTEMPTS} attempts: {e}")
                 print(f"Attempt {attempt + 1} failed. Retrying...")
-                time.sleep(1)  # Wait for 1 second before retrying
+                time.sleep(5)  # Wait for 5 second before retrying
 
     def get_latest_model_state(self):
         for attempt in range(MAX_RETRY_ATTEMPTS):
@@ -113,7 +178,7 @@ class ParameterClient:
                 if attempt == MAX_RETRY_ATTEMPTS - 1:
                     raise Exception(f"Failed to get latest model state after {MAX_RETRY_ATTEMPTS} attempts: {e}")
                 print(f"Attempt {attempt + 1} failed. Retrying...")
-                time.sleep(1)  # Wait for 1 second before retrying
+                time.sleep(5)  # Wait for 5 second before retrying
 
     def send_initial_model(self, model):
         buffer = io.BytesIO()
@@ -131,8 +196,8 @@ class ParameterClient:
             except grpc.RpcError as e:
                 if attempt == MAX_RETRY_ATTEMPTS - 1:
                     raise Exception(f"Failed to send initial model after {MAX_RETRY_ATTEMPTS} attempts: {e}")
-                print(f"Attempt {attempt + 1} failed. Retrying...")
-                time.sleep(1)  # Wait for 1 second before retrying
+                print(f"Attempt {attempt + 1} failed. Error: {e}, Retrying...")
+                time.sleep(5)  # Wait for 5 second before retrying
 
         data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
         self.total_data_sent += data_size
@@ -162,4 +227,4 @@ class ParameterClient:
                 if attempt == MAX_RETRY_ATTEMPTS - 1:
                     raise Exception(f"Failed to get initial model after {MAX_RETRY_ATTEMPTS} attempts: {e}")
                 print(f"Attempt {attempt + 1} failed. Retrying...")
-                time.sleep(1)  # Wait for 1 second before retrying
+                time.sleep(5)  # Wait for 5 second before retrying

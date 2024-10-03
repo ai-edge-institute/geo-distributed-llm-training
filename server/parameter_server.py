@@ -18,6 +18,7 @@ from shared.config import GRPC_CHUNK_SIZE
 
 from enum import Enum, auto
 
+
 class Phase(Enum):
     INIT_RECEIVING = auto()
     INIT_SENDING = auto()

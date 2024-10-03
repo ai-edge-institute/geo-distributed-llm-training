@@ -254,7 +254,7 @@ def parse_arguments():
     parser.add_argument(
         "--rpc_master_addr",
         type=str,
-        default="localhost",
+        default="parameter-server",
         help="Address of the RPC master node (the parameter server).",
     )
     parser.add_argument(
