@@ -82,14 +82,14 @@ class TrainingConfig(BaseModel):
 
 # learning rate decay scheduler (cosine with warmup), based on nanoGPT
 def retrieve_vocab_size(config):
-    data_dir = os.path.join('data', config['dataset'])
+    data_dir = os.path.join('data', config.dataset)
     meta_path = os.path.join(data_dir, 'meta.pkl')
     if os.path.exists(meta_path):
         with open(meta_path, 'rb') as f:
             meta = pickle.load(f)
         meta_vocab_size = meta.get('vocab_size')
         if meta_vocab_size:
-            config['vocab_size'] = meta_vocab_size
+            config.vocab_size = meta_vocab_size
             print(f"Found vocab_size = {meta_vocab_size} (inside {meta_path})")
     return config
 # Example usage:

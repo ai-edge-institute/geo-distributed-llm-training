@@ -156,7 +156,7 @@ def setup_distributed_training(config: TrainingConfig, distributed: bool):
     if distributed:
         dist_rank, dist_local_rank, dist_world_size, device = initialize_training(config.backend)
         master_process = (dist_rank == 0)  # Check if this is the master process
-        config["device"] = device  # Override the device with the DDP device
+        config.device = device  # Override the device with the DDP device
     else:
         dist_rank = 0
         dist_local_rank = 0
