@@ -548,14 +548,16 @@ def main():
     print_color("starting training...", "yellow")
     for epoch in range(config.num_epochs):
 
-        epoch_counter.add(1)
-        steps_per_epoch_gauge.set(len(train_loader))
+        if master_process:
+            epoch_counter.add(1)
+            steps_per_epoch_gauge.set(len(train_loader))
 
         logger.info(f"epoch {epoch:05d} " f"| num_steps_per_epoch {len(train_loader)} ")
         for batch_idx, (X, Y) in enumerate(train_loader):
             if iter_num == 0:
                 very_first_iter_start_time_ms = (time.time() - t0) * 1000
-                time_to_first_iteration_gauge.set(very_first_iter_start_time_ms)
+                if master_process:
+                    time_to_first_iteration_gauge.set(very_first_iter_start_time_ms)
                 print_color(
                     f"Time to start the very first iteration: {very_first_iter_start_time_ms:.2f}ms",
                     "yellow",
@@ -923,8 +925,9 @@ def main():
                         f"| time {dt * 1000:.2f}ms "
                         f"| mfu {running_mfu * 100:.2f}%"
                     )
-                    train_loss_gauge.set(lossf)
-                    train_mfu_gauge.set(running_mfu*100)
+                    if master_process:
+                        train_loss_gauge.set(lossf)
+                        train_mfu_gauge.set(running_mfu*100)
                 else:
                     print(loss)
                     if iter_num >= 5:  # let the training loop settle a bit
@@ -948,8 +951,9 @@ def main():
                         f"| time {dt * 1000:.2f}ms "
                         f"| mfu {running_mfu * 100:.2f}%"
                     )
-                    train_loss_gauge.set(loss)
-                    train_mfu_gauge.set(running_mfu*100)
+                    if master_process:
+                        train_loss_gauge.set(loss)
+                        train_mfu_gauge.set(running_mfu*100)
             iter_num += 1
 
     # Clean up gRPC client
