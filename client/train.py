@@ -50,6 +50,14 @@ from client.utils.training_utils import get_lr, setup_distributed_training
 
 from client.utils.config import TrainingConfig, RANDOM_SEED
 
+import grpc_observability
+from opentelemetry import metrics
+from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import OTLPMetricExporter
+from opentelemetry.sdk.metrics import MeterProvider
+from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
+
+OTEL_EXPORT_INTERVAL_S = 0.5
+
 
 def init_dataloader(config, base_seed, rpc_worker_rank, logger, dataloader_workers=8):
     # TODO: We can make this more general by allowing different process with diff. batch sizes
@@ -297,8 +305,61 @@ def parse_arguments():
 
 def main():
     args = parse_arguments()
+    
+    # We get everything about the RPC from the arguments
+    rpc_worker_rank = args.rpc_worker_rank
 
     config = TrainingConfig.from_yaml(args.config)
+
+    otel_exporter = OTLPMetricExporter(insecure=True)
+    otel_reader = PeriodicExportingMetricReader(
+        exporter=otel_exporter,
+        export_interval_millis=OTEL_EXPORT_INTERVAL_S * 1000,
+    )
+    meter_provider = MeterProvider(metric_readers=[otel_reader])
+    metrics.set_meter_provider(meter_provider)
+    otel_plugin = grpc_observability.OpenTelemetryPlugin(
+            meter_provider=meter_provider
+        )
+    otel_plugin.register_global()
+
+    otel_meter = metrics.get_meter(f"client.train.{rpc_worker_rank}")
+
+    learning_rate_gauge = otel_meter.create_gauge(
+        "current_learning_rate", 
+        description="Current learning rate of the training process"
+    )
+
+    train_loss_gauge = otel_meter.create_gauge(
+        "current_train_loss",
+        description="Current training loss of the training process"
+    )
+
+    train_mfu_gauge = otel_meter.create_gauge(
+        "current_train_mfu",
+        description="Current training MFU of the training process"
+    )
+
+    val_loss_gauge = otel_meter.create_gauge(
+        "current_val_loss",
+        description="Current validation loss of the training process"
+    )
+
+    epoch_counter = otel_meter.create_counter(
+        "epoch",
+        description="Current epoch of the training process"
+    )
+
+    steps_per_epoch_gauge = otel_meter.create_gauge(
+        "number_of_steps_per_epoch",
+        description="Number of steps in a training epoch"
+    )
+
+    time_to_first_iteration_gauge = otel_meter.create_gauge(
+        "time_to_first_iteration",
+        "ms",
+        description="Time it takes to start the first iteration of an Epoch"
+    )
 
     print_color(config, "yellow")
 
@@ -312,15 +373,13 @@ def main():
     # Create the output directory if it does not exist
     os.makedirs(config.model.out_dir, exist_ok=True)
 
-    # We get everything about the RPC from the arguments
-    rpc_worker_rank = args.rpc_worker_rank
-
     # Create logger
     logger = create_logger(config, dist_local_rank)
 
     parameter_client = ParameterClient(
         args.rpc_master_addr,
         args.rpc_master_port,
+        rpc_worker_rank,
         use_low_precision=args.use_low_precision,
     )
     parameter_client.connect()
@@ -472,7 +531,7 @@ def main():
         checkpoint = {
             "model": global_sync_model.state_dict(),
             "optimizer": local_optimizer.state_dict(),
-            "model_args": model_args,
+            "model_args": config.model.model_dump(),
             "iter_num": 0,
             "best_val_loss": 1e9,
             "config": config,
@@ -488,10 +547,15 @@ def main():
     local_optimizer.zero_grad(set_to_none=True)
     print_color("starting training...", "yellow")
     for epoch in range(config.num_epochs):
+
+        epoch_counter.add(1)
+        steps_per_epoch_gauge.set(len(train_loader))
+
         logger.info(f"epoch {epoch:05d} " f"| num_steps_per_epoch {len(train_loader)} ")
         for batch_idx, (X, Y) in enumerate(train_loader):
             if iter_num == 0:
                 very_first_iter_start_time_ms = (time.time() - t0) * 1000
+                time_to_first_iteration_gauge.set(very_first_iter_start_time_ms)
                 print_color(
                     f"Time to start the very first iteration: {very_first_iter_start_time_ms:.2f}ms",
                     "yellow",
@@ -525,6 +589,10 @@ def main():
             for param_group in local_optimizer.param_groups:
                 param_group["lr"] = lr
 
+            if master_process:
+                # log the learning rate
+                learning_rate_gauge.set(lr)
+
             # evaluate the loss on train/val sets and write checkpoints
             if (iter_num + 1) % config.eval_interval == 0:
                 val_loss = estimate_loss(
@@ -541,6 +609,9 @@ def main():
                         f"| step {iter_num:010d} "
                         f"| val loss {val_loss:.4f}"
                     )
+
+                    # current validation loss
+                    val_loss_gauge.set(val_loss)
 
                 is_best = val_loss < best_val_loss
                 if is_best or config.always_save_checkpoint:
@@ -563,7 +634,7 @@ def main():
                                 checkpoint = {
                                     "model": cpu_state,
                                     "optimizer": local_optimizer.state_dict(),
-                                    "model_args": model_args,
+                                    "model_args": config.model.model_dump(),
                                     "iter_num": iter_num,
                                     "best_val_loss": best_val_loss,
                                     "config": config,
@@ -809,7 +880,7 @@ def main():
                                 else model.state_dict()
                             ),
                             "optimizer": local_optimizer.state_dict(),
-                            "model_args": model_args,
+                            "model_args": config.model.model_dump(),
                             "iter_num": iter_num,
                             "best_val_loss": best_val_loss,
                             "config": config,
@@ -852,6 +923,8 @@ def main():
                         f"| time {dt * 1000:.2f}ms "
                         f"| mfu {running_mfu * 100:.2f}%"
                     )
+                    train_loss_gauge.set(lossf)
+                    train_mfu_gauge.set(running_mfu*100)
                 else:
                     print(loss)
                     if iter_num >= 5:  # let the training loop settle a bit
@@ -875,11 +948,17 @@ def main():
                         f"| time {dt * 1000:.2f}ms "
                         f"| mfu {running_mfu * 100:.2f}%"
                     )
+                    train_loss_gauge.set(loss)
+                    train_mfu_gauge.set(running_mfu*100)
             iter_num += 1
 
     # Clean up gRPC client
     if master_process:
         parameter_client.close()
+
+    otel_plugin.deregister_global()
+    # Sleep to make sure all metrics are exported.
+    time.sleep(5)
 
 
 if __name__ == "__main__":

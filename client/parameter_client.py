@@ -3,62 +3,44 @@ import time
 from client.utils.config import GRPC_CHUNK_SIZE, MAX_RETRY_ATTEMPTS
 
 import torch
-from collections import defaultdict
 
 import grpc
-import grpc_observability
 import shared.grpc_parameter_server.parameter_server_pb2 as parameter_server_pb2
 import shared.grpc_parameter_server.parameter_server_pb2_grpc as parameter_server_pb2_grpc
 import io
 
 from opentelemetry import metrics
-from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import OTLPMetricExporter
-from opentelemetry.sdk.metrics import MeterProvider
-from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
-
-OTEL_EXPORT_INTERVAL_S = 0.5
-
 
 class ParameterClient:
-    def __init__(self, grpc_address, grpc_port, use_low_precision=False):
+    def __init__(self, grpc_address, grpc_port, global_rank, use_low_precision=False):
         self.grpc_address = grpc_address
         self.grpc_port = grpc_port
+        self.global_rank = global_rank
         self.stub = None
         self.channel = None
-        self.total_data_sent = 0
-        self.total_data_received = 0
         self.use_low_precision = use_low_precision
         self.dtype = torch.bfloat16 if use_low_precision else torch.float32
-        self.all_metrics = None
-        self.otel_plugin = None
+
+        self.total_data_sent = 0
+        self.total_data_received = 0
+        self.data_sent_counter = None
+        self.data_received_counter = None
 
     def connect(self):
-        self.all_metrics = defaultdict(list)
 
-        otel_exporter = OTLPMetricExporter(insecure=True)
-        reader = PeriodicExportingMetricReader(
-            exporter=otel_exporter,
-            export_interval_millis=OTEL_EXPORT_INTERVAL_S * 1000,
-        )
+        meter = metrics.get_meter(f"client.parameter_client.{self.global_rank}")
 
-        self.meter_provider = MeterProvider(metric_readers=[reader])
-        metrics.set_meter_provider(self.meter_provider)
-        self.meter = self.meter_provider.get_meter("parameter-client")
-
-        self.data_sent_counter = self.meter.create_counter(
+        self.data_sent_counter = meter.create_counter(
             "data_sent_bytes",
+            "MB",
             description="Total bytes of data sent",
         )
 
-        self.data_received_counter = self.meter.create_counter(
+        self.data_received_counter = meter.create_counter(
             "data_received_bytes",
+            "MB",
             description="Total bytes of data received",
         )
-
-        self.otel_plugin = grpc_observability.OpenTelemetryPlugin(
-            meter_provider=self.meter_provider
-        )
-        self.otel_plugin.register_global()
 
         max_retries = 5
         retry_delay = 10
@@ -80,12 +62,6 @@ class ParameterClient:
     
     def close(self):
         self.channel.close()
-        self.otel_plugin.deregister_global()
-        # Sleep to make sure all metrics are exported.
-        time.sleep(5)
-        print("Metrics exported on client side:")
-        for metric in self.all_metrics:
-            print(metric)
 
     def send_gradients(self, grads, big_steps, model_version):
         buffer = io.BytesIO()
@@ -169,6 +145,9 @@ class ParameterClient:
                 
                 data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
                 self.total_data_received += data_size
+
+                # Increment the data received metric
+                self.data_received_counter.add(data_size)
                 
                 # Notify the server that the model state was received successfully
                 self.stub.NotifyModelStateReceived(parameter_server_pb2.EmptyRequest())
@@ -201,6 +180,9 @@ class ParameterClient:
 
         data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
         self.total_data_sent += data_size
+
+        # Increment the data received metric
+        self.data_sent_counter.add(data_size)
         
         return data_size
 
@@ -218,6 +200,9 @@ class ParameterClient:
                 
                 data_size = model_buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
                 self.total_data_received += data_size
+
+                # Increment the data received metric
+                self.data_received_counter.add(data_size)
                 
                 # Notify the server that the initial model was received successfully
                 self.stub.NotifyInitialModelReceived(parameter_server_pb2.EmptyRequest())
