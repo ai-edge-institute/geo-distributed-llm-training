@@ -1,1 +1,1 @@
-CUDA_VISIBLE_DEVICES=1 python sample.py --checkpoint_path $1
+CUDA_VISIBLE_DEVICES=1 python -m client.sample --checkpoint_path $1
