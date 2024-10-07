@@ -26,6 +26,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy the entire project into the working directory
 COPY ./server /app/server
+COPY ./client /app/client
 COPY ./shared /app/shared
 COPY run_ps.sh /app
 COPY compile_grpc.sh /app
