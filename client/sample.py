@@ -7,11 +7,12 @@ import pickle
 from contextlib import nullcontext
 import torch
 import tiktoken
-from model.gpt2 import GPT
-from model.gpt2 import GPTConfig
+from client.model.gpt2 import GPT
+from client.model.gpt2 import GPTConfig
 import argparse
-from utils.utils import load_yaml_config, update_default_configs, print_color
+from client.utils.utils import load_yaml_config, update_default_configs, print_color
 import glob
+from termcolor import colored
 
 def get_latest_pt_file(directory):
     # Get a list of all .pt files in the given directory
@@ -31,6 +32,7 @@ def parse_arguments():
     parser.add_argument('--config', type=str, help='Path to the YAML configuration file.')
     parser.add_argument('--checkpoint_folder', type=str, help='Folder containing the checkpoint file')
     parser.add_argument('--checkpoint_path', type=str, help='Path to the specific checkpoint file')
+    parser.add_argument('--prompt', type=str, help='Prompt for text generation')
     args = parser.parse_args()
 
     return args
@@ -38,11 +40,11 @@ def parse_arguments():
 config = {
     'init_from': 'resume',    # either 'resume' (from an out_dir) or a gpt2 variant (e.g. 'gpt2-xl')
     'start': "\n",            # or "<|endoftext|>" or etc. Can also specify a file, use as: "FILE:prompt.txt"
-    'num_samples': 10,        # number of samples to draw
+    'num_samples': 1,        # number of samples to draw
     'max_new_tokens': 500,    # number of tokens generated in each sample
-    'temperature': 0.8,       # 1.0 = no change, < 1.0 = less random, > 1.0 = more random, in predictions
-    'top_k': 200,             # retain only the top_k most likely tokens, clamp others to have 0 probability
-    'seed': 1024,
+    'temperature': 1,       # 1.0 = no change, < 1.0 = less random, > 1.0 = more random, in predictions
+    'top_k': 500,             # retain only the top_k most likely tokens, clamp others to have 0 probability
+    'seed': 2048,
     'device': 'cuda',         # examples: 'cpu', 'cuda', 'cuda:0', 'cuda:1', etc.
     'dtype': 'bfloat16' if torch.cuda.is_available() and torch.cuda.is_bf16_supported() else 'float16', # 'float32' or 'bfloat16' or 'float16'
     'compile': False          # use PyTorch 2.0 to compile the model to be faster
@@ -72,6 +74,8 @@ if config['init_from'] == 'resume':
             raise ValueError(f"No .pt files found in the directory: {args.checkpoint_folder}")
     print_color(f"Loading checkpoint from {ckpt_path}...", 'yellow')
     checkpoint = torch.load(ckpt_path, map_location=config['device'])
+
+    checkpoint['model_args']['vocab_size'] = 50304
 
     gptconf = GPTConfig(**checkpoint['model_args'])
     model = GPT(gptconf)
@@ -105,18 +109,23 @@ if load_meta:
     decode = lambda l: ''.join([itos[i] for i in l])
 else:
     # ok let's assume gpt-2 encodings by default
-    print("No meta.pkl found, assuming GPT-2 encodings...")
+    # print("No meta.pkl found, assuming GPT-2 encodings...")
     enc = tiktoken.get_encoding("gpt2")
     encode = lambda s: enc.encode(s, allowed_special={"<|endoftext|>"})
     decode = lambda l: enc.decode(l)
 
-print_color(f"Generating {config['num_samples']} samples...", 'cyan')
+# print_color(f"Generating {config['num_samples']} samples...", 'cyan')
 
 # encode the beginning of the prompt
-if config['start'].startswith('FILE:'):
+if args.prompt:
+    start = args.prompt
+elif config['start'].startswith('FILE:'):
     with open(config['start'][5:], 'r', encoding='utf-8') as f:
         start = f.read()
-start_ids = encode(config['start'])
+else:
+    start = config['start']
+
+start_ids = encode(start)
 x = (torch.tensor(start_ids, dtype=torch.long, device=config['device'])[None, ...])
 
 # run generation
@@ -124,5 +133,10 @@ with torch.no_grad():
     with ctx:
         for k in range(config['num_samples']):
             y = model.generate(x, config['max_new_tokens'], temperature=config['temperature'], top_k=config['top_k'])
-            print(decode(y[0].tolist()))
+            full_text = decode(y[0].tolist())
+            prompt_length = len(start)
+            prompt_part = full_text[:prompt_length]
+            generated_part = full_text[prompt_length:]
+            
+            print(colored(prompt_part, 'yellow') + generated_part)
             print('---------------')
