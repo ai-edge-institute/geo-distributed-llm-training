@@ -1,0 +1,17 @@
+# Task Configuration
+task: 'question_answering'  # Specify the task type
+
+# Dataset Configuration
+dataset: 'squad'  # Dataset to be used for training and evaluation
+
+# Training Configuration
+batch_size: 32  # Batch size for training
+num_epochs: 10  # Number of epochs to train
+
+# Evaluation Configuration
+eval_batch_size: 32  # Batch size for evaluation
+eval_interval: 500  # Interval for evaluation during training
+eval_iters: -1  # Number of iterations for evaluation; -1 means evaluate all
+
+# Synchronization Configuration
+global_sync_iters: 500  # Global synchronization interval

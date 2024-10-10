@@ -12,6 +12,8 @@ from client.model.gpt2 import GPTConfig
 
 from client.utils.config import TrainingConfig, ModelConfig
 
+from transformers import GPT2ForQuestionAnswering
+
 import random
 import numpy as np
 
@@ -20,52 +22,72 @@ def seed_everything(seed):
     random.seed(seed)
     np.random.seed(seed)
 
-def initialize_model(init_from, model_config: ModelConfig, device, print_info=False):
+def initialize_model(init_from, model_config: ModelConfig, device, training_task, print_info=False):
     model_args = model_config.dict()
     out_dir = model_config.out_dir
-    if init_from == 'scratch':
-        print_color("Initializing a new model from scratch", 'yellow') if print_info else None
-        if model_args['vocab_size'] is None:
-            print("defaulting to vocab_size of GPT-2 to 50304 (50257 rounded up for efficiency)") if print_info else None
-            model_args['vocab_size'] = 50304
-        gptconf = GPTConfig(**model_args) # Update the model configuration based on the provided arguments
-        model = GPT(gptconf)
-    elif init_from == 'resume':
-        print_color(f"Resuming training from {out_dir}", 'yellow') if print_info else None
-        ckpt_path = os.path.join(out_dir, 'ckpt.pt')
-        checkpoint = torch.load(ckpt_path, map_location=device)
-        checkpoint_model_args = checkpoint['model_args']
-        # force these config attributes to be equal otherwise we can't even resume training
-        # the rest of the attributes (e.g. dropout) can stay as desired from command line
-        for k in ['n_layer', 'n_head', 'n_embd', 'block_size', 'bias', 'vocab_size']:
-            model_args[k] = checkpoint_model_args[k]
-        gptconf = GPTConfig(**model_args)
-        model = GPT(gptconf)
-        state_dict = checkpoint['model']
-        # fix the keys of the state dictionary :(
-        # honestly no idea how checkpoints sometimes get this prefix, have to debug more
-        unwanted_prefix = '_orig_mod.'
-        for k, v in list(state_dict.items()):
-            if k.startswith(unwanted_prefix):
-                state_dict[k[len(unwanted_prefix):]] = state_dict.pop(k)
-        model.load_state_dict(state_dict)
-    elif init_from.startswith('gpt2'):
-        print_color(f"Initializing from OpenAI GPT-2 weights: {init_from}", 'yellow') if print_info else None
-        override_args = dict(dropout=model_args['dropout'])
-        model = GPT.from_pretrained(init_from, override_args)
-        # read off the created config params, so we can store them into checkpoint correctly
-        for k in ['n_layer', 'n_head', 'n_embd', 'block_size', 'bias', 'vocab_size']:
-            model_args[k] = getattr(model.config, k)
-    else:
-        raise ValueError("Unknown value for init_from")
-    # crop down the bock size (i.e., context length) if necessary
-    block_size = model_args['block_size']
-    if block_size < model.config.block_size:
-        model.crop_block_size(block_size)
-        model_args['block_size'] = block_size
-    model.to(device)
+    if training_task == "text_generation":
+        if init_from == 'scratch':
+            print_color("Initializing a new model from scratch", 'yellow') if print_info else None
+            if model_args['vocab_size'] is None:
+                print("defaulting to vocab_size of GPT-2 to 50304 (50257 rounded up for efficiency)") if print_info else None
+                model_args['vocab_size'] = 50304
+            gptconf = GPTConfig(**model_args) # Update the model configuration based on the provided arguments
+            model = GPT(gptconf)
+        elif init_from == 'resume':
+            print_color(f"Resuming training from {out_dir}", 'yellow') if print_info else None
+            ckpt_path = os.path.join(out_dir, 'ckpt.pt')
+            checkpoint = torch.load(ckpt_path, map_location=device)
+            checkpoint_model_args = checkpoint['model_args']
+            # force these config attributes to be equal otherwise we can't even resume training
+            # the rest of the attributes (e.g. dropout) can stay as desired from command line
+            for k in ['n_layer', 'n_head', 'n_embd', 'block_size', 'bias', 'vocab_size']:
+                model_args[k] = checkpoint_model_args[k]
+            gptconf = GPTConfig(**model_args)
+            model = GPT(gptconf)
+            state_dict = checkpoint['model']
+            # fix the keys of the state dictionary :(
+            # honestly no idea how checkpoints sometimes get this prefix, have to debug more
+            unwanted_prefix = '_orig_mod.'
+            for k, v in list(state_dict.items()):
+                if k.startswith(unwanted_prefix):
+                    state_dict[k[len(unwanted_prefix):]] = state_dict.pop(k)
+            model.load_state_dict(state_dict)
+        elif init_from.startswith('gpt2'):
+            print_color(f"Initializing from OpenAI GPT-2 weights: {init_from}", 'yellow') if print_info else None
+            override_args = dict(dropout=model_args['dropout'])
+            model = GPT.from_pretrained(init_from, override_args)
+            # read off the created config params, so we can store them into checkpoint correctly
+            for k in ['n_layer', 'n_head', 'n_embd', 'block_size', 'bias', 'vocab_size']:
+                model_args[k] = getattr(model.config, k)
+        else:
+            raise ValueError("Unknown value for init_from")
+        # crop down the bock size (i.e., context length) if necessary
+        block_size = model_args['block_size']
+        if block_size < model.config.block_size:
+            model.crop_block_size(block_size)
+            model_args['block_size'] = block_size
+        model.to(device)
 
-    return model, checkpoint if init_from == 'resume' else None
+        return model, checkpoint if init_from == 'resume' else None
+    elif training_task == "question_answering":
+        if init_from == 'scratch':
+            # Get the pre-trained model from HuggingFace
+            if model_config.name == "gpt2":
+                model = GPT2ForQuestionAnswering.from_pretrained("gpt2")
+            else:
+                raise ValueError("Unknown model name")
+            
+
+            model.to(device)
+            return model, None
+        elif init_from == "resume":
+            # TODO: Implement resume from checkpoint for question answering task
+            raise NotImplementedError("Resume from checkpoint is not implemented for question answering task")
+        else:
+            raise ValueError("Unknown init_from value")
+        
+    else:
+        raise ValueError("Unknown task")
 
 def print_layer_params(model, rpc_worker_rank, logger, layer_idx=1, log_only=False):
     """

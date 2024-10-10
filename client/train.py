@@ -61,34 +61,46 @@ from pydantic_settings import BaseSettings
 from opentelemetry import trace
 
 
-def init_dataloader(config, base_seed, rpc_worker_rank, logger, dataloader_workers=8):
+def init_dataloader(config: TrainingConfig, base_seed, rpc_worker_rank, logger, dataloader_workers=8):
     # TODO: We can make this more general by allowing different process with diff. batch sizes
-    data_dir = os.path.join("client/data", config.dataset)
-    train_file_path = os.path.join(data_dir, "train.bin")
-    val_file_path = os.path.join(data_dir, "val.bin")
+    if config.task == "text_generation" :
+        data_dir = os.path.join("client/data", config.dataset)
+        train_file_path = os.path.join(data_dir, "train.bin")
+        val_file_path = os.path.join(data_dir, "val.bin")
 
-    rank = int(os.environ.get("RANK", -1))
-    world_size = int(os.environ.get("WORLD_SIZE", -1))
+        rank = int(os.environ.get("RANK", -1))
+        world_size = int(os.environ.get("WORLD_SIZE", -1))
 
-    # Create datasets
-    train_dataset = IterableTextDataset(
-        train_file_path,
-        config.model.block_size,
-        "train",
-        shuffle=True,
-        base_seed=base_seed,
-        rank=rank,
-        world_size=world_size,
-        logger=logger,
-    )
-    val_dataset = IterableTextDataset(
-        val_file_path,
-        config.model.block_size,
-        "val",
-        rank=rank,
-        world_size=world_size,
-        logger=logger,
-    )
+        # Create datasets
+        train_dataset = IterableTextDataset(
+            train_file_path,
+            config.model.block_size,
+            "train",
+            shuffle=True,
+            base_seed=base_seed,
+            rank=rank,
+            world_size=world_size,
+            logger=logger,
+        )
+        val_dataset = IterableTextDataset(
+            val_file_path,
+            config.model.block_size,
+            "val",
+            rank=rank,
+            world_size=world_size,
+            logger=logger,
+        )
+    elif config.task == "question_answering":
+        data_dir = os.path.join("client/data", config.dataset)
+        train_file_path = os.path.join(data_dir, f"train_{config.model.name}.bin")
+        val_file_path = os.path.join(data_dir, f"val_{config.model.name}.bin")
+
+        # Create datasets
+        train_dataset = torch.load(train_file_path)
+        val_dataset = torch.load(val_file_path)
+    else:
+        raise ValueError(f"Task {config.task} not supported")
+
 
     # Create data loaders
     device = config.device
@@ -162,7 +174,7 @@ def set_fsdp_config(config):
 
 
 @torch.no_grad()
-def estimate_loss(model, eval_iters, config, val_dataloader, dist_training):
+def estimate_loss(model, eval_iters, config: TrainingConfig, val_dataloader, dist_training):
     model.eval()
 
     eval_iters = len(val_dataloader) if eval_iters == -1 else eval_iters
@@ -214,19 +226,30 @@ def estimate_loss(model, eval_iters, config, val_dataloader, dist_training):
     else:
         inner_pbar = tqdm(range(eval_iters), colour="green", desc="Validation Epoch")
         with torch.no_grad():
-            for batch_idx, (X, Y) in tqdm(enumerate(val_dataloader)):
+            for batch_idx, batch in tqdm(enumerate(val_dataloader)):
                 if batch_idx >= eval_iters:
                     break
 
-                if device_type == "cuda":
-                    # pin arrays x,y, which allows us to move them to GPU asynchronously (non_blocking=True)
-                    X, Y = X.to(config.device, non_blocking=True), Y.to(
-                        config.device, non_blocking=True
-                    )
-                else:
-                    X, Y = X.to(config.device), Y.to(config.device)
+                if config.task == "text_generation":
+                    X, Y = batch
+                    if device_type == "cuda":
+                        # pin arrays x,y, which allows us to move them to GPU asynchronously (non_blocking=True)
+                        X, Y = X.to(config.device, non_blocking=True), Y.to(
+                            config.device, non_blocking=True
+                        )
+                    else:
+                        X, Y = X.to(config.device), Y.to(config.device)
 
-                logits, loss = model(X, Y)
+                    logits, loss = model(X, Y)
+                else:
+                    if device_type == 'cuda':
+                        batch = {k: v.to(config.device, non_blocking=True) for k, v in batch.items()}
+                    else:
+                        batch = {k: v.to(config['device']) for k, v in batch.items()}
+
+                    outputs = model(**batch)
+                    loss = outputs.loss
+
                 losses[0] += loss.item()  # summing up batch loss
                 losses[1] += 1  # count steps
 
@@ -383,7 +406,7 @@ def main():
         config, base_seed, args.rpc_worker_rank, logger
     )
 
-    model, checkpoint = initialize_model(config.init_from, config.model, device)
+    model, checkpoint = initialize_model(config.init_from, config.model, device, training_task=config.task)
         
     #####################################################################    
     # Define the LoRA configuration
@@ -396,6 +419,13 @@ def main():
     
     # Wrap GPT model with PEFT
     model = get_peft_model(model, lora_config)
+    if config.task == "question_answering":
+        for name, param in model.named_parameters():
+            if 'qa_output' in name:
+                # Because this layer is not pretrained, we need to allow it to be trainable along with the lora adapter layers
+                print_color(f"{name}: Before setting requires_grad = {param.requires_grad}", 'yellow')
+                param.requires_grad = True  
+                print_color(f"{name}: After setting requires_grad = {param.requires_grad}", 'yellow')
     
     #####################################################################
 
@@ -436,7 +466,7 @@ def main():
             )
 
     # report number of parameters
-    print_color("number of parameters: %.2fM" % (model.get_num_params() / 1e6,))
+    model.print_trainable_parameters()
 
     # Create a cpu model for global synchronization
     if master_process:
@@ -540,7 +570,7 @@ def main():
             training_metrics.steps_per_epoch.set(len(train_loader))
 
         logger.info(f"epoch {epoch:05d} " f"| num_steps_per_epoch {len(train_loader)} ")
-        for (X, Y) in train_loader:
+        for batch in train_loader:
             if iter_num == 0:
                 very_first_iter_start_time_ms = (time.time() - t0) * 1000
                 print_color(
@@ -550,16 +580,22 @@ def main():
                 logger.info(
                     f"Time to start the very first iteration: {very_first_iter_start_time_ms:.2f}ms"
                 )
-                # Print the first 5 values of X and Y after flattening for verifying that each worker is training with different data
-                print(f"X: {X.flatten()[:5]}")
-                print(f"Y: {Y.flatten()[:5]}")
-                logger.info(f"X: {X.flatten()[:5]}")
-                logger.info(f"Y: {Y.flatten()[:5]}")
-            if device_type == "cuda":
-                # pin arrays x,y, which allows us to move them to GPU asynchronously (non_blocking=True)
-                X, Y = X.to(device, non_blocking=True), Y.to(device, non_blocking=True)
+                print_color(f"First batch: {batch}", 'yellow')
+
+            if config.task == "text_generation":
+                X, Y = batch
+                if device_type == "cuda":
+                    # pin arrays x,y, which allows us to move them to GPU asynchronously (non_blocking=True)
+                    X, Y = X.to(device, non_blocking=True), Y.to(device, non_blocking=True)
+                else:
+                    X, Y = X.to(device), Y.to(device)
+            elif config.task == "question_answering":
+                if device_type == 'cuda':
+                    batch = {k: v.to(device, non_blocking=True) for k, v in batch.items()}
+                else:
+                    batch = {k: v.to(device) for k, v in batch.items()}
             else:
-                X, Y = X.to(device), Y.to(device)
+                raise ValueError("Unknown task")
 
             # determine and set the learning rate for this iteration
             lr = (
@@ -675,6 +711,13 @@ def main():
                     loss.backward()
             else:
                 _, loss = model(X, Y)
+                if config.task == "text_generation":
+                    _, loss = model(X,Y)
+                elif config.task == "question_answering":
+                    outputs = model(**batch)
+                    loss = outputs.loss
+                else:
+                    raise ValueError("Unknown task")
                 loss.backward()
             if (iter_num + 1) % config.gradient_accumulation_steps == 0:
                 big_steps_since_last_sync += 1
@@ -866,7 +909,7 @@ def main():
                         logger.info(
                             f"Time taken to load model parameters: {model_loading_time:.2f} seconds"
                         )
-                        
+
                     big_steps_since_last_sync = 0
 
                     if args.save_on_sync and master_process:

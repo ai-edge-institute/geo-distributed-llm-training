@@ -73,6 +73,9 @@ class TrainingConfig(BaseModel):
     # Model configuration
     model: ModelConfig = Field(..., description="Configuration for the model")
 
+    # Training Task
+    task: str = Field("text_generation", description="Training task: 'text_generation', 'question_answering', etc...")
+
     @staticmethod
     def from_yaml(yaml_file: str) -> "TrainingConfig":
         with open(yaml_file, 'r') as f:
