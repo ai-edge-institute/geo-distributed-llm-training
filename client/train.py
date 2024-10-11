@@ -50,13 +50,9 @@ from client.utils.training_utils import get_lr, setup_distributed_training
 
 from client.utils.config import TrainingConfig, RANDOM_SEED
 
-import grpc_observability
-from opentelemetry import metrics
-from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import OTLPMetricExporter
-from opentelemetry.sdk.metrics import MeterProvider
-from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
+from client.utils.metric_utils import initialize_meter_provider, training_metrics_factory
 
-OTEL_EXPORT_INTERVAL_S = 0.5
+from pydantic import BaseModel, Field
 
 
 def init_dataloader(config, base_seed, rpc_worker_rank, logger, dataloader_workers=8):
@@ -253,113 +249,52 @@ def create_logger(config: TrainingConfig, dist_local_rank):
     logger.addHandler(file_handler)
     return logger
 
+class ProgramArguments(BaseModel):
+    config: str = Field(..., description="Path to the YAML configuration file.")
+    rpc_master_addr: str = Field(..., description="Address of the RPC master node (the parameter server)")
+    rpc_master_port: int = Field(default=4242, description="Port of the RPC master node (the parameter server).")
+    rpc_num_workers: int = Field(default=1, description="Number of workers for training, excluding the parameter server.")
+    rpc_worker_rank: int = Field(..., "Global RPC worker rank relative to the rpc parameter server. All FSDP workers share the same rpc worker rank. The rank should be an integer between 0 and num_workers-1.")
+    restore_from_failure: bool = Field(default=False, description="Attempt to restore the model from the latest state on the parameter server.")
+    use_low_precision: bool = Field(default=False, description="Use low precision (BF16) for gradient and parameter communication.")
+    save_on_sync: bool = Field(default=False, description="Save a checkpoint at every global synchronization.")
 
-def parse_arguments():
-    parser = argparse.ArgumentParser(description="Train a GPT model.")
-    parser.add_argument(
-        "--config", type=str, help="Path to the YAML configuration file."
-    )
-    parser.add_argument(
-        "--rpc_master_addr",
-        type=str,
-        default="parameter-server",
-        help="Address of the RPC master node (the parameter server).",
-    )
-    parser.add_argument(
-        "--rpc_master_port",
-        type=int,
-        default=4242,
-        help="Port of the RPC master node (the parameter server).",
-    )
-    parser.add_argument(
-        "--rpc_num_workers",
-        type=int,
-        default=1,
-        help="Number of workers for training, excluding the parameter server.",
-    )
-    parser.add_argument(
-        "--rpc_worker_rank",
-        type=int,
-        required=True,
-        help="RPC rank of the worker relative to the rpc parameter server. All FSDP workers share the same rpc worker rank. The rank should be an integer between 0 and num_workers-1.",
-    )
-    parser.add_argument(
-        "--restore_from_failure",
-        action="store_true",
-        help="Attempt to restore the model from the latest state on the parameter server.",
-    )
-    parser.add_argument(
-        "--use_low_precision",
-        action="store_true",
-        help="Use low precision (BF16) for gradient and parameter communication.",
-    )
-    parser.add_argument(
-        "--save_on_sync",
-        action="store_true",
-        help="Save a checkpoint at every global synchronization.",
-    )
+
+def args_from_model(parser:argparse.ArgumentParser, model: ProgramArguments)-> ProgramArguments:
+    "Add Pydantic model to an ArgumentParser"
+    fields = model.model_fields
+    for name, field in fields.items():
+        arguments = {
+            "name_or_flags": f"--{name}",
+            "dest": name,
+            "help": field.description
+        }
+        if field.annotation is bool:
+            arguments["action"] = "store_true"
+        if field.is_required():
+            arguments["required"] = True
+        else:
+            arguments["default"] = field.get_default()
+
+        parser.add_argument(
+            **arguments
+        )
     args = parser.parse_args()
+    return ProgramArguments(**vars(args))
 
-    return args
-
+def initialize_config():
+    parser = argparse.ArgumentParser(description="Train an LLM.")
+    args = args_from_model(parser, ProgramArguments)
+    config = TrainingConfig.from_yaml(args.config)
+    return args, config
 
 def main():
-    args = parse_arguments()
-    
-    # We get everything about the RPC from the arguments
-    rpc_worker_rank = args.rpc_worker_rank
+    args, config = initialize_config()
 
-    config = TrainingConfig.from_yaml(args.config)
+    # Initialize metrics collection
+    meter_provider = initialize_meter_provider()
+    metrics = training_metrics_factory(meter_provider)
 
-    otel_exporter = OTLPMetricExporter(insecure=True)
-    otel_reader = PeriodicExportingMetricReader(
-        exporter=otel_exporter,
-        export_interval_millis=OTEL_EXPORT_INTERVAL_S * 1000,
-    )
-    meter_provider = MeterProvider(metric_readers=[otel_reader])
-    metrics.set_meter_provider(meter_provider)
-    otel_plugin = grpc_observability.OpenTelemetryPlugin(
-            meter_provider=meter_provider
-        )
-    otel_plugin.register_global()
-
-    otel_meter = metrics.get_meter(f"client.train.{rpc_worker_rank}")
-
-    learning_rate_gauge = otel_meter.create_gauge(
-        "current_learning_rate", 
-        description="Current learning rate of the training process"
-    )
-
-    train_loss_gauge = otel_meter.create_gauge(
-        "current_train_loss",
-        description="Current training loss of the training process"
-    )
-
-    train_mfu_gauge = otel_meter.create_gauge(
-        "current_train_mfu",
-        description="Current training MFU of the training process"
-    )
-
-    val_loss_gauge = otel_meter.create_gauge(
-        "current_val_loss",
-        description="Current validation loss of the training process"
-    )
-
-    epoch_counter = otel_meter.create_counter(
-        "epoch",
-        description="Current epoch of the training process"
-    )
-
-    steps_per_epoch_gauge = otel_meter.create_gauge(
-        "number_of_steps_per_epoch",
-        description="Number of steps in a training epoch"
-    )
-
-    time_to_first_iteration_gauge = otel_meter.create_gauge(
-        "time_to_first_iteration",
-        "ms",
-        description="Time it takes to start the first iteration of an Epoch"
-    )
 
     print_color(config, "yellow")
 
@@ -379,7 +314,7 @@ def main():
     parameter_client = ParameterClient(
         args.rpc_master_addr,
         args.rpc_master_port,
-        rpc_worker_rank,
+        args.rpc_worker_rank,
         use_low_precision=args.use_low_precision,
     )
     parameter_client.connect()
@@ -395,19 +330,19 @@ def main():
 
     # Model initialization
     seed_everything(
-        RANDOM_SEED * rpc_worker_rank + dist_rank
+        RANDOM_SEED * args.rpc_worker_rank + dist_rank
     )  # Use different seeds for each worker
 
     # Initialize DataLoader
     if args.restore_from_failure:
         base_seed = (
-            RANDOM_SEED * rpc_worker_rank + dist_rank + int(time.time()) % (2**32 - 1)
+            RANDOM_SEED * args.rpc_worker_rank + dist_rank + int(time.time()) % (2**32 - 1)
         )
     else:
-        base_seed = RANDOM_SEED * rpc_worker_rank + dist_rank
+        base_seed = RANDOM_SEED * args.rpc_worker_rank + dist_rank
 
     train_loader, val_loader = init_dataloader(
-        config, base_seed, rpc_worker_rank, logger
+        config, base_seed, args.rpc_worker_rank, logger
     )
 
     model, checkpoint = initialize_model(config.init_from, config.model, device)
@@ -429,7 +364,7 @@ def main():
 
             print_color("Model successfully restored from parameter server state")
         else:
-            if rpc_worker_rank == 0:
+            if args.rpc_worker_rank == 0:
                 # Worker 0 sends its model to the parameter server
                 data_size = parameter_client.send_initial_model(model)
                 model_version = 0
@@ -456,7 +391,7 @@ def main():
         global_sync_model = copy.deepcopy(model).to(
             "cpu"
         )  # model for parameter server synchronization, placed on CPU
-        print_layer_params(model, rpc_worker_rank, logger)
+        print_layer_params(model, args.rpc_worker_rank, logger)
 
     # Set up the configuration for FSDP
     # TODO: support more diverse configurations
@@ -549,15 +484,13 @@ def main():
     for epoch in range(config.num_epochs):
 
         if master_process:
-            epoch_counter.add(1)
-            steps_per_epoch_gauge.set(len(train_loader))
+            metrics.epoch.add(1)
+            metrics.steps_per_epoch.set(len(train_loader))
 
         logger.info(f"epoch {epoch:05d} " f"| num_steps_per_epoch {len(train_loader)} ")
-        for batch_idx, (X, Y) in enumerate(train_loader):
+        for (X, Y) in train_loader:
             if iter_num == 0:
                 very_first_iter_start_time_ms = (time.time() - t0) * 1000
-                if master_process:
-                    time_to_first_iteration_gauge.set(very_first_iter_start_time_ms)
                 print_color(
                     f"Time to start the very first iteration: {very_first_iter_start_time_ms:.2f}ms",
                     "yellow",
@@ -592,8 +525,7 @@ def main():
                 param_group["lr"] = lr
 
             if master_process:
-                # log the learning rate
-                learning_rate_gauge.set(lr)
+                metrics.current_learning_rate.set(lr)
 
             # evaluate the loss on train/val sets and write checkpoints
             if (iter_num + 1) % config.eval_interval == 0:
@@ -613,7 +545,7 @@ def main():
                     )
 
                     # current validation loss
-                    val_loss_gauge.set(val_loss)
+                    metrics.current_validation_loss.set(val_loss)
 
                 is_best = val_loss < best_val_loss
                 if is_best or config.always_save_checkpoint:
@@ -660,17 +592,18 @@ def main():
                             )
 
                         # Save the best checkpoint
-                        if is_best and master_process:
-                            best_checkpoint_name = f"best-{curr_epoch}"
-                            print(f"saving best checkpoint to {config.model.out_dir}")
-                            checkpoint_manager.save_checkpoint(
-                                checkpoint, best_checkpoint_name, is_best=True
-                            )
-                        elif master_process:
-                            print(f"saving checkpoint to {config.model.out_dir}")
-                            checkpoint_manager.save_checkpoint(
-                                checkpoint, curr_epoch, is_best=False
-                            )
+                        if master_process:
+                            if is_best:
+                                best_checkpoint_name = f"best-{curr_epoch}"
+                                print(f"saving best checkpoint to {config.model.out_dir}")
+                                checkpoint_manager.save_checkpoint(
+                                    checkpoint, best_checkpoint_name, is_best=True
+                                )
+                            else:
+                                print(f"saving checkpoint to {config.model.out_dir}")
+                                checkpoint_manager.save_checkpoint(
+                                    checkpoint, curr_epoch, is_best=False
+                                )
 
             if iter_num == 1 and config.eval_only:
                 break
@@ -682,7 +615,7 @@ def main():
                     if (iter_num + 1) % config.gradient_accumulation_steps != 0
                     else nullcontext()
                 ):
-                    logits, loss = model(X, Y)
+                    _, loss = model(X, Y)
                     loss = (
                         loss / config.gradient_accumulation_steps
                     )  # scale the loss to account for gradient accumulation
@@ -731,46 +664,45 @@ def main():
                             model, StateDictType.FULL_STATE_DICT, save_policy
                         ):
                             cpu_state = model.state_dict()
+                    else:
+                        cpu_state = model.to(
+                            "cpu"
+                        ).state_dict()  # copy the model state to CPU
 
-                        if master_process:
-                            # Set the global_sync_model gradients to be the difference between model and model_copy_copy
-                            for (name1, param1), (name2, param2) in zip(
-                                global_sync_model.named_parameters(), cpu_state.items()
-                            ):
-                                assert name1 == name2, "Model parameters do not match"
-                                # print the device placement of the parameters
-                                param1.grad = param1.data.clone().detach() - param2.data.clone().detach().to(
-                                    "cpu"
-                                )  # it seems that when we only have one shard, the `cpu_state` is on GPU, so we need to move it to CPU
-                            grads = [
-                                param.grad for param in global_sync_model.parameters()
-                            ]
-                            data_sent = parameter_client.send_gradients(
-                                grads, big_steps_since_last_sync, model_version
-                            )
-                            logger.info(
-                                f"Sent gradients to parameter server. Data sent: {data_sent:.2f} MB. "
-                                f"Total data sent: {parameter_client.total_data_sent:.2f} MB"
-                            )
-                            print(
-                                f"Sent gradients to parameter server. Data sent: {data_sent:.2f} MB. "
-                                f"Total data sent: {parameter_client.total_data_sent:.2f} MB"
-                            )
+                    if master_process:
+                        # Set the global_sync_model gradients to be the difference between model and model_copy_copy
+                        for (name1, param1), (name2, param2) in zip(
+                            global_sync_model.named_parameters(), cpu_state.items()
+                        ):
+                            assert name1 == name2, "Model parameters do not match"
+                            # print the device placement of the parameters
+                            param1.grad = param1.data.clone().detach() - param2.data.clone().detach().to(
+                                "cpu"
+                            )  # it seems that when we only have one shard, the `cpu_state` is on GPU, so we need to move it to CPU
+                        grads = [
+                            param.grad for param in global_sync_model.parameters()
+                        ]
+                        data_sent = parameter_client.send_gradients(
+                            grads, big_steps_since_last_sync, model_version
+                        )
+                        logger.info(
+                            f"Sent gradients to parameter server. Data sent: {data_sent:.2f} MB. "
+                            f"Total data sent: {parameter_client.total_data_sent:.2f} MB"
+                        )
 
-                            updated_params, new_version, data_received = (
-                                parameter_client.get_updated_parameters()
-                            )
-                            logger.info(
-                                f"Received updated parameters from parameter server. Data received: {data_received:.2f} MB. "
-                                f"Total data received: {parameter_client.total_data_received:.2f} MB"
-                            )
-                            print(
-                                f"Received updated parameters from parameter server. Data received: {data_received:.2f} MB. "
-                                f"Total data received: {parameter_client.total_data_received:.2f} MB"
-                            )
+                        updated_params, new_version, data_received = (
+                            parameter_client.get_updated_parameters()
+                        )
+                        logger.info(
+                            f"Received updated parameters from parameter server. Data received: {data_received:.2f} MB. "
+                            f"Total data received: {parameter_client.total_data_received:.2f} MB"
+                        )
+
+                        if dist_training:
                             global_sync_model.load_state_dict(updated_params)
                             model_version = new_version
 
+                    if dist_training:
                         # This is a last-ditch effort. We destroy the previous optimizer and FSDP instance, free up memory, and then re-establish the FSDP instance.
                         # TODO: improve it probably with a more efficient way
                         start_time = time.time()
@@ -810,39 +742,6 @@ def main():
                         end_time = time.time()
                         model_loading_time = end_time - start_time
                     else:
-                        cpu_state = model.to(
-                            "cpu"
-                        ).state_dict()  # copy the model state to CPU
-
-                        # Set the global_sync_model gradients to be the difference between global_sync_model and trained_model_state
-                        for (name1, param1), (name2, param2) in zip(
-                            global_sync_model.named_parameters(), cpu_state.items()
-                        ):
-                            assert name1 == name2, "Model parameters do not match"
-                            param1.grad = (
-                                param1.data.clone().detach()
-                                - param2.data.clone().detach()
-                            )
-                        parameter_client.big_steps_since_last_sync = (
-                            big_steps_since_last_sync
-                        )
-                        grads = [param.grad for param in global_sync_model.parameters()]
-                        data_sent = parameter_client.send_gradients(
-                            grads, big_steps_since_last_sync, model_version
-                        )
-                        logger.info(
-                            f"Sent gradients to parameter server. Data sent: {data_sent:.2f} MB. "
-                            f"Total data sent: {parameter_client.total_data_sent:.2f} MB"
-                        )
-
-                        updated_params, new_version, data_received = (
-                            parameter_client.get_updated_parameters()
-                        )
-                        logger.info(
-                            f"Received updated parameters from parameter server. Data received: {data_received:.2f} MB. "
-                            f"Total data received: {parameter_client.total_data_received:.2f} MB"
-                        )
-
                         start_time = time.time()
                         model.load_state_dict(updated_params)
                         model.to(device)
@@ -855,7 +754,7 @@ def main():
                         print_color(f"Model parameters after global sync:")
                         print_layer_params(
                             global_sync_model if dist_training else model,
-                            rpc_worker_rank,
+                            args.rpc_worker_rank,
                             logger,
                         )
                         print(
@@ -902,63 +801,39 @@ def main():
                     # scale up to undo the division above, approximating the true total loss (exact would have been a sum)
                     lossf = loss.item()
                     lossf *= config.gradient_accumulation_steps
-                    if iter_num >= 5:  # let the training loop settle a bit
-                        mfu = raw_model.estimate_mfu(config.batch_size, dt)
-                        running_mfu = (
-                            mfu
-                            if running_mfu == -1.0
-                            else 0.9 * running_mfu + 0.1 * mfu
-                        )
-                    print(
-                        f"epoch {epoch:05d} "
-                        f"| step {iter_num:010d} "
-                        f"| loss {lossf:.4f} "
-                        f"| time {dt * 1000:.2f}ms "
-                        f"| mfu {running_mfu * 100:.2f}%"
-                    )
-                    logger.info(
-                        f"epoch {epoch:05d} "
-                        f"| step {iter_num:010d} "
-                        f"| loss {lossf:.4f} "
-                        f"| time {dt * 1000:.2f}ms "
-                        f"| mfu {running_mfu * 100:.2f}%"
-                    )
-                    if master_process:
-                        train_loss_gauge.set(lossf)
-                        train_mfu_gauge.set(running_mfu*100)
                 else:
-                    print(loss)
-                    if iter_num >= 5:  # let the training loop settle a bit
-                        mfu = raw_model.estimate_mfu(config.batch_size, dt)
-                        running_mfu = (
-                            mfu
-                            if running_mfu == -1.0
-                            else 0.9 * running_mfu + 0.1 * mfu
-                        )
-                    print(
-                        f"epoch {epoch:05d} "
-                        f"| step {iter_num:010d} "
-                        f"| loss {loss:.4f} "
-                        f"| time {dt * 1000:.2f}ms "
-                        f"| mfu {running_mfu * 100:.2f}%"
+                    lossf = loss
+
+                if iter_num >= 5:  # let the training loop settle a bit
+                    mfu = raw_model.estimate_mfu(config.batch_size, dt)
+                    running_mfu = (
+                        mfu
+                        if running_mfu == -1.0
+                        else 0.9 * running_mfu + 0.1 * mfu
                     )
-                    logger.info(
-                        f"epoch {epoch:05d} "
-                        f"| step {iter_num:010d} "
-                        f"| loss {loss:.4f} "
-                        f"| time {dt * 1000:.2f}ms "
-                        f"| mfu {running_mfu * 100:.2f}%"
-                    )
-                    if master_process:
-                        train_loss_gauge.set(loss)
-                        train_mfu_gauge.set(running_mfu*100)
+                print(
+                    f"epoch {epoch:05d} "
+                    f"| step {iter_num:010d} "
+                    f"| loss {lossf:.4f} "
+                    f"| time {dt * 1000:.2f}ms "
+                    f"| mfu {running_mfu * 100:.2f}%"
+                )
+                logger.info(
+                    f"epoch {epoch:05d} "
+                    f"| step {iter_num:010d} "
+                    f"| loss {lossf:.4f} "
+                    f"| time {dt * 1000:.2f}ms "
+                    f"| mfu {running_mfu * 100:.2f}%"
+                )
+                if master_process:
+                    metrics.current_training_loss.set(lossf)
+                    metrics.current_training_mfu.set(running_mfu*100)
             iter_num += 1
 
     # Clean up gRPC client
     if master_process:
         parameter_client.close()
 
-    otel_plugin.deregister_global()
     # Sleep to make sure all metrics are exported.
     time.sleep(5)
 
