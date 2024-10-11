@@ -13,6 +13,7 @@ services:
       dockerfile: client.Dockerfile
     environment:
       - OTEL_EXPORTER_OTLP_ENDPOINT=otel-collector:4317
+      - OTEL_SERVICE_NAME="test_client"
     runtime: nvidia  # Enable the NVIDIA runtime
     deploy:
       resources:
