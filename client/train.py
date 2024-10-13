@@ -367,18 +367,18 @@ def main():
                 data_size = parameter_client.send_initial_model(model)
                 model_version = 0
                 print_color(
-                    f"Sent initial model (version {model_version}, {data_size:.2f} MB) to the parameter server for worker {rpc_worker_rank}"
+                    f"Sent initial model (version {model_version}, {data_size:.2f} MB) to the parameter server for worker {args.rpc_worker_rank}"
                 )
             else:
                 # Other workers receive the initial model from the parameter server
                 model, model_version, data_size = parameter_client.get_initial_model()
                 model = model.to(device)
                 print_color(
-                    f"Received initial model (version {model_version}, {data_size:.2f} MB) from the parameter server for worker {rpc_worker_rank}"
+                    f"Received initial model (version {model_version}, {data_size:.2f} MB) from the parameter server for worker {args.rpc_worker_rank}"
                 )
 
             print_color(
-                f"Model initialized and synchronized for worker {rpc_worker_rank}"
+                f"Model initialized and synchronized for worker {args.rpc_worker_rank}"
             )
 
     # report number of parameters
