@@ -260,25 +260,23 @@ class ProgramArguments(BaseModel):
     save_on_sync: bool = Field(default=False, description="Save a checkpoint at every global synchronization.")
 
 
-def args_from_model(parser:argparse.ArgumentParser, model: ProgramArguments)-> ProgramArguments:
+def args_from_model(parser: argparse.ArgumentParser, model: ProgramArguments) -> ProgramArguments:
     "Add Pydantic model to an ArgumentParser"
     fields = model.model_fields
     for name, field in fields.items():
         arguments = {
-            "name_or_flags": f"--{name}",
             "dest": name,
             "help": field.description
         }
         if field.annotation is bool:
             arguments["action"] = "store_true"
-        if field.is_required():
-            arguments["required"] = True
+        elif field.default is not None:
+            arguments["default"] = field.default
         else:
-            arguments["default"] = field.get_default()
+            arguments["required"] = True
 
-        parser.add_argument(
-            **arguments
-        )
+        parser.add_argument(f"--{name}", **arguments)
+
     args = parser.parse_args()
     return ProgramArguments(**vars(args))
 
