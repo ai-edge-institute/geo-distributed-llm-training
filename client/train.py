@@ -254,31 +254,29 @@ class ProgramArguments(BaseModel):
     rpc_master_addr: str = Field(..., description="Address of the RPC master node (the parameter server)")
     rpc_master_port: int = Field(default=4242, description="Port of the RPC master node (the parameter server).")
     rpc_num_workers: int = Field(default=1, description="Number of workers for training, excluding the parameter server.")
-    rpc_worker_rank: int = Field(..., "Global RPC worker rank relative to the rpc parameter server. All FSDP workers share the same rpc worker rank. The rank should be an integer between 0 and num_workers-1.")
+    rpc_worker_rank: int = Field(..., description="Global RPC worker rank relative to the rpc parameter server. All FSDP workers share the same rpc worker rank. The rank should be an integer between 0 and num_workers-1.")
     restore_from_failure: bool = Field(default=False, description="Attempt to restore the model from the latest state on the parameter server.")
     use_low_precision: bool = Field(default=False, description="Use low precision (BF16) for gradient and parameter communication.")
     save_on_sync: bool = Field(default=False, description="Save a checkpoint at every global synchronization.")
 
 
-def args_from_model(parser:argparse.ArgumentParser, model: ProgramArguments)-> ProgramArguments:
+def args_from_model(parser: argparse.ArgumentParser, model: ProgramArguments) -> ProgramArguments:
     "Add Pydantic model to an ArgumentParser"
     fields = model.model_fields
     for name, field in fields.items():
         arguments = {
-            "name_or_flags": f"--{name}",
             "dest": name,
             "help": field.description
         }
         if field.annotation is bool:
             arguments["action"] = "store_true"
-        if field.is_required():
-            arguments["required"] = True
+        elif field.default is not None:
+            arguments["default"] = field.default
         else:
-            arguments["default"] = field.get_default()
+            arguments["required"] = True
 
-        parser.add_argument(
-            **arguments
-        )
+        parser.add_argument(f"--{name}", **arguments)
+
     args = parser.parse_args()
     return ProgramArguments(**vars(args))
 
