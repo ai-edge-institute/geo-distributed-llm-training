@@ -6,6 +6,7 @@ import gc
 from contextlib import nullcontext
 import logging
 from tqdm import tqdm
+import threading
 
 from client.utils.utils import (
     print_color,
@@ -249,6 +250,27 @@ def create_logger(config: TrainingConfig, dist_local_rank):
     logger.addHandler(file_handler)
     return logger
 
+def create_gpu_logger(config: TrainingConfig, dist_local_rank):
+    model_name = config.model.name
+    log_dir = config.log_dir
+
+    logger = logging.getLogger(f"GPU Utilization Log")
+    logger.setLevel(logging.INFO)
+    file_handler = logging.FileHandler(
+        f"{log_dir}/{model_name}-gpu_utilization-{dist_local_rank}.log", mode="w"
+    )
+    formatter = logging.Formatter("%(asctime)s - GPU Utilization: %(message)s")
+    file_handler.setFormatter(formatter)
+    logger.addHandler(file_handler)
+    return logger
+
+def log_gpu_utilization(logger, device_index):
+    while True:
+        gpu_utilization = torch.cuda.utilization(device_index)
+        logger.info(f"{gpu_utilization}%")
+        # print(f"GPU Utilization: {gpu_utilization}%")  # Add this line for debugging
+        time.sleep(1)
+
 class ProgramArguments(BaseModel):
     config: str = Field(..., description="Path to the YAML configuration file.")
     rpc_master_addr: str = Field(..., description="Address of the RPC master node (the parameter server)")
@@ -306,8 +328,18 @@ def main():
     # Create the output directory if it does not exist
     os.makedirs(config.model.out_dir, exist_ok=True)
 
-    # Create logger
+    # Create loggers
     logger = create_logger(config, dist_local_rank)
+    
+    # Start GPU utilization logging thread on master process
+    if torch.cuda.is_available():
+        gpu_logger = create_gpu_logger(config, dist_rank)
+        gpu_logging_thread = threading.Thread(
+            target=log_gpu_utilization,
+            args=(gpu_logger, torch.cuda.current_device()),
+            daemon=True
+        )
+        gpu_logging_thread.start()
 
     parameter_client = ParameterClient(
         args.rpc_master_addr,
@@ -822,7 +854,7 @@ def main():
     if master_process:
         parameter_client.close()
 
-    # Sleep to make sure all metrics are exported.
+    # Sleep to make sure all metrics are exported and GPU logging thread has time to finish.
     time.sleep(5)
 
 
