@@ -42,14 +42,24 @@ class TextDataset(Dataset):
         return x, y
     
 def init_dataloader(config):
-    # TODO: We can make this more general by allowing different process with diff. batch sizes
-    data_dir = os.path.join('data', config['dataset'])
-    train_file_path = os.path.join(data_dir, 'train.bin')
-    val_file_path = os.path.join(data_dir, 'val.bin')
+    if config['task'] == "text_generation":
+        data_dir = os.path.join('data', config['dataset'])
+        train_file_path = os.path.join(data_dir, 'train.bin')
+        val_file_path = os.path.join(data_dir, 'val.bin')
 
-    # Create datasets
-    train_dataset = TextDataset(train_file_path, config['block_size'])
-    val_dataset = TextDataset(val_file_path, config['block_size'])
+        # Create datasets
+        train_dataset = TextDataset(train_file_path, config['block_size'])
+        val_dataset = TextDataset(val_file_path, config['block_size'])
+    elif config['task'] == "question_answering":
+        data_dir = os.path.join('data', config['dataset'])
+        train_file_path = os.path.join(data_dir, f"train_{config['model']}.bin")
+        val_file_path = os.path.join(data_dir, f"val_{config['model']}.bin")
+
+        # Create datasets
+        train_dataset = torch.load(train_file_path)
+        val_dataset = torch.load(val_file_path)
+    else:
+        raise ValueError(f"Task {config['task']} not supported")
 
     # Create data loaders
     device = config['device']
@@ -66,7 +76,7 @@ def init_dataloader(config):
                                 num_workers=2, persistent_workers=True)
 
     return train_loader, val_loader
-    
+        
 @torch.no_grad()
 def estimate_loss(model, eval_iters, config, val_dataloader):
     model.eval()
@@ -80,17 +90,28 @@ def estimate_loss(model, eval_iters, config, val_dataloader):
         range(eval_iters), colour="green", desc="Validation Epoch"
     )
     with torch.no_grad():
-        for batch_idx, (X, Y) in tqdm(enumerate(val_dataloader)):
+        for batch_idx, batch in tqdm(enumerate(val_dataloader)):
             if batch_idx >= eval_iters:
                 break
 
-            if device_type == 'cuda':
-                # pin arrays x,y, which allows us to move them to GPU asynchronously (non_blocking=True)
-                X, Y = X.to(config['device'], non_blocking=True), Y.to(config['device'], non_blocking=True)
-            else:
-                X, Y = X.to(config['device']), Y.to(config['device'])
+            if config['task'] == "text_generation":
+                X, Y = batch
+                if device_type == 'cuda':
+                    # pin arrays x,y, which allows us to move them to GPU asynchronously (non_blocking=True)
+                    X, Y = X.to(config['device'], non_blocking=True), Y.to(config['device'], non_blocking=True)
+                else:
+                    X, Y = X.to(config['device']), Y.to(config['device'])
 
-            logits, loss = model(X, Y)
+                logits, loss = model(X, Y)
+            else:
+                if device_type == 'cuda':
+                    batch = {k: v.to(config['device'], non_blocking=True) for k, v in batch.items()}
+                else:
+                    batch = {k: v.to(config['device']) for k, v in batch.items()}
+
+                outputs = model(**batch)
+                loss = outputs.loss
+
             losses[0] += loss.item() # summing up batch loss
             losses[1] += 1           # count steps
 
@@ -204,7 +225,8 @@ def main():
     seed_everything(RANDOM_SEED + rpc_worker_rank)  # Use different seeds for each worker
     model_args = dict(n_layer=config['n_layer'], n_head=config['n_head'], n_embd=config['n_embd'], block_size=config['block_size'],
                       bias=config['bias'], vocab_size=config['vocab_size'], dropout=config['dropout'])
-    model, checkpoint = initialize_model(model_args, config['init_from'], config['out_dir'], device)
+    model, checkpoint = initialize_model(model_args, config['init_from'], config['out_dir'], device, 
+                                         training_task=config['task'], model_name=config['model'])
     
         
     #####################################################################    
@@ -216,57 +238,21 @@ def main():
         r=8,  # Low-rank dimension
         lora_alpha=32,  # Scaling factor #8? 
         lora_dropout=0.1,  # Dropout probability
-        
         target_modules=['attn.c_attn', 'attn.c_proj', 'mlp.c_fc', 'mlp.c_proj'],  # Target layers to apply LoRA
     )
     
-    print_color('########################################', 'green')
-    print_color('Before PEFT:\n', 'green')
-    for name, param in model.named_parameters():
-        print_color(f"{name}  ||| requires_grad: {param.requires_grad}", 'green')
-    print_color('########################################', 'green')
     
     # Wrap GPT model with PEFT
     model = get_peft_model(model, lora_config)
     
-    print_color('########################################', 'cyan')
-    print_color('After PEFT:\n', 'cyan')
-    for name, param in model.named_parameters():
-        print_color(f"{name}  ||| requires_grad: {param.requires_grad}", 'cyan')
-    print_color('########################################', 'cyan')
-    
-    
-    print_color('########################################', 'blue')
-    print_color('Trainable parameters:\n', 'blue')
-    for name, param in model.named_parameters():
-        if param.requires_grad:
-            print_color(f"{name}", 'blue')
-    print_color('########################################', 'blue')
-            
-    print_color('########################################', 'purple')
-    print_color('LoRA parameter: \n', 'purple')
-    for name, param in model.named_parameters():
-        if 'lora' in name:
-            print_color(f"{name} ||| requires_grad: {param.requires_grad}", 'purple')
-    print_color('########################################', 'purple')
-            
-    
-    print_color('########################################', 'red')    
-    trainable_params = 0
-    frozen_params = 0
-    for name, param in model.named_parameters():
-        param_count = param.numel()
-        if param.requires_grad:
-            trainable_params += param_count
-        else:
-            frozen_params += param_count
-    total_params = trainable_params + frozen_params
-    trainable_percent = 100 * trainable_params / total_params
-    print_color(f"Total parameters: {total_params}", 'red')
-    print_color(f"Trainable parameters: {trainable_params} ({trainable_percent:.2f}%)", 'red')
-    print_color(f"Frozen parameters: {frozen_params} ({100 - trainable_percent:.2f}%)", 'red')
-    print_color('########################################', 'red')
-    
+    if config['task'] == "question_answering":
+        for name, param in model.named_parameters():
+            if 'qa_output' in name:
+                # Because this layer is not pretrained, we need to allow it to be trainable along with the lora adapter layers
+                print_color(f"{name}: Before setting requires_grad = {param.requires_grad}", 'yellow')
+                param.requires_grad = True  
+                print_color(f"{name}: After setting requires_grad = {param.requires_grad}", 'yellow')
+                
     #####################################################################
 
     # Synchronize initial model parameters
@@ -296,7 +282,7 @@ def main():
     print_color(f"Model initialized and synchronized for worker {rpc_worker_rank}")
 
     # report number of parameters
-    print_color("number of parameters: %.2fM" % (model.get_num_params()/1e6,))
+    model.print_trainable_parameters()
 
     # Create a cpu model for global synchronization
     global_sync_model = copy.deepcopy(model).to('cpu')  # model for parameter server synchronization, placed on CPU
@@ -332,7 +318,7 @@ def main():
                     llm (bool): If True, sets requires_grad=True for LLM parameters.
                 """
                 for name, param in model.named_parameters():
-                    if 'lora' in name:
+                    if 'lora' in name or 'qa_output' in name:
                         param.requires_grad = lora
                     else:
                         param.requires_grad = llm
@@ -366,7 +352,7 @@ def main():
     
     # Training loop
     t0 = time.time()
-    iter_num, running_mfu = 0, -1.0
+    iter_num = 0
     dummy_iter_num = 1
     best_val_loss = 1e9
     if checkpoint is not None:
@@ -376,24 +362,36 @@ def main():
     model.train()
     llm_local_optimizer.zero_grad(set_to_none=True)
     lora_local_optimizer.zero_grad(set_to_none=True)
+    
     print_color("starting training...", 'yellow')
     for epoch in range(config['num_epochs']):
         logger.info(
             f"epoch {epoch:05d} "
             f"| num_steps_per_epoch {len(train_loader)} "
             )
-        for batch_idx, (X, Y) in enumerate(train_loader):
+        for batch_idx, batch in enumerate(train_loader):
             if iter_num == 0:
                 very_first_iter_start_time_ms = (time.time() - t0) * 1000
                 print_color(f"Time to start the very first iteration: {very_first_iter_start_time_ms:.2f}ms", 'yellow')
                 logger.info(f"Time to start the very first iteration: {very_first_iter_start_time_ms:.2f}ms")
-                print_color(f"X: {X}")
-                print_color(f"Y: {Y}")
-            if device_type == 'cuda':
-                # pin arrays x,y, which allows us to move them to GPU asynchronously (non_blocking=True)
-                X, Y = X.to(device, non_blocking=True), Y.to(device, non_blocking=True)
+                
+                print_color(f"First batch: {batch}", 'yellow')
+                
+            if config['task'] == "text_generation":
+                X, Y = batch
+                if device_type == 'cuda':
+                    # pin arrays x,y, which allows us to move them to GPU asynchronously (non_blocking=True)
+                    X, Y = X.to(device, non_blocking=True), Y.to(device, non_blocking=True)
+                else:
+                    X, Y = X.to(device), Y.to(device)
+            elif config['task'] == "question_answering":
+                if device_type == 'cuda':
+                    batch = {k: v.to(device, non_blocking=True) for k, v in batch.items()}
+                else:
+                    batch = {k: v.to(device) for k, v in batch.items()}
             else:
-                X, Y = X.to(device), Y.to(device)
+                raise ValueError("Unknown task")
+
                 
             config['LoRA_par_local_update'] = 5
             # Toggling requires_grad based on dummy_iter_num
@@ -497,8 +495,8 @@ def main():
                         param = param.to(model_params[name].device)
                         # Copy the parameter data
                         model_params[name].data.copy_(param.data)
-                    else:
-                        print(f"Skipping parameter: {name} (either not in model or requires_grad=False)")
+                    # else:
+                    #     print(f"Skipping parameter: {name} (either not in model or requires_grad=False)")
 
                 # Move the model to the correct device if not already
                 model.to(device)
@@ -513,8 +511,8 @@ def main():
                         param = param.to(global_sync_model_params[name].device)
                         # Copy the parameter data
                         global_sync_model_params[name].data.copy_(param.data)
-                    else:
-                        print(f"Skipping parameter in global_sync_model: {name} (either not in model or requires_grad=False)")
+                    # else:
+                    #     print(f"Skipping parameter in global_sync_model: {name} (either not in model or requires_grad=False)")
 
                 print_color("Model parameters after global sync:", 'red')
                 print_layer_params(model, rpc_worker_rank, logger, log_only=True)
@@ -573,18 +571,23 @@ def main():
             if iter_num == 0 and config['eval_only']:
                 break
 
-            # Perform gradient accumulation steps
+            # Perform forward and backward pass
             with ctx:
-                logits, loss = model(X, Y)
-                loss = loss / config['gradient_accumulation_steps'] # scale the loss to account for gradient accumulation
-                                                                    # normalize the gradient under the hood
+                if config['task'] == "text_generation":
+                    logits, loss = model(X, Y)
+                elif config['task'] == "question_answering":
+                    outputs = model(**batch)
+                    loss = outputs.loss
+                else:
+                    raise ValueError("Unknown task")
+            
             # backward pass, with gradient scaling if training in fp16
             scaler.scale(loss).backward()
-            if (iter_num + 1) % config['gradient_accumulation_steps'] == 0:
-                # clip the gradients if necessary
-                if config['grad_clip'] != 0.0:
-                    scaler.unscale_(local_optimizer)
-                    torch.nn.utils.clip_grad_norm_(model.parameters(), config['grad_clip'])
+
+            # clip the gradients if necessary
+            if config['grad_clip'] != 0.0:
+                scaler.unscale_(local_optimizer)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), config['grad_clip'])
                     
                 # step the optimizer and scaler if training in fp16
                 scaler.step(local_optimizer)
@@ -599,25 +602,18 @@ def main():
             t0 = t1
             if iter_num % config['log_interval'] == 0:
                 # get loss as float. note: this is a CPU-GPU sync point
-                # scale up to undo the division above, approximating the true total loss (exact would have been a sum)
                 lossf = loss.item()
-                lossf *= config['gradient_accumulation_steps']  # scale the loss back up for logging
-                if iter_num >= 5: # let the training loop settle a bit
-                    mfu = model.estimate_mfu(config['batch_size'], dt)
-                    running_mfu = mfu if running_mfu == -1.0 else 0.9 * running_mfu + 0.1 * mfu
                 print(
                     f"epoch {epoch:05d} "
                     f"| step {iter_num:010d} "
                     f"| loss {lossf:.4f} "
                     f"| time {dt * 1000:.2f}ms "
-                    f"| mfu {running_mfu * 100:.2f}%"
                 )
                 logger.info(
                     f"epoch {epoch:05d} "
                     f"| step {iter_num:010d} "
                     f"| loss {lossf:.4f} "
                     f"| time {dt * 1000:.2f}ms "
-                    f"| mfu {running_mfu * 100:.2f}%"
                 )
             iter_num += 1
             dummy_iter_num += 1
