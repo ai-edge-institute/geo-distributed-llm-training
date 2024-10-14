@@ -16,7 +16,6 @@ class TrainingMetrics:
     current_learning_rate: Gauge
     current_training_loss: Gauge
     current_validation_loss: Gauge
-    current_training_mfu: Gauge
     steps_per_epoch: Gauge
     epoch: Counter
 
@@ -43,19 +42,9 @@ def training_metrics_factory(meter_provider: MeterProvider):
         description="Current training loss of the training process"
     )
 
-    train_mfu_gauge = otel_meter.create_gauge(
-        "current_train_mfu",
-        description="Current training MFU of the training process"
-    )
-
     val_loss_gauge = otel_meter.create_gauge(
         "current_val_loss",
         description="Current validation loss of the training process"
-    )
-
-    epoch_counter = otel_meter.create_counter(
-        "epoch",
-        description="Current epoch of the training process"
     )
 
     steps_per_epoch_gauge = otel_meter.create_gauge(
@@ -63,7 +52,12 @@ def training_metrics_factory(meter_provider: MeterProvider):
         description="Number of steps in a training epoch"
     )
 
-    return TrainingMetrics(lr_gauge, train_loss_gauge, val_loss_gauge, train_mfu_gauge, steps_per_epoch_gauge, epoch_counter)
+    epoch_counter = otel_meter.create_counter(
+        "epoch",
+        description="Current epoch of the training process"
+    )
+
+    return TrainingMetrics(lr_gauge, train_loss_gauge, val_loss_gauge, steps_per_epoch_gauge, epoch_counter)
 
 @dataclass
 class gRPCInstrumentor():

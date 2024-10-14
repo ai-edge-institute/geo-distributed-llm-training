@@ -433,7 +433,7 @@ def main():
 
     # Training loop
     t0 = time.time()
-    iter_num, running_mfu = 0, -1.0
+    iter_num = 0
     best_val_loss = 1e9
     big_steps_since_last_sync = 0
     if checkpoint is not None:
@@ -802,30 +802,20 @@ def main():
                 else:
                     lossf = loss
 
-                if iter_num >= 5:  # let the training loop settle a bit
-                    mfu = raw_model.estimate_mfu(config.batch_size, dt)
-                    running_mfu = (
-                        mfu
-                        if running_mfu == -1.0
-                        else 0.9 * running_mfu + 0.1 * mfu
-                    )
                 print(
                     f"epoch {epoch:05d} "
                     f"| step {iter_num:010d} "
                     f"| loss {lossf:.4f} "
                     f"| time {dt * 1000:.2f}ms "
-                    f"| mfu {running_mfu * 100:.2f}%"
                 )
                 logger.info(
                     f"epoch {epoch:05d} "
                     f"| step {iter_num:010d} "
                     f"| loss {lossf:.4f} "
                     f"| time {dt * 1000:.2f}ms "
-                    f"| mfu {running_mfu * 100:.2f}%"
                 )
                 if master_process:
                     metrics.current_training_loss.set(lossf)
-                    metrics.current_training_mfu.set(running_mfu*100)
             iter_num += 1
 
     # Clean up gRPC client
