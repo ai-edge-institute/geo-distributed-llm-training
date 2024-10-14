@@ -10,3 +10,4 @@ opentelemetry-exporter-otlp
 pyyaml
 pydantic
 grpcio-observability
+pynvml
