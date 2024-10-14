@@ -19,45 +19,64 @@ class TrainingMetrics:
     steps_per_epoch: Gauge
     epoch: Counter
 
-def initialize_meter_provider(tls_enabled=False, export_interval=500):
-    otel_exporter = OTLPMetricExporter(insecure=tls_enabled)
-    otel_reader = PeriodicExportingMetricReader(
-        exporter=otel_exporter,
-        export_interval_millis=export_interval,
-    )
-    meter_provider = MeterProvider(metric_readers=[otel_reader])
-    return meter_provider
+@dataclass
+class GPUMetrics:
+    utilization: Gauge
 
-def training_metrics_factory(meter_provider: MeterProvider):
-    metrics.set_meter_provider(meter_provider)
-    otel_meter = metrics.get_meter(__name__)
+class TelemetryExporter():
 
-    lr_gauge = otel_meter.create_gauge(
-        "current_learning_rate", 
-        description="Current learning rate of the training process"
-    )
+    def __init__(self, tls_disabled=True, export_interval=500):
+        otel_exporter = OTLPMetricExporter(insecure=tls_disabled)
+        otel_reader = PeriodicExportingMetricReader(
+            exporter=otel_exporter,
+            export_interval_millis=export_interval,
+        )
+        meter_provider = MeterProvider(metric_readers=[otel_reader])
+        metrics.set_meter_provider(meter_provider)
 
-    train_loss_gauge = otel_meter.create_gauge(
-        "current_train_loss",
-        description="Current training loss of the training process"
-    )
+        self.meter_provider = meter_provider
 
-    val_loss_gauge = otel_meter.create_gauge(
-        "current_val_loss",
-        description="Current validation loss of the training process"
-    )
 
-    steps_per_epoch_gauge = otel_meter.create_gauge(
-        "number_of_steps_per_epoch",
-        description="Number of steps in a training epoch"
-    )
+    def training_metrics_factory(self) -> TrainingMetrics:
+        otel_meter = self.meter_provider.get_meter(__name__)
 
-    epoch_counter = otel_meter.create_counter(
-        "epoch",
-        description="Current epoch of the training process"
-    )
+        lr_gauge = otel_meter.create_gauge(
+            "current_learning_rate", 
+            description="Current learning rate of the training process"
+        )
 
-    return TrainingMetrics(lr_gauge, train_loss_gauge, val_loss_gauge, steps_per_epoch_gauge, epoch_counter)
+        train_loss_gauge = otel_meter.create_gauge(
+            "current_train_loss",
+            description="Current training loss of the training process"
+        )
+
+        val_loss_gauge = otel_meter.create_gauge(
+            "current_val_loss",
+            description="Current validation loss of the training process"
+        )
+
+        steps_per_epoch_gauge = otel_meter.create_gauge(
+            "number_of_steps_per_epoch",
+            description="Number of steps in a training epoch"
+        )
+
+        epoch_counter = otel_meter.create_counter(
+            "epoch",
+            description="Current epoch of the training process"
+        )
+
+        return TrainingMetrics(lr_gauge, train_loss_gauge, val_loss_gauge, steps_per_epoch_gauge, epoch_counter)
+
+    def gpu_metrics_factory(self):
+        otel_meter = self.meter_provider.get_meter(__name__)
+
+        gpu_utilization = otel_meter.create_gauge(
+            "current_gpu_utilization", 
+            description="Current GPU utilization of the training process"
+        )
+
+        return GPUMetrics(gpu_utilization)
+
 
 @dataclass
 class gRPCInstrumentor():

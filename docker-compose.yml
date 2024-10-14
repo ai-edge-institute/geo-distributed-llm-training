@@ -13,7 +13,11 @@ services:
       dockerfile: client.Dockerfile
     environment:
       - OTEL_EXPORTER_OTLP_ENDPOINT=otel-collector:4317
-      - OTEL_SERVICE_NAME="test_client"
+      - OTEL_SERVICE_NAME=test_client
+      - CONFIG=client/config/shakespear_char.yaml
+      - RPC_MASTER_ADDR=parameter-server
+      - RPC_WORKER_RANK=0
+      - USE_LOW_PRECISION=true
     runtime: nvidia  # Enable the NVIDIA runtime
     deploy:
       resources:

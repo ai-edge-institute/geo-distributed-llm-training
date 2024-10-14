@@ -9,5 +9,6 @@ opentelemetry-instrumentation-grpc
 opentelemetry-exporter-otlp
 pyyaml
 pydantic
+pydantic-settings
 grpcio-observability
 pynvml

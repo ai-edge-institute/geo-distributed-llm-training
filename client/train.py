@@ -51,9 +51,10 @@ from client.utils.training_utils import get_lr, setup_distributed_training
 
 from client.utils.config import TrainingConfig, RANDOM_SEED
 
-from client.utils.metric_utils import initialize_meter_provider, training_metrics_factory
+from client.utils.metric_utils import TelemetryExporter
 
-from pydantic import BaseModel, Field
+from pydantic import Field
+from pydantic_settings import BaseSettings
 
 
 def init_dataloader(config, base_seed, rpc_worker_rank, logger, dataloader_workers=8):
@@ -264,14 +265,15 @@ def create_gpu_logger(config: TrainingConfig, dist_local_rank):
     logger.addHandler(file_handler)
     return logger
 
-def log_gpu_utilization(logger, device_index):
+def log_gpu_utilization(logger, otel_gauge, device_index):
     while True:
         gpu_utilization = torch.cuda.utilization(device_index)
         logger.info(f"{gpu_utilization}%")
+        otel_gauge.set(gpu_utilization, {"gpu_id": device_index})
         # print(f"GPU Utilization: {gpu_utilization}%")  # Add this line for debugging
         time.sleep(1)
 
-class ProgramArguments(BaseModel):
+class ProgramArguments(BaseSettings):
     config: str = Field(..., description="Path to the YAML configuration file.")
     rpc_master_addr: str = Field(..., description="Address of the RPC master node (the parameter server)")
     rpc_master_port: int = Field(default=4242, description="Port of the RPC master node (the parameter server).")
@@ -292,15 +294,13 @@ def args_from_model(parser: argparse.ArgumentParser, model: ProgramArguments) ->
         }
         if field.annotation is bool:
             arguments["action"] = "store_true"
-        elif field.default is not None:
-            arguments["default"] = field.default
-        else:
-            arguments["required"] = True
 
         parser.add_argument(f"--{name}", **arguments)
 
     args = parser.parse_args()
-    return ProgramArguments(**vars(args))
+    argument_parser_output = vars(args)
+    filtered_arguments = {k: v for k, v in argument_parser_output.items() if v is not None and v != False}
+    return ProgramArguments(**filtered_arguments)
 
 def initialize_config():
     parser = argparse.ArgumentParser(description="Train an LLM.")
@@ -310,11 +310,6 @@ def initialize_config():
 
 def main():
     args, config = initialize_config()
-
-    # Initialize metrics collection
-    meter_provider = initialize_meter_provider()
-    metrics = training_metrics_factory(meter_provider)
-
 
     print_color(config, "yellow")
 
@@ -330,13 +325,19 @@ def main():
 
     # Create loggers
     logger = create_logger(config, dist_local_rank)
+
+    # Initialize metrics collection
+    telemetry_exporter = TelemetryExporter()
+    if master_process:
+        training_metrics = telemetry_exporter.training_metrics_factory()
     
-    # Start GPU utilization logging thread on master process
+    # Start GPU utilization logging thread on each process
     if torch.cuda.is_available():
+        gpu_metrics = telemetry_exporter.gpu_metrics_factory()
         gpu_logger = create_gpu_logger(config, dist_rank)
         gpu_logging_thread = threading.Thread(
             target=log_gpu_utilization,
-            args=(gpu_logger, torch.cuda.current_device()),
+            args=(gpu_logger, gpu_metrics.utilization, torch.cuda.current_device()),
             daemon=True
         )
         gpu_logging_thread.start()
@@ -514,8 +515,8 @@ def main():
     for epoch in range(config.num_epochs):
 
         if master_process:
-            metrics.epoch.add(1)
-            metrics.steps_per_epoch.set(len(train_loader))
+            training_metrics.epoch.add(1)
+            training_metrics.steps_per_epoch.set(len(train_loader))
 
         logger.info(f"epoch {epoch:05d} " f"| num_steps_per_epoch {len(train_loader)} ")
         for (X, Y) in train_loader:
@@ -555,7 +556,7 @@ def main():
                 param_group["lr"] = lr
 
             if master_process:
-                metrics.current_learning_rate.set(lr)
+                training_metrics.current_learning_rate.set(lr)
 
             # evaluate the loss on train/val sets and write checkpoints
             if (iter_num + 1) % config.eval_interval == 0:
@@ -575,7 +576,7 @@ def main():
                     )
 
                     # current validation loss
-                    metrics.current_validation_loss.set(val_loss)
+                    training_metrics.current_validation_loss.set(val_loss)
 
                 is_best = val_loss < best_val_loss
                 if is_best or config.always_save_checkpoint:
@@ -847,7 +848,7 @@ def main():
                     f"| time {dt * 1000:.2f}ms "
                 )
                 if master_process:
-                    metrics.current_training_loss.set(lossf)
+                    training_metrics.current_training_loss.set(lossf)
             iter_num += 1
 
     # Clean up gRPC client

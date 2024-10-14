@@ -62,4 +62,4 @@ RUN chmod +x /app/compile_grpc.sh
 
 RUN ./compile_grpc.sh
 
-CMD ["python", "-m", "client.train", "--config", "client/config/shakespear_char.yaml", "--use_low_precision", "--rpc_worker_rank", "0"]
+CMD ["python", "-m", "client.train"]
