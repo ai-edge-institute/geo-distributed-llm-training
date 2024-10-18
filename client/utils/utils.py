@@ -68,7 +68,7 @@ def update_default_configs(default_config, yaml_config):
 #===============================================================================
 # Colorful print
 #===============================================================================
-def print_color(text, color):
+def print_color(text, color='yellow'):
     colors = {
         'red': '\033[91m',
         'green': '\033[92m',

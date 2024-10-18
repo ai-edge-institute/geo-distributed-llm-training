@@ -170,8 +170,10 @@ input.txt
 # Logs
 wandb/
 
-# Saved models
+# Saved models and logs
 out-shakespeare-char/
+out/
+ps_logs/
 
 # IBM Cluster Job Logs
 job_output/
@@ -181,3 +183,10 @@ job_output/
 
 # logs
 *.log
+
+# anything starts with test
+test.sh
+test_train.py
+
+# Thrift
+gen-py/

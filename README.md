@@ -8,7 +8,13 @@ This repository contains a script to train a GPT model using PyTorch. The script
 Run `prepare.py` in the respective dataset under folder `data`, e.g.,
     
 ```
-    python data/shakespeare/prepare.py
+python data/shakespeare_char/prepare.py
+```
+```
+python data/shakespeare/prepare.py
+```
+```
+python data/openwebtext/prepare.py
 ```
 
 ## Configuration

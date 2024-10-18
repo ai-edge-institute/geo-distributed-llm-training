@@ -1,1 +1,0 @@
-python train.py --config config/shakespear_char_cpu.yaml

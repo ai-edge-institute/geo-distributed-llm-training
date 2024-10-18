@@ -1,0 +1,1 @@
+python -m grpc_tools.protoc -I. --python_out=. --grpc_python_out=. shared/grpc_parameter_server/parameter_server.proto

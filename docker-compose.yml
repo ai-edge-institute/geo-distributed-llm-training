@@ -1,0 +1,42 @@
+version: '3.8'
+services:
+  otel-collector:
+    image: grafana/otel-lgtm
+    ports:
+      - "3000:3000"  # Grphana endpoint
+      - "4317:4317"  # OTLP endpoint
+      - "4318:4318"  # Another OTLP endpoint
+
+  client:
+    build:
+      context: .
+      dockerfile: client.Dockerfile
+    environment:
+      - OTEL_EXPORTER_OTLP_ENDPOINT=otel-collector:4317
+      - OTEL_SERVICE_NAME=test_client
+      - CONFIG=client/config/shakespear_char.yaml
+      - RPC_MASTER_ADDR=parameter-server
+      - RPC_WORKER_RANK=0
+      - USE_LOW_PRECISION=true
+    runtime: nvidia  # Enable the NVIDIA runtime
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all  # Use all available GPUs
+              capabilities: [gpu]
+
+  parameter-server:
+    build:
+      context: .
+      dockerfile: server.Dockerfile  # Specify your Dockerfile name if different
+    environment:
+      - OTEL_EXPORTER_OTLP_ENDPOINT=otel-collector:4317
+      - RPC_MASTER_PORT=4242
+      - RPC_NUM_WORKERS=1  # You can adjust this based on your needs
+      - SYNC_INTERVAL=60  # Synchronization interval
+      - LOG_FOLDER=ps_logs  # Folder for logs
+      - USE_LOW_PRECISION=false  # Change to true if needed
+    ports:
+      - "4242:4242"  # Expose gRPC server port

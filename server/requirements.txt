@@ -1,0 +1,11 @@
+--extra-index-url https://download.pytorch.org/whl/cpu
+grpcio
+grpcio-tools
+protobuf
+torch
+numpy
+opentelemetry-api
+opentelemetry-sdk
+opentelemetry-instrumentation-grpc
+opentelemetry-exporter-otlp
+pydantic

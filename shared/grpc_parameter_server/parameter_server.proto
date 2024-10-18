@@ -1,0 +1,43 @@
+syntax = "proto3";
+
+package parameter_server;
+
+service ParameterServer {
+  rpc ReceiveGradients (stream GradientRequest) returns (EmptyResponse);
+  rpc SendUpdatedParameters (EmptyRequest) returns (stream ParameterResponse);
+  rpc ReceiveInitialModel (stream ModelRequest) returns (EmptyResponse);
+  rpc SendInitialModel (EmptyRequest) returns (stream ModelResponse);
+  rpc GetLatestModelState (EmptyRequest) returns (stream ModelStateResponse);
+  rpc CheckSyncStatus (EmptyRequest) returns (SyncStatusResponse);
+  rpc NotifyParametersReceived (EmptyRequest) returns (EmptyResponse);
+  rpc NotifyModelStateReceived (EmptyRequest) returns (EmptyResponse);
+  rpc NotifyInitialModelReceived (EmptyRequest) returns (EmptyResponse);
+}
+
+message ModelRequest {
+  bytes model_chunk = 1;
+}
+
+message ModelResponse {
+  bytes model_chunk = 1;
+}
+
+message GradientRequest {
+  bytes gradient_chunk = 1;
+}
+
+message ParameterResponse {
+  bytes parameter_chunk = 1;
+}
+
+message EmptyRequest {}
+
+message EmptyResponse {}
+
+message SyncStatusResponse {
+  bool should_sync = 1;
+}
+
+message ModelStateResponse {
+  bytes state_chunk = 1;
+}

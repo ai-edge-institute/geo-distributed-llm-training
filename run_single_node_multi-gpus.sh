@@ -1,2 +1,6 @@
 export OMP_NUM_THREADS=32
-torchrun --standalone --nproc_per_node=$1 train.py
+export CUDA_VISIBLE_DEVICES=0
+torchrun --standalone --nproc_per_node=$1 train.py \
+    --rpc_worker_rank 0 \
+    --save_on_sync \
+    --rpc_master_addr $2

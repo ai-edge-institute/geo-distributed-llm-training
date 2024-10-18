@@ -1,1 +1,0 @@
-~/submit_job.py python train.py --config config/shakespear_char.yaml

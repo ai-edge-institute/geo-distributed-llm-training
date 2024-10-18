@@ -1,0 +1,14 @@
+grpcio
+grpcio-tools
+protobuf
+torch
+tqdm
+opentelemetry-api
+opentelemetry-sdk
+opentelemetry-instrumentation-grpc
+opentelemetry-exporter-otlp
+pyyaml
+pydantic
+pydantic-settings
+grpcio-observability
+pynvml
