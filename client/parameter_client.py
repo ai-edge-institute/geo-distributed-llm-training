@@ -9,7 +9,7 @@ import shared.grpc_parameter_server.parameter_server_pb2 as parameter_server_pb2
 import shared.grpc_parameter_server.parameter_server_pb2_grpc as parameter_server_pb2_grpc
 import io
 
-from opentelemetry import metrics
+from opentelemetry import metrics, trace
 
 class ParameterClient:
     def __init__(self, grpc_address, grpc_port, global_rank, use_low_precision=False):
@@ -25,10 +25,12 @@ class ParameterClient:
         self.total_data_received = 0
         self.data_sent_counter = None
         self.data_received_counter = None
+        self.tracer = None
 
     def connect(self):
 
         meter = metrics.get_meter(f"client.parameter_client.{self.global_rank}")
+        self.tracer = trace.get_tracer("training_client")
 
         self.data_sent_counter = meter.create_counter(
             "data_sent_bytes",
@@ -64,26 +66,28 @@ class ParameterClient:
         self.channel.close()
 
     def send_gradients(self, grads, big_steps, model_version):
-        buffer = io.BytesIO()
-        torch.save({
-            'grads': [g.to(self.dtype) for g in grads],
-            'big_steps': big_steps,
-            'model_version': model_version
-        }, buffer)
-        serialized_grads = buffer.getvalue()
+        with self.tracer.start_as_current_span("serialize_local_model_to_buffer"):
+            buffer = io.BytesIO()
+            torch.save({
+                'grads': [g.to(self.dtype) for g in grads],
+                'big_steps': big_steps,
+                'model_version': model_version
+            }, buffer)
+            serialized_grads = buffer.getvalue()
         def grad_generator():
             for i in range(0, len(serialized_grads), GRPC_CHUNK_SIZE):
                 yield parameter_server_pb2.GradientRequest(gradient_chunk=serialized_grads[i:i+GRPC_CHUNK_SIZE])
 
-        for attempt in range(MAX_RETRY_ATTEMPTS):
-            try:
-                self.stub.ReceiveGradients(grad_generator())
-                break
-            except grpc.RpcError as e:
-                if attempt == MAX_RETRY_ATTEMPTS - 1:
-                    raise Exception(f"Failed to send gradients after {MAX_RETRY_ATTEMPTS} attempts: {e}")
-                print(f"Attempt {attempt + 1} failed. Retrying...")
-                time.sleep(5)  # Wait for 5 second before retrying
+        with self.tracer.start_as_current_span("send_model_bytes"):
+            for attempt in range(MAX_RETRY_ATTEMPTS):
+                try:
+                    self.stub.ReceiveGradients(grad_generator())
+                    break
+                except grpc.RpcError as e:
+                    if attempt == MAX_RETRY_ATTEMPTS - 1:
+                        raise Exception(f"Failed to send gradients after {MAX_RETRY_ATTEMPTS} attempts: {e}")
+                    print(f"Attempt {attempt + 1} failed. Retrying...")
+                    time.sleep(5)  # Wait for 5 second before retrying
         
         data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
         self.total_data_sent += data_size
@@ -96,26 +100,28 @@ class ParameterClient:
     def get_updated_parameters(self):
         for attempt in range(MAX_RETRY_ATTEMPTS):
             try:
-                buffer = io.BytesIO()
-                for response in self.stub.SendUpdatedParameters(parameter_server_pb2.EmptyRequest()):
-                    buffer.write(response.parameter_chunk)
+                with self.tracer.start_as_current_span("receive_model_bytes"):
+                    buffer = io.BytesIO()
+                    for response in self.stub.SendUpdatedParameters(parameter_server_pb2.EmptyRequest()):
+                        buffer.write(response.parameter_chunk)
                 
-                buffer.seek(0)
-                data = torch.load(buffer)
+                with self.tracer.start_as_current_span("deserialize_buffer_to_local_model"):
+                    buffer.seek(0)
+                    data = torch.load(buffer)
                 
-                data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
-                self.total_data_received += data_size
+                    data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
+                    self.total_data_received += data_size
 
-                # Increment the data received metric
-                self.data_received_counter.add(data_size)
-                
-                # Notify the server that parameters were received successfully
-                self.stub.NotifyParametersReceived(parameter_server_pb2.EmptyRequest())
-                
-                # Convert parameters back to float32
-                updated_params = {k: v.float() for k, v in data['model_state'].items()}
-                
-                return updated_params, data['version'], data_size
+                    # Increment the data received metric
+                    self.data_received_counter.add(data_size)
+                    
+                    # Notify the server that parameters were received successfully
+                    self.stub.NotifyParametersReceived(parameter_server_pb2.EmptyRequest())
+                    
+                    # Convert parameters back to float32
+                    updated_params = {k: v.float() for k, v in data['model_state'].items()}
+                    
+                    return updated_params, data['version'], data_size
             except grpc.RpcError as e:
                 if attempt == MAX_RETRY_ATTEMPTS - 1:
                     raise Exception(f"Failed to get updated parameters after {MAX_RETRY_ATTEMPTS} attempts: {e}")

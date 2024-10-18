@@ -56,6 +56,8 @@ from client.utils.metric_utils import TelemetryExporter
 from pydantic import Field
 from pydantic_settings import BaseSettings
 
+from opentelemetry import trace
+
 
 def init_dataloader(config, base_seed, rpc_worker_rank, logger, dataloader_workers=8):
     # TODO: We can make this more general by allowing different process with diff. batch sizes
@@ -330,6 +332,9 @@ def main():
     telemetry_exporter = TelemetryExporter()
     if master_process:
         training_metrics = telemetry_exporter.training_metrics_factory()
+
+    # Access tracer
+    tracer = trace.get_tracer("training_client")
     
     # Start GPU utilization logging thread on each process
     if torch.cuda.is_available():
@@ -713,21 +718,28 @@ def main():
                         grads = [
                             param.grad for param in global_sync_model.parameters()
                         ]
-                        data_sent = parameter_client.send_gradients(
-                            grads, big_steps_since_last_sync, model_version
-                        )
-                        logger.info(
-                            f"Sent gradients to parameter server. Data sent: {data_sent:.2f} MB. "
-                            f"Total data sent: {parameter_client.total_data_sent:.2f} MB"
-                        )
 
-                        updated_params, new_version, data_received = (
-                            parameter_client.get_updated_parameters()
-                        )
-                        logger.info(
-                            f"Received updated parameters from parameter server. Data received: {data_received:.2f} MB. "
-                            f"Total data received: {parameter_client.total_data_received:.2f} MB"
-                        )
+                        round_trip_start_time = time.time()
+                        with tracer.start_as_current_span("round_trip_communication"):
+                            with tracer.start_as_current_span("send_local_model_to_parameter_server"):
+                                data_sent = parameter_client.send_gradients(
+                                    grads, big_steps_since_last_sync, model_version
+                                )
+                            logger.info(
+                                f"Sent gradients to parameter server. Data sent: {data_sent:.2f} MB. "
+                                f"Total data sent: {parameter_client.total_data_sent:.2f} MB"
+                            )
+
+                            with tracer.start_as_current_span("receive_global_model_from_parameter_server"):
+                                updated_params, new_version, data_received = (
+                                    parameter_client.get_updated_parameters()
+                                )
+                            logger.info(
+                                f"Received updated parameters from parameter server. Data received: {data_received:.2f} MB. "
+                                f"Total data received: {parameter_client.total_data_received:.2f} MB"
+                            )
+                        round_trip_duration = int((time.time() - round_trip_start_time) *1000)
+                        training_metrics.round_trip_time.record(round_trip_duration)
 
                         if dist_training:
                             global_sync_model.load_state_dict(updated_params)
