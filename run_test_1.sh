@@ -20,7 +20,7 @@ export PYTHONPATH="$PYTHONPATH:$SHARED_DIR"
 torchrun \
     --standalone \
     --nproc_per_node=$1 \
-    client/train.py \
+    -m client.train \
     --config config/shakespear_char.yaml \
     --use_low_precision \
     --rpc_worker_rank 0
