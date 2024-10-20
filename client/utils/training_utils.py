@@ -10,7 +10,7 @@ from client.utils.utils import print_color
 from client.model.gpt2 import GPT
 from client.model.gpt2 import GPTConfig
 
-from client.utils.config import TrainingConfig, ModelConfig
+from client.utils.config import TrainingConfig, ModelConfig, FineTuningTask
 
 from transformers import GPT2ForQuestionAnswering
 
@@ -22,17 +22,17 @@ def seed_everything(seed):
     random.seed(seed)
     np.random.seed(seed)
 
-def initialize_model(init_from, model_config: ModelConfig, device, training_task, print_info=False):
-    model_args = model_config.dict()
+def initialize_model(init_from, model_config: ModelConfig, device, training_task: FineTuningTask, print_info=False):
+    model_args = model_config.model_dump()
     out_dir = model_config.out_dir
-    if training_task == "text_generation":
+    if training_task == FineTuningTask.TEXT_GENERATION:
         if init_from == 'scratch':
             print_color("Initializing a new model from scratch", 'yellow') if print_info else None
             if model_args['vocab_size'] is None:
                 print("defaulting to vocab_size of GPT-2 to 50304 (50257 rounded up for efficiency)") if print_info else None
                 model_args['vocab_size'] = 50304
             gptconf = GPTConfig(**model_args) # Update the model configuration based on the provided arguments
-            model = GPT(gptconf)
+            model = GPT(gptconf.model_dump())
         elif init_from == 'resume':
             print_color(f"Resuming training from {out_dir}", 'yellow') if print_info else None
             ckpt_path = os.path.join(out_dir, 'ckpt.pt')
@@ -43,7 +43,7 @@ def initialize_model(init_from, model_config: ModelConfig, device, training_task
             for k in ['n_layer', 'n_head', 'n_embd', 'block_size', 'bias', 'vocab_size']:
                 model_args[k] = checkpoint_model_args[k]
             gptconf = GPTConfig(**model_args)
-            model = GPT(gptconf)
+            model = GPT(gptconf.model_dump())
             state_dict = checkpoint['model']
             # fix the keys of the state dictionary :(
             # honestly no idea how checkpoints sometimes get this prefix, have to debug more
@@ -63,13 +63,13 @@ def initialize_model(init_from, model_config: ModelConfig, device, training_task
             raise ValueError("Unknown value for init_from")
         # crop down the bock size (i.e., context length) if necessary
         block_size = model_args['block_size']
-        if block_size < model.config.block_size:
+        if block_size < model_config.block_size:
             model.crop_block_size(block_size)
             model_args['block_size'] = block_size
         model.to(device)
 
         return model, checkpoint if init_from == 'resume' else None
-    elif training_task == "question_answering":
+    elif training_task == FineTuningTask.QUESTION_ANSWERING:
         if init_from == 'scratch':
             # Get the pre-trained model from HuggingFace
             if model_config.name == "gpt2":

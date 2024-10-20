@@ -19,6 +19,10 @@ class InitFromEnum(str, Enum):
     resume = "resume"
     gpt2 = "gpt2"
 
+class FineTuningTask(Enum):
+    QUESTION_ANSWERING = "question_answering"
+    TEXT_GENERATION = "text_generation"
+
 class ModelConfig(BaseModel):
     name: str = Field("gpt2", description="Name of the model")
     n_layer: int = Field(12, description="Number of layers in the model")
@@ -74,7 +78,7 @@ class TrainingConfig(BaseModel):
     model: ModelConfig = Field(..., description="Configuration for the model")
 
     # Training Task
-    task: str = Field("text_generation", description="Training task: 'text_generation', 'question_answering', etc...")
+    task: FineTuningTask = Field(FineTuningTask.TEXT_GENERATION, description="Training task: 'text_generation', 'question_answering', etc...")
 
     @staticmethod
     def from_yaml(yaml_file: str) -> "TrainingConfig":

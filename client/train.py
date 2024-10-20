@@ -51,7 +51,7 @@ from client.utils.training_utils import get_lr, setup_distributed_training
 
 from peft import LoraConfig, get_peft_model
 
-from client.utils.config import TrainingConfig, RANDOM_SEED
+from client.utils.config import TrainingConfig, FineTuningTask, RANDOM_SEED
 
 from client.utils.metric_utils import TelemetryExporter
 
@@ -63,7 +63,7 @@ from opentelemetry import trace
 
 def init_dataloader(config: TrainingConfig, base_seed, rpc_worker_rank, logger, dataloader_workers=8):
     # TODO: We can make this more general by allowing different process with diff. batch sizes
-    if config.task == "text_generation" :
+    if config.task == FineTuningTask.TEXT_GENERATION:
         data_dir = os.path.join("client/data", config.dataset)
         train_file_path = os.path.join(data_dir, "train.bin")
         val_file_path = os.path.join(data_dir, "val.bin")
@@ -90,7 +90,7 @@ def init_dataloader(config: TrainingConfig, base_seed, rpc_worker_rank, logger, 
             world_size=world_size,
             logger=logger,
         )
-    elif config.task == "question_answering":
+    elif config.task == FineTuningTask.QUESTION_ANSWERING:
         data_dir = os.path.join("client/data", config.dataset)
         train_file_path = os.path.join(data_dir, f"train_{config.model.name}.bin")
         val_file_path = os.path.join(data_dir, f"val_{config.model.name}.bin")
@@ -230,7 +230,7 @@ def estimate_loss(model, eval_iters, config: TrainingConfig, val_dataloader, dis
                 if batch_idx >= eval_iters:
                     break
 
-                if config.task == "text_generation":
+                if config.task == FineTuningTask.TEXT_GENERATION:
                     X, Y = batch
                     if device_type == "cuda":
                         # pin arrays x,y, which allows us to move them to GPU asynchronously (non_blocking=True)
@@ -419,7 +419,7 @@ def main():
     
     # Wrap GPT model with PEFT
     model = get_peft_model(model, lora_config)
-    if config.task == "question_answering":
+    if config.task == FineTuningTask.QUESTION_ANSWERING:
         for name, param in model.named_parameters():
             if 'qa_output' in name:
                 # Because this layer is not pretrained, we need to allow it to be trainable along with the lora adapter layers
@@ -582,14 +582,14 @@ def main():
                 )
                 print_color(f"First batch: {batch}", 'yellow')
 
-            if config.task == "text_generation":
+            if config.task == FineTuningTask.TEXT_GENERATION:
                 X, Y = batch
                 if device_type == "cuda":
                     # pin arrays x,y, which allows us to move them to GPU asynchronously (non_blocking=True)
                     X, Y = X.to(device, non_blocking=True), Y.to(device, non_blocking=True)
                 else:
                     X, Y = X.to(device), Y.to(device)
-            elif config.task == "question_answering":
+            elif config.task == FineTuningTask.QUESTION_ANSWERING:
                 if device_type == 'cuda':
                     batch = {k: v.to(device, non_blocking=True) for k, v in batch.items()}
                 else:
@@ -711,9 +711,9 @@ def main():
                     loss.backward()
             else:
                 _, loss = model(X, Y)
-                if config.task == "text_generation":
+                if config.task == FineTuningTask.TEXT_GENERATION:
                     _, loss = model(X,Y)
-                elif config.task == "question_answering":
+                elif config.task == FineTuningTask.QUESTION_ANSWERING:
                     outputs = model(**batch)
                     loss = outputs.loss
                 else:
