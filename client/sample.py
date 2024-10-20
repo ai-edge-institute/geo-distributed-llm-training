@@ -78,7 +78,7 @@ if config['init_from'] == 'resume':
     checkpoint['model_args']['vocab_size'] = 50304
 
     gptconf = GPTConfig(**checkpoint['model_args'])
-    model = GPT(gptconf)
+    model = GPT(gptconf.model_dump())
     state_dict = checkpoint['model']
     unwanted_prefix = '_orig_mod.'
     for k,v in list(state_dict.items()):

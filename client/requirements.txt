@@ -12,3 +12,5 @@ pydantic
 pydantic-settings
 grpcio-observability
 pynvml
+transformers
+peft

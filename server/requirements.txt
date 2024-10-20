@@ -9,3 +9,4 @@ opentelemetry-sdk
 opentelemetry-instrumentation-grpc
 opentelemetry-exporter-otlp
 pydantic
+peft
