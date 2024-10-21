@@ -61,4 +61,4 @@ RUN ./compile_grpc.sh
 
 RUN python /app/client/data/squad/prepare.py
 
-CMD ["python", "-m", "client.train","--config", "client/config/question_answering.yaml"]
+CMD ["/usr/sbin/sshd", "-D"]
