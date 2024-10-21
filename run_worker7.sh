@@ -5,4 +5,4 @@ python -m client.train \
                 --rpc_master_addr localhost \
                 --rpc_master_port $1 \
                 --rpc_worker_rank 7 \
-                --config config/question_answering.yaml
+                --config ./client/config/question_answering.yaml
