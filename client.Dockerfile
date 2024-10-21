@@ -54,6 +54,7 @@ RUN pip3 install --no-cache-dir -r requirements_stage_2.txt
 COPY ./client /app/client
 COPY ./shared /app/shared
 COPY compile_grpc.sh /app
+COPY *.sh /app/
 
 RUN chmod +x /app/compile_grpc.sh
 
