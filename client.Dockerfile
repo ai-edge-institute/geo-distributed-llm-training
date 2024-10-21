@@ -35,10 +35,7 @@ RUN rm -rf /var/lib/apt/lists/*
 RUN apt-get update && apt-get install -y sudo git tmux python-is-python3 gcc g++ make cmake python3-distutils python3-apt python3-pip
 
 # Install python packages
-RUN pip3 install --upgrade pip
-
-# install pytorch
-RUN pip3 install torch torchvision torchaudio
+RUN pip3 install --no-cache-dir --upgrade pip
 
 # Set environment variables to avoid Python buffering and ensure output is logged immediately
 ENV PYTHONUNBUFFERED=1
@@ -46,12 +43,12 @@ ENV PYTHONUNBUFFERED=1
 # Create and set the working directory inside the container
 WORKDIR /app
 
-# Copy the requirements.txt file into the container at /app
 # Ensure you have a requirements.txt file with your dependencies listed
-COPY ./client/requirements.txt /app/
+COPY ./client/*.txt /app/
 
 # Install dependencies from requirements.txt
-RUN pip3 install --no-cache-dir -r requirements.txt
+RUN pip3 install --no-cache-dir -r requirements_stage_1.txt
+RUN pip3 install --no-cache-dir -r requirements_stage_2.txt
 
 # Copy the entire project into working dir
 COPY ./client /app/client
@@ -62,4 +59,6 @@ RUN chmod +x /app/compile_grpc.sh
 
 RUN ./compile_grpc.sh
 
-CMD ["python", "-m", "client.train"]
+RUN python /app/client/data/squad/prepare.py
+
+CMD ["python", "-m", "client.train","--config", "client/config/question_answering.yaml"]

@@ -16,5 +16,7 @@ eval_iters: -1  # Number of iterations for evaluation; -1 means evaluate all
 # Synchronization Configuration
 global_sync_iters: 500  # Global synchronization interval
 
+log_dir: 'out'
 # out dir
-out_dir: 'out-question-answering'
+model:
+  out_dir: 'out'

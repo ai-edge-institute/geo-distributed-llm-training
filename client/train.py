@@ -710,7 +710,6 @@ def main():
                     # normalize the gradient under the hood
                     loss.backward()
             else:
-                _, loss = model(X, Y)
                 if config.task == FineTuningTask.TEXT_GENERATION:
                     _, loss = model(X,Y)
                 elif config.task == FineTuningTask.QUESTION_ANSWERING:
