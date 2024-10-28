@@ -529,7 +529,8 @@ def main():
                 
                 
             # evaluate the loss on train/val sets and write checkpoints
-            if iter_num % config['eval_interval'] == 0:
+            #if iter_num % config['eval_interval'] == 0:
+            if iter_num % len(train_loader) ==0:
                 val_loss = estimate_loss(model, config['eval_iters'], config, val_loader)
                 print(
                     f"epoch {epoch:05d} "
