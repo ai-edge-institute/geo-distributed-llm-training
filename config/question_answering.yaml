@@ -6,7 +6,7 @@ dataset: 'squad'  # Dataset to be used for training and evaluation
 
 # Training Configuration
 batch_size: 32  # Batch size for training
-num_epochs: 10  # Number of epochs to train
+num_epochs: 5  # Number of epochs to train
 
 # Evaluation Configuration
 eval_batch_size: 32  # Batch size for evaluation
