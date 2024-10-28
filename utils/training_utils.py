@@ -49,7 +49,7 @@ DEFAULT_CONFIG = {
         "num_epochs": 1,    # number of epochs to train for
                             # FIXME: iters. per epoch can be different when batch size is different across processes
         # adamw optimizer
-        "learning_rate": 6e-4,  # max learning rate
+        "learning_rate": 5e-5,  # max learning rate
         "weight_decay": 1e-1,
         "beta1": 0.9,
         "beta2": 0.95,
@@ -60,7 +60,7 @@ DEFAULT_CONFIG = {
 
         "lr_decay_iters": None,     # DO NOT SET MANUALLY, will be set automatically;
                                     # should be ~= max_iters per Chinchilla
-        "min_lr": 6e-5, # minimum learning rate, should be ~= learning_rate/10 per Chinchilla
+        "min_lr": 5e-6, # minimum learning rate, should be ~= learning_rate/10 per Chinchilla
         # Federated learning settings
         "global_sync_iters": 5000,  # global synchronization every N iterations
                                     # should be a multiple of gradient_accumulation_steps
