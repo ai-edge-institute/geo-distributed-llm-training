@@ -2,8 +2,7 @@ import argparse
 import torch
 from transformers import AutoTokenizer
 from peft import PeftModel, PeftConfig
-from utils.utils import load_yaml_config, update_default_configs, print_color
-from utils.training_utils import DEFAULT_CONFIG, initialize_model
+from client.utils.utils import load_yaml_config, update_default_configs, print_color
 from transformers import GPT2ForQuestionAnswering
 from peft import LoraConfig, get_peft_model
 
@@ -39,7 +38,7 @@ def load_model_with_lora(checkpoint_path):
 
 def get_answer(model, tokenizer, context, question, device):
     # Tokenize input
-    inputs = tokenizer(question, context, return_tensors="pt", max_length=512, truncation=True, padding="max_length")
+    inputs = tokenizer(question, context, return_tensors="pt", max_length=1024, truncation=True, padding="max_length")
     inputs = {k: v.to(device) for k, v in inputs.items()}
 
     # Get model outputs
@@ -73,18 +72,18 @@ def main():
     # Q&A loop
     print_color("Enter your context and questions (type 'quit' to exit):", 'cyan')
     while True:
-        context = input("Context: ")
+        context = input("\033[93mContext: \033[0m")
         if context.lower() == 'quit':
             break
         
-        question = input("Question: ")
+        question = input("\033[93mQuestion: \033[0m")
         if question.lower() == 'quit':
             break
 
         # Get answer
         answer = get_answer(model, tokenizer, context, question, 'cuda')
 
-        print_color(f"Answer: {answer}", 'green')
+        print_color(f"Answer: {answer}", 'yellow')
 
 if __name__ == '__main__':
     main()
