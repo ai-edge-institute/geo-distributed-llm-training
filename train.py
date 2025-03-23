@@ -241,6 +241,20 @@ def main():
         target_modules=['attn.c_attn', 'attn.c_proj', 'mlp.c_fc', 'mlp.c_proj'],  # Target layers to apply LoRA
     )
     
+    def set_requires_grad(model, lora, llm):
+            """
+            Sets the requires_grad attribute for LoRA and LLM parameters.
+
+            Args:
+                model (torch.nn.Module): The model whose parameters are to be modified.
+                lora (bool): If True, sets requires_grad=True for LoRA parameters.
+                llm (bool): If True, sets requires_grad=True for LLM parameters.
+            """
+            for name, param in model.named_parameters():
+                if 'lora' in name or 'qa_output' in name:
+                    param.requires_grad = lora
+                else:
+                    param.requires_grad = llm
     
     # Wrap GPT model with PEFT
     model = get_peft_model(model, lora_config)
@@ -252,6 +266,13 @@ def main():
                 print_color(f"{name}: Before setting requires_grad = {param.requires_grad}", 'yellow')
                 param.requires_grad = True  
                 print_color(f"{name}: After setting requires_grad = {param.requires_grad}", 'yellow')
+
+    
+
+    set_requires_grad(model, lora=False, llm=True)
+    for name, param in model.named_parameters():
+                    if param.requires_grad:
+                        print_color(f"Trainable parameter: {name}", 'green')
                 
     #####################################################################
 
@@ -265,6 +286,14 @@ def main():
         def model_generator():
             for i in range(0, len(serialized_model), GRPC_CHUNK_SIZE):
                 yield parameter_server_pb2.ModelRequest(model_chunk=serialized_model[i:i+GRPC_CHUNK_SIZE])
+
+        # Get the size in bytes
+        model_size_bytes = len(serialized_model)
+
+        # Convert to MB
+        model_size_mb = model_size_bytes / (1024 * 1024)
+
+        print(f"Model size: {model_size_bytes} bytes ({model_size_mb:.2f} MB)")
 
         ps_stub.ReceiveInitialModel(model_generator())
         print(f"Sent initial model to the parameter server for worker {rpc_worker_rank}")
@@ -280,6 +309,7 @@ def main():
         model = model.to(device)
 
     print_color(f"Model initialized and synchronized for worker {rpc_worker_rank}")
+    # model = model.to(device)
 
     # report number of parameters
     model.print_trainable_parameters()
@@ -308,20 +338,7 @@ def main():
     # Create the local/gloabl step optimier 
     device_type = 'cuda' if 'cuda' in device else 'cpu'
     
-    def set_requires_grad(model, lora=True, llm=False):
-                """
-                Sets the requires_grad attribute for LoRA and LLM parameters.
 
-                Args:
-                    model (torch.nn.Module): The model whose parameters are to be modified.
-                    lora (bool): If True, sets requires_grad=True for LoRA parameters.
-                    llm (bool): If True, sets requires_grad=True for LLM parameters.
-                """
-                for name, param in model.named_parameters():
-                    if 'lora' in name or 'qa_output' in name:
-                        param.requires_grad = lora
-                    else:
-                        param.requires_grad = llm
                         
     
     set_requires_grad(model, lora=False, llm=True)
@@ -451,22 +468,39 @@ def main():
                 dummy_iter_num = 0
                 print_color(f"Global sync at iter {iter_num}", 'cyan')
                 logger.info(f"Global sync at iter {iter_num}")
-                trained_model_state = model.to('cpu').state_dict()  # copy the model state to CPU
+                # trained_model_state = model.to('cpu').state_dict()  # copy the model state to CPU
+                trained_model = model.to('cpu')
 
-                # Set the global_sync_model gradients to be the difference between global_sync_model and trained_model_state
-                for (name1, param1), (name2, param2) in zip(global_sync_model.named_parameters(), trained_model_state.items()):
-                    if param1.requires_grad:
-                        assert name1 == name2, "Model parameters do not match"
+                # grads = [p.grad.clone() for p in global_sync_model.parameters() if p.requires_grad]
+
+                # Compute gradients and store them in a list simultaneously
+
+                set_requires_grad(trained_model, lora=False, llm=True)
+
+            
+                # # Set the global_sync_model gradients to be the difference between global_sync_model and trained_model_state
+                # # Get the gradients from the global_sync_model
+                grads = []
+                for (name1, param1), (name2, param2) in zip(global_sync_model.named_parameters(), trained_model.named_parameters()):
+                    assert name1 == name2, "Model parameters do not match"
+                    
+                    if param2.requires_grad:
+                        # Compute gradient as difference and store it in param1.grad
                         param1.grad = param1.data.clone().detach() - param2.data.clone().detach()
-                
 
-                # Get the gradients from the global_sync_model
-                grads = [p.grad.clone() for p in global_sync_model.parameters() if p.requires_grad]
+                        # Collect gradient in the list
+                        grads.append(param1.grad.clone())
+
 
                 # Serialize gradients
                 buffer = io.BytesIO()
                 torch.save(grads, buffer)
                 serialized_grads = buffer.getvalue()
+
+                model_size_bytes = len(serialized_grads)
+
+                print(f"Model size: {model_size_bytes} bytes")
+            
 
                 # Send gradients to the parameter server in chunks
                 def gradient_generator():
@@ -474,16 +508,24 @@ def main():
                         yield parameter_server_pb2.GradientRequest(gradient_chunk=serialized_grads[i:i+GRPC_CHUNK_SIZE])
 
             
-                ps_stub.ReceiveGradients(gradient_generator())
+                try:
+                    response = ps_stub.ReceiveGradients(gradient_generator())  # Sending gradients
+                    print("Update successful, start to fetch")
+                except Exception as e:
+                    print(f"Error sending gradients: {e}")
+
+
 
                 # Fetch the updated parameters
                 updated_params_buffer = io.BytesIO()
                 for response in ps_stub.SendUpdatedParameters(parameter_server_pb2.EmptyRequest()):
                     updated_params_buffer.write(response.parameter_chunk)
                 
+
                 updated_params_buffer.seek(0)
                 updated_params = torch.load(updated_params_buffer)
-                
+
+               
                 # Update all parameters with requires_grad=True in the model
                 # Get a dictionary of model parameters
                 model_params = dict(model.named_parameters())
@@ -529,8 +571,7 @@ def main():
                 
                 
             # evaluate the loss on train/val sets and write checkpoints
-            #if iter_num % config['eval_interval'] == 0:
-            if iter_num % len(train_loader) ==0:
+            if iter_num % len(train_loader) == 0:
                 val_loss = estimate_loss(model, config['eval_iters'], config, val_loader)
                 print(
                     f"epoch {epoch:05d} "
