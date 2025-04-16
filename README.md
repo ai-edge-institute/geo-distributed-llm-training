@@ -13,8 +13,6 @@ python data/shakespeare/prepare.py
 python data/openwebtext/prepare.py
 ```
 
----
----
 
 ## ⚙️ **Configuration**
 Training is configured via a YAML file. The default configuration is:
@@ -121,7 +119,7 @@ To use, run:
 python train.py --config config/shakespear_char.yaml
 ```
 
---
+
 ## 🛠️ **Create Custom Containers for Colosseum**
 
 ### Working on a Container Locally For Running on Colosseum SRNs
@@ -286,9 +284,9 @@ python -c "import transformers; print('transformers:', __import__('transformers'
 python -c "import peft; print('peft:', peft.__version__)"
 python -c "import yaml; print('pyyaml: OK')"
 python -c "import datasets; print('datasets:', __import__('datasets').__version__)"
-```
-   
----
+``` 
+-----
+
 ### Preparing the Custom Image for Upload
 After customizing your container and ensuring that everything is functioning correctly, you can prepare the custom image for upload by following these steps:
 
@@ -344,7 +342,7 @@ chmod 755 <image-name>
 ```
 Replace `<image-name>` with the name of your uploaded image.
 
-#### 🐳 **Create Docker Images for GPU Clients on the DGX**
+## 🐳 **Create Docker Images for GPU Clients on the DGX**
 
 As the next step, you need to create Docker images for the GPU clients on the DGX, using the same steps discussed earlier for building the LXD images.
 
@@ -355,9 +353,9 @@ After preparing the Docker image, make a reservation on Colosseum. As the archit
 ![Model Architecture](images/colosseum_arch.png)
 
 
-#### 🧪 **Running the Experiment on Colosseum**
+## 🧪 **Running the Experiment on Colosseum**
 
-##### 🔐 **SSH into the Colosseum Gateway**
+#### 🔐 **SSH into the Colosseum Gateway**
 ```bash
 ssh colosseum-gw
 ```
@@ -366,7 +364,7 @@ Open terminal windows, one for each client, server SRN, and GPUs.
 
 ---
 
-##### 📡 **Log into the Reserved SRNs**
+#### 📡 **Log into the Reserved SRNs**
 In each terminal window, connect to a reserved SRN node:
 
 ```bash
@@ -379,7 +377,7 @@ Replace:
 
 ---
 
-##### 🎮 **Log into the Reserved GPUs (DGX Machines)**
+#### 🎮 **Log into the Reserved GPUs (DGX Machines)**
 Colosseum provides the SSH commands for accessing reserved DGX GPU nodes via the web interface.
 
 ---
