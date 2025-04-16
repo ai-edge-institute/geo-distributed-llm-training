@@ -1,79 +1,83 @@
 # Decentralized-LLM-Pretraining
 
+## 🧠 **Overview**
 This repository contains a script to train a GPT model using PyTorch. The script supports both single-node and distributed training using PyTorch's `DistributedDataParallel` (DDP) module.
 
+---
 
-## Prepare the data:
-
-Run `prepare.py` in the respective dataset under folder `data`, e.g.,
-    
-```
+## 📁 **Prepare the Data**
+Run the preparation script for your desired dataset under the `data/` folder:
+```bash
 python data/shakespeare_char/prepare.py
-```
-```
 python data/shakespeare/prepare.py
-```
-```
 python data/openwebtext/prepare.py
 ```
 
-## Configuration
+---
+---
 
-The training configuration is managed through a YAML file. The default configuration if no additional file is provided is as follows:
+## ⚙️ **Configuration**
+Training is configured via a YAML file. The default configuration is:
+
+<details>
+<summary>Click to expand the default configuration</summary>
 
 ```yaml
-"model": "gpt2", # model name, used for logging
-"out_dir": 'out',
-"eval_interval": 1000,
-"log_interval": 1,
-"eval_iters": 200,   # number of iterations to evaluate for; -1 means all
-"eval_only": False, # if True, script exits right after the first eval
-"always_save_checkpoint": True, # if True, always save a checkpoint after each eval
-"init_from": 'scratch', # 'scratch' or 'resume' or 'gpt2*'
+# model settings
+model: gpt2
+out_dir: out
+eval_interval: 1000
+log_interval: 1
+eval_iters: 200
+eval_only: False
+always_save_checkpoint: True
+init_from: scratch
+
 # wandb logging
-"wandb_log": False, # disabled by default
-"wandb_project": 'owt',
-"wandb_run_name": 'gpt2',   # 'run' + str(time.time())
+wandb_log: False
+wandb_project: owt
+wandb_run_name: gpt2
+
 # data
-"dataset": 'openwebtext',
-"gradient_accumulation_steps": 20,   # used to simulate larger batch sizes 
-                                    # in local device (CPU or GPU)
-"batch_size": 12,          # if "gradient_accumulation_steps" is set, this is the per-GPU micro-batch size
-"eval_batch_size": 12,     # batch size for validation set; 
-                           # This batch size should be the same across all processes
-"block_size": 1024, # context length
-"vocab_size": None, # DO NOT SET MANUALLY, will be inferred from the dataset
-# model
-"n_layer": 12,
-"n_head": 12,
-"n_embd": 768,
-"dropout": 0.0, # for pretraining 0 is good, for finetuning try 0.1+
-"bias": False,  # do we use bias inside LayerNorm and Linear layers?
+dataset: openwebtext
+gradient_accumulation_steps: 20
+batch_size: 12
+eval_batch_size: 12
+block_size: 1024
+vocab_size: null
+
+# architecture
+n_layer: 12
+n_head: 12
+n_embd: 768
+dropout: 0.0
+bias: False
+
 # training
-"num_epochs": 1,    # number of epochs to train for
-# adamw optimizer
-"learning_rate": 6e-4,  # max learning rate
-"weight_decay": 1e-1,
-"beta1": 0.9,
-"beta2": 0.95,
-"grad_clip": 1.0,   # clip gradients at this value, or disable if == 0.0
-# learning rate decay settings
-"decay_lr": True,   # whether to decay the learning rate
-"warmup_iters": 2000,   # how many steps to warm up for
-"lr_decay_iters": None,     # DO NOT SET MANUALLY, will be set automatically;
-                           # should be ~= max_iters per Chinchilla
-"min_lr": 6e-5, # minimum learning rate, should be ~= learning_rate/10 per Chinchilla
-# Distributed training settings
-"backend": 'nccl',  # 'nccl', 'gloo', etc. 'nccl' for NVLink and 'gloo' for 'PCI-e' communication
-"sharding_strategy": 'full_shard',  # 'full_shard': Parameters, gradients, and optimizer states are sharded
-                                    # 'no_shard': Reduced to DDP with no sharding
+num_epochs: 1
+learning_rate: 6e-4
+weight_decay: 0.1
+beta1: 0.9
+beta2: 0.95
+grad_clip: 1.0
+
+# lr decay
+decay_lr: True
+warmup_iters: 2000
+lr_decay_iters: null
+min_lr: 6e-5
+
+# distributed
+backend: nccl
+sharding_strategy: full_shard
+
 # system
-"device": 'cuda',   # examples: 'cpu', 'cuda', 'cuda:0', 'cuda:1' etc., or try 'mps' on macbooks. 
-                  # Only use for single GPU training. For multi-GPU training, override with DDP. 
-"dtype": 'bfloat16' if torch.cuda.is_available() and torch.cuda.is_bf16_supported() else 'float16', # 'float32', 'bfloat16', or 'float16', the latter will auto implement a GradScaler
-"compile": False    # use PyTorch 2.0 to compile the model to be faster; 
-                  # Disabled for FSDP
+device: cuda
+dtype: float16
+compile: False
 ```
+</details>
+
 
 You can override the default configuration with an additional YAML file. For example, `./config/shakespear_char.yaml`:
 
@@ -117,10 +121,11 @@ To use, run:
 python train.py --config config/shakespear_char.yaml
 ```
 
-## Create Custom Containers for Colosseum
+--
+## 🛠️ **Create Custom Containers for Colosseum**
 
 ### Working on a Container Locally For Running on Colosseum SRNs
-#### **Download the Base Image from the File Proxy Server to a Local Folder:**  
+#### 💾 **Download the Base Image**
 Note that you need to make sure you've set up the [SSH proxy](https://colosseumneu.freshdesk.com/support/solutions/articles/61000253369-ssh-proxy-setup) and uploaded [SSH public keys](https://colosseumneu.freshdesk.com/support/solutions/articles/61000253402-upload-ssh-public-keys) beforehand.
 
 ```bash
@@ -132,9 +137,10 @@ In this code, replace:
 - `<base-image-name>.tar.gz` with the name of the base image you need. (for example `base-2204.tar.gz`)
 - `<local path>` with the path where you want to save the file locally.
 
-One point to keep in mind is that based on my experience, it’s better to use “base-2204" base image for our purposes. (it’s password is “ChangeMe” which the above link also walks you through how to change it later on if you prefer to do so).
+> 💡 **Recommendation**: For most use cases, the `base-2204` image works best.  
+> It comes with a default password `ChangeMe`, which you can update by following the [official guide](https://colosseumneu.freshdesk.com/support/solutions/articles/61000253402-upload-ssh-public-keys).
 
-#### **Import the LXC Image:**
+#### 📦 **Import the LXC Image**
 
 ```bash
 lxc image import <local path to .tar.gz>/<base-image-name>.tar.gz --alias <image-name>
@@ -144,15 +150,15 @@ In this code replace:
 - `<base-image-name>.tar.gz`: Replace this with the actual name of your base image file (e.g., for example `base-2204.tar.gz`).
 - `<image-name>` with a short, descriptive name that you want to use to refer to the imported image in future LXC commands.
 
-After importing your LXC image, you can verify that it appears in the list of available images by using the following command:
+Once imported, you can verify that the image is available by running:
 ```bash 
 lxc image list
 ```
-Check the output to ensure that your imported image is listed.
+Check the output to ensure that your imported image appears in the list.
 
 ---
-### Initializing and Running a Container
-#### **Initialize a Container**
+### 📂 **Initialize and Start the Container**
+#### **Initialize the Container**
 ```bash 
 lxc init local:<image-name> <container-name>
 ```
@@ -176,58 +182,58 @@ lxc exec <container-name> /bin/bash
 Replace `<container-name>` with the name of your running container. 
 
 
-##### **if the internet connection doesn't work inside the container:**
-Start the container like normal: 
+##### 🌐 **If Internet Connection Doesn’t Work Inside the Container**
+Start the container as usual:
 ```bash
 lxc start <container-name>
 ```
-Then run: 
+Then, request a network address using dhclient: 
 ```bash
 lxc exec <container-name> -- dhclient
 ```
-Then enter the container as you did before by running: 
+Next, enter the container shell:
 ```bash 
 lxc exec <container-name> /bin/bash
 ```
-Run `nano /etc/resolv.conf` to open the DNS configuration file in the terminal using the nano text editor and add these lines:
+Run `nano /etc/resolv.conf` to open the DNS configuration file in the terminal using the nano text editor and add the following lines to the file:
 ```bash 
 nameserver 8.8.8.8 
 nameserver 8.8.4.4 
 ```
-After saving the changes, run `ping google.com` to verify that the container is connected to the internet.
+Save the file and exit. Then, run `ping google.com` to verify that the container is connected to the internet.
 
 ---
-### Installing Applications/Packages on Your Container:
+### 🧰 **Install Packages in Container**
 Next Steps Inside the Container:
 ####  **Update the Package List:**
    ```bash
    apt update
    ```
 
-#### **Install Miniconda:**
+#### 🐍 **Install Miniconda**
    ```bash 
    wget https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh
    bash Miniconda3-latest-Linux-x86_64.sh
    source ~/.bashrc
    ```
 
-#### **Create a Conda Environment:**
+#### 🐢 **Create and Activate Conda Environment**
    ```bash 
    conda create -n <env-name>
    ```
    Replace `<env-name>` with the name of your environment. 
 
-#### **Activate the Conda Environment:**
    ```bash 
    conda activate <env-name>
    ```
 
-#### **Clone the Repository (this repository!):** 
+#### 🧬 **Clone and Setup the Repo**
    ```bash 
    git clone git@github.com:ziyueluocs/Decentralized-LLM-Pretraining.git
+   cd Decentralized-LLM-Pretraining
    ```
 
-Go to the Decentralized-LLM-Pretraining directory. You can switch to a different branch with:
+You can switch to a different branch with:
    ```bash
    git checkout branch_name
    ``` 
@@ -402,9 +408,8 @@ nc -vw 3 <SRN-ip> 22  # Replace <SRN-ip> with the IP of the client SRN
 
 ---
 
-#### 🔁 **Enable Port Forwarding (as shown below)**
+#### 🔁 **Enable Port Forwarding**
 
-![Model Architecture](images/colosseum_arch.png)
 
 ##### 🔧 **On the Router SRN**
 ```bash
