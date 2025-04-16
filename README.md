@@ -3,7 +3,7 @@
 ## 🧠 **Overview**
 This repository contains a script to train a GPT model using PyTorch. The script supports both single-node and distributed training using PyTorch's `DistributedDataParallel` (DDP) module.
 
----
+
 
 ## 📁 **Prepare the Data**
 Run the preparation script for your desired dataset under the `data/` folder:
