@@ -271,7 +271,8 @@ def log_gpu_utilization(logger, otel_gauge, device_index):
     while True:
         gpu_utilization = torch.cuda.utilization(device_index)
         logger.info(f"{gpu_utilization}%")
-        otel_gauge.set(gpu_utilization, {"gpu_id": device_index})
+        if otel_gauge:
+            otel_gauge.set(gpu_utilization, {"gpu_id": device_index})
         # print(f"GPU Utilization: {gpu_utilization}%")  # Add this line for debugging
         time.sleep(1)
 
@@ -284,6 +285,7 @@ class ProgramArguments(BaseSettings):
     restore_from_failure: bool = Field(default=False, description="Attempt to restore the model from the latest state on the parameter server.")
     use_low_precision: bool = Field(default=False, description="Use low precision (BF16) for gradient and parameter communication.")
     save_on_sync: bool = Field(default=False, description="Save a checkpoint at every global synchronization.")
+    disable_opentele: bool = Field(default=False, description="Disable OpenTelemetry instrumentation.")
 
 
 def args_from_model(parser: argparse.ArgumentParser, model: ProgramArguments) -> ProgramArguments:
@@ -329,20 +331,25 @@ def main():
     logger = create_logger(config, dist_local_rank)
 
     # Initialize metrics collection
-    telemetry_exporter = TelemetryExporter()
-    if master_process:
-        training_metrics = telemetry_exporter.training_metrics_factory()
-
-    # Access tracer
-    tracer = trace.get_tracer("training_client")
+    telemetry_exporter = None
+    telemetry_training_metrics = None
+    tracer = None
+    if not args.disable_opentele:
+        telemetry_exporter = TelemetryExporter()
+        if master_process:
+            telemetry_training_metrics = telemetry_exporter.training_metrics_factory()
+        # Access tracer
+        tracer = trace.get_tracer("training_client")
     
     # Start GPU utilization logging thread on each process
     if torch.cuda.is_available():
-        gpu_metrics = telemetry_exporter.gpu_metrics_factory()
+        telemetry_gpu_metrics = None
+        if not args.disable_opentele:
+            telemetry_gpu_metrics = telemetry_exporter.gpu_metrics_factory()
         gpu_logger = create_gpu_logger(config, dist_rank)
         gpu_logging_thread = threading.Thread(
             target=log_gpu_utilization,
-            args=(gpu_logger, gpu_metrics.utilization, torch.cuda.current_device()),
+            args=(gpu_logger, telemetry_gpu_metrics.utilization if telemetry_gpu_metrics else None, torch.cuda.current_device()),
             daemon=True
         )
         gpu_logging_thread.start()
@@ -353,7 +360,7 @@ def main():
         args.rpc_worker_rank,
         use_low_precision=args.use_low_precision,
     )
-    parameter_client.connect()
+    parameter_client.connect(disable_opentele=args.disable_opentele)
 
     if args.use_low_precision:
         print_color(
@@ -519,9 +526,9 @@ def main():
     print_color("starting training...", "yellow")
     for epoch in range(config.num_epochs):
 
-        if master_process:
-            training_metrics.epoch.add(1)
-            training_metrics.steps_per_epoch.set(len(train_loader))
+        if master_process and telemetry_training_metrics:
+            telemetry_training_metrics.epoch.add(1)
+            telemetry_training_metrics.steps_per_epoch.set(len(train_loader))
 
         logger.info(f"epoch {epoch:05d} " f"| num_steps_per_epoch {len(train_loader)} ")
         for (X, Y) in train_loader:
@@ -560,8 +567,8 @@ def main():
             for param_group in local_optimizer.param_groups:
                 param_group["lr"] = lr
 
-            if master_process:
-                training_metrics.current_learning_rate.set(lr)
+            if master_process and telemetry_training_metrics:
+                telemetry_training_metrics.current_learning_rate.set(lr)
 
             # evaluate the loss on train/val sets and write checkpoints
             if (iter_num + 1) % config.eval_interval == 0:
@@ -581,7 +588,8 @@ def main():
                     )
 
                     # current validation loss
-                    training_metrics.current_validation_loss.set(val_loss)
+                    if telemetry_training_metrics:
+                        telemetry_training_metrics.current_validation_loss.set(val_loss)
 
                 is_best = val_loss < best_val_loss
                 if is_best or config.always_save_checkpoint:
@@ -720,26 +728,44 @@ def main():
                         ]
 
                         round_trip_start_time = time.time()
-                        with tracer.start_as_current_span("round_trip_communication"):
-                            with tracer.start_as_current_span("send_local_model_to_parameter_server"):
-                                data_sent = parameter_client.send_gradients(
-                                    grads, big_steps_since_last_sync, model_version
+                        if tracer:
+                            with tracer.start_as_current_span("round_trip_communication"):
+                                with tracer.start_as_current_span("send_local_model_to_parameter_server"):
+                                    data_sent = parameter_client.send_gradients(
+                                        grads, big_steps_since_last_sync, model_version
+                                    )
+                                logger.info(
+                                    f"Sent gradients to parameter server. Data sent: {data_sent:.2f} MB. "
+                                    f"Total data sent: {parameter_client.total_data_sent:.2f} MB"
                                 )
+
+                                with tracer.start_as_current_span("receive_global_model_from_parameter_server"):
+                                    updated_params, new_version, data_received = (
+                                        parameter_client.get_updated_parameters()
+                                    )
+                                logger.info(
+                                    f"Received updated parameters from parameter server. Data received: {data_received:.2f} MB. "
+                                    f"Total data received: {parameter_client.total_data_received:.2f} MB"
+                                )
+                        else:
+                            data_sent = parameter_client.send_gradients(
+                                grads, big_steps_since_last_sync, model_version
+                            )
                             logger.info(
                                 f"Sent gradients to parameter server. Data sent: {data_sent:.2f} MB. "
                                 f"Total data sent: {parameter_client.total_data_sent:.2f} MB"
                             )
 
-                            with tracer.start_as_current_span("receive_global_model_from_parameter_server"):
-                                updated_params, new_version, data_received = (
-                                    parameter_client.get_updated_parameters()
-                                )
+                            updated_params, new_version, data_received = (
+                                parameter_client.get_updated_parameters()
+                            )
                             logger.info(
                                 f"Received updated parameters from parameter server. Data received: {data_received:.2f} MB. "
                                 f"Total data received: {parameter_client.total_data_received:.2f} MB"
                             )
                         round_trip_duration = int((time.time() - round_trip_start_time) *1000)
-                        training_metrics.round_trip_time.record(round_trip_duration)
+                        if telemetry_training_metrics:
+                            telemetry_training_metrics.round_trip_time.record(round_trip_duration)
 
                         if dist_training:
                             global_sync_model.load_state_dict(updated_params)
@@ -859,8 +885,8 @@ def main():
                     f"| loss {lossf:.4f} "
                     f"| time {dt * 1000:.2f}ms "
                 )
-                if master_process:
-                    training_metrics.current_training_loss.set(lossf)
+                if master_process and telemetry_training_metrics:
+                    telemetry_training_metrics.current_training_loss.set(lossf)
             iter_num += 1
 
     # Clean up gRPC client

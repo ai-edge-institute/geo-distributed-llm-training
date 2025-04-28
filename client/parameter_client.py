@@ -23,26 +23,26 @@ class ParameterClient:
 
         self.total_data_sent = 0
         self.total_data_received = 0
-        self.data_sent_counter = None
-        self.data_received_counter = None
+        self.telemetry_data_sent_counter = None
+        self.telemetry_data_received_counter = None
         self.tracer = None
 
-    def connect(self):
+    def connect(self, disable_opentele=False):
+        if not disable_opentele:
+            meter = metrics.get_meter(f"client.parameter_client.{self.global_rank}")
+            self.tracer = trace.get_tracer("training_client")
 
-        meter = metrics.get_meter(f"client.parameter_client.{self.global_rank}")
-        self.tracer = trace.get_tracer("training_client")
+            self.telemetry_data_sent_counter = meter.create_counter(
+                "data_sent_bytes",
+                "MB",
+                description="Total bytes of data sent",
+            )
 
-        self.data_sent_counter = meter.create_counter(
-            "data_sent_bytes",
-            "MB",
-            description="Total bytes of data sent",
-        )
-
-        self.data_received_counter = meter.create_counter(
-            "data_received_bytes",
-            "MB",
-            description="Total bytes of data received",
-        )
+            self.telemetry_data_received_counter = meter.create_counter(
+                "data_received_bytes",
+                "MB",
+                description="Total bytes of data received",
+            )
 
         max_retries = 5
         retry_delay = 10
@@ -66,7 +66,16 @@ class ParameterClient:
         self.channel.close()
 
     def send_gradients(self, grads, big_steps, model_version):
-        with self.tracer.start_as_current_span("serialize_local_model_to_buffer"):
+        if self.tracer:
+            with self.tracer.start_as_current_span("serialize_local_model_to_buffer"):
+                buffer = io.BytesIO()
+                torch.save({
+                    'grads': [g.to(self.dtype) for g in grads],
+                    'big_steps': big_steps,
+                    'model_version': model_version
+                }, buffer)
+                serialized_grads = buffer.getvalue()
+        else:
             buffer = io.BytesIO()
             torch.save({
                 'grads': [g.to(self.dtype) for g in grads],
@@ -74,11 +83,23 @@ class ParameterClient:
                 'model_version': model_version
             }, buffer)
             serialized_grads = buffer.getvalue()
+        
         def grad_generator():
             for i in range(0, len(serialized_grads), GRPC_CHUNK_SIZE):
                 yield parameter_server_pb2.GradientRequest(gradient_chunk=serialized_grads[i:i+GRPC_CHUNK_SIZE])
 
-        with self.tracer.start_as_current_span("send_model_bytes"):
+        if self.tracer:
+            with self.tracer.start_as_current_span("send_model_bytes"):
+                for attempt in range(MAX_RETRY_ATTEMPTS):
+                    try:
+                        self.stub.ReceiveGradients(grad_generator())
+                        break
+                    except grpc.RpcError as e:
+                        if attempt == MAX_RETRY_ATTEMPTS - 1:
+                            raise Exception(f"Failed to send gradients after {MAX_RETRY_ATTEMPTS} attempts: {e}")
+                        print(f"Attempt {attempt + 1} failed. Retrying...")
+                        time.sleep(5)  # Wait for 5 second before retrying
+        else:
             for attempt in range(MAX_RETRY_ATTEMPTS):
                 try:
                     self.stub.ReceiveGradients(grad_generator())
@@ -93,27 +114,48 @@ class ParameterClient:
         self.total_data_sent += data_size
 
         # Increment the data sent metric
-        self.data_sent_counter.add(data_size)
+        if self.telemetry_data_sent_counter:
+            self.telemetry_data_sent_counter.add(data_size)
         
         return data_size
 
     def get_updated_parameters(self):
         for attempt in range(MAX_RETRY_ATTEMPTS):
             try:
-                with self.tracer.start_as_current_span("receive_model_bytes"):
+                if self.tracer:
+                    with self.tracer.start_as_current_span("receive_model_bytes"):
+                        buffer = io.BytesIO()
+                        for response in self.stub.SendUpdatedParameters(parameter_server_pb2.EmptyRequest()):
+                            buffer.write(response.parameter_chunk)
+                    
+                    with self.tracer.start_as_current_span("deserialize_buffer_to_local_model"):
+                        buffer.seek(0)
+                        data = torch.load(buffer)
+                    
+                        data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
+                        self.total_data_received += data_size
+
+                        # Increment the data received metric
+                        if self.telemetry_data_received_counter:
+                            self.telemetry_data_received_counter.add(data_size)
+                        
+                        # Notify the server that parameters were received successfully
+                        self.stub.NotifyParametersReceived(parameter_server_pb2.EmptyRequest())
+                        
+                        # Convert parameters back to float32
+                        updated_params = {k: v.float() for k, v in data['model_state'].items()}
+                        
+                        return updated_params, data['version'], data_size
+                else:
                     buffer = io.BytesIO()
                     for response in self.stub.SendUpdatedParameters(parameter_server_pb2.EmptyRequest()):
                         buffer.write(response.parameter_chunk)
-                
-                with self.tracer.start_as_current_span("deserialize_buffer_to_local_model"):
+                    
                     buffer.seek(0)
                     data = torch.load(buffer)
-                
+                    
                     data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
                     self.total_data_received += data_size
-
-                    # Increment the data received metric
-                    self.data_received_counter.add(data_size)
                     
                     # Notify the server that parameters were received successfully
                     self.stub.NotifyParametersReceived(parameter_server_pb2.EmptyRequest())
@@ -153,7 +195,8 @@ class ParameterClient:
                 self.total_data_received += data_size
 
                 # Increment the data received metric
-                self.data_received_counter.add(data_size)
+                if self.telemetry_data_received_counter:
+                    self.telemetry_data_received_counter.add(data_size)
                 
                 # Notify the server that the model state was received successfully
                 self.stub.NotifyModelStateReceived(parameter_server_pb2.EmptyRequest())
@@ -188,7 +231,8 @@ class ParameterClient:
         self.total_data_sent += data_size
 
         # Increment the data received metric
-        self.data_sent_counter.add(data_size)
+        if self.telemetry_data_sent_counter:
+            self.telemetry_data_sent_counter.add(data_size)
         
         return data_size
 
@@ -208,7 +252,8 @@ class ParameterClient:
                 self.total_data_received += data_size
 
                 # Increment the data received metric
-                self.data_received_counter.add(data_size)
+                if self.telemetry_data_received_counter:
+                    self.telemetry_data_received_counter.add(data_size)
                 
                 # Notify the server that the initial model was received successfully
                 self.stub.NotifyInitialModelReceived(parameter_server_pb2.EmptyRequest())
