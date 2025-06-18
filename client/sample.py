@@ -73,7 +73,7 @@ if config['init_from'] == 'resume':
         if ckpt_path is None:
             raise ValueError(f"No .pt files found in the directory: {args.checkpoint_folder}")
     print_color(f"Loading checkpoint from {ckpt_path}...", 'yellow')
-    checkpoint = torch.load(ckpt_path, map_location=config['device'])
+    checkpoint = torch.load(ckpt_path, map_location=config['device'], weights_only=False)
 
     checkpoint['model_args']['vocab_size'] = 50304
 

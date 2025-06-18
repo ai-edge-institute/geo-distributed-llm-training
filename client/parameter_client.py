@@ -130,7 +130,7 @@ class ParameterClient:
                     
                     with self.tracer.start_as_current_span("deserialize_buffer_to_local_model"):
                         buffer.seek(0)
-                        data = torch.load(buffer)
+                        data = torch.load(buffer, weights_only=False)
                     
                         data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
                         self.total_data_received += data_size
@@ -152,7 +152,7 @@ class ParameterClient:
                         buffer.write(response.parameter_chunk)
                     
                     buffer.seek(0)
-                    data = torch.load(buffer)
+                    data = torch.load(buffer, weights_only=False)
                     
                     data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
                     self.total_data_received += data_size
@@ -189,7 +189,7 @@ class ParameterClient:
                     buffer.write(response.state_chunk)
                 
                 buffer.seek(0)
-                state_data = torch.load(buffer)
+                state_data = torch.load(buffer, weights_only=False)
                 
                 data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
                 self.total_data_received += data_size
@@ -244,7 +244,7 @@ class ParameterClient:
                     model_buffer.write(response.model_chunk)
                 
                 model_buffer.seek(0)
-                init_model_data = torch.load(model_buffer)
+                init_model_data = torch.load(model_buffer, weights_only=False)
                 model = init_model_data['model']
                 model_version = init_model_data['version']
                 

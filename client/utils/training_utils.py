@@ -57,7 +57,7 @@ def initialize_model(init_from, model_config: ModelConfig, print_info=False):
         if model_config.name == ModelTypeEnum.gpt2:
             print_color(f"Resuming training from {out_dir}", 'yellow')
             ckpt_path = os.path.join(out_dir, 'ckpt.pt')
-            checkpoint = torch.load(ckpt_path, map_location="cpu")
+            checkpoint = torch.load(ckpt_path, map_location="cpu", weights_only=False)
             checkpoint_model_args = checkpoint['model_args']
             # force these config attributes to be equal otherwise we can't even resume training
             # the rest of the attributes (e.g. dropout) can stay as desired from command line
@@ -76,7 +76,7 @@ def initialize_model(init_from, model_config: ModelConfig, print_info=False):
         elif model_config.name == ModelTypeEnum.llama_1b or model_config.name == ModelTypeEnum.llama_8b:
             print_color(f"Resuming training from {out_dir}", 'yellow')
             ckpt_path = os.path.join(out_dir, 'ckpt.pt')
-            checkpoint = torch.load(ckpt_path, map_location="cpu")
+            checkpoint = torch.load(ckpt_path, map_location="cpu", weights_only=False)
             if model_config.name == ModelTypeEnum.llama_1b:
                 config = LlamaConfig.from_pretrained("meta-llama/Llama-3.2-1B")
             elif model_config.name == ModelTypeEnum.llama_8b:
@@ -108,7 +108,7 @@ def initialize_model(init_from, model_config: ModelConfig, print_info=False):
             model.crop_block_size(block_size)
             model_args['block_size'] = block_size
 
-    return model, checkpoint if init_from == 'resume' else None
+    return model, checkpoint if init_from == InitFromEnum.resume else None
 
 def print_layer_params(model, rpc_worker_rank, logger, layer_idx=1, log_only=False):
     """

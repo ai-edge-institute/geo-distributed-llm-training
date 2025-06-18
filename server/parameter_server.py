@@ -124,7 +124,7 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         self.log_and_print(f"Time taken to receive gradients: {end_time - start_time:.2f} seconds")    
         
         buffer.seek(0)
-        data = torch.load(buffer)
+        data = torch.load(buffer, weights_only=False)
         grads = data['grads']
         big_steps = data['big_steps']
         worker_model_version = data['model_version']
@@ -253,7 +253,7 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             self.log_and_print(f"Time taken to receive initial model: {end_time - start_time:.2f} seconds")
 
             buffer.seek(0)
-            self.model = torch.load(buffer, map_location='cpu')
+            self.model = torch.load(buffer, map_location='cpu', weights_only=False)
             self.optimizer = torch.optim.SGD(self.model.parameters(), lr=1.0)   # We are simply applying the gradients directly to the model
 
             data_size = buffer.getbuffer().nbytes
