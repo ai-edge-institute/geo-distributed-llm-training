@@ -17,10 +17,17 @@ class BackendEnum(str, Enum):
 class InitFromEnum(str, Enum):
     scratch = "scratch"
     resume = "resume"
+    pretrain = "pretrain"
     gpt2 = "gpt2"
+    llama = "llama"
+
+class ModelTypeEnum(str, Enum):
+    gpt2 = "gpt2"
+    llama_1b = "llama_1b"
+    llama_8b = "llama_8b"
 
 class ModelConfig(BaseModel):
-    name: str = Field("gpt2", description="Name of the model")
+    name: ModelTypeEnum = Field(ModelTypeEnum.gpt2, description="Name of the model")
     n_layer: int = Field(12, description="Number of layers in the model")
     n_head: int = Field(12, description="Number of attention heads")
     n_embd: int = Field(768, description="Size of embeddings")

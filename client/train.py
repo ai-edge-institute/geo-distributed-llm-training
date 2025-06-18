@@ -49,7 +49,7 @@ from client.utils.fsdp_utils import bfloat_support, MixedPrecisionPolicies
 
 from client.utils.training_utils import get_lr, setup_distributed_training
 
-from client.utils.config import TrainingConfig, RANDOM_SEED
+from client.utils.config import TrainingConfig, RANDOM_SEED, ModelTypeEnum
 
 from client.utils.metric_utils import TelemetryExporter
 
@@ -194,7 +194,15 @@ def estimate_loss(model, eval_iters, config, val_dataloader, dist_training):
                     config.device, non_blocking=True
                 )
 
-                logits, loss = model(X, Y)
+                if config.model.name == ModelTypeEnum.llama_1b or config.model.name == ModelTypeEnum.llama_8b:
+                    # For Hugging Face's CausalLM, clone the input IDs to labels as the model internally handles the shift by one operation.
+                    Y = X.clone()
+                    output = model(input_ids=X, labels=Y)
+                    loss = output.loss
+                elif config.model.name == ModelTypeEnum.gpt2:
+                    logits, loss = model(X, Y)
+                else:
+                    raise ValueError(f"Unknown model type: {config.model.name}")
 
                 losses[0] += loss.item()  # summing up batch loss
                 losses[1] += 1  # count steps
@@ -224,7 +232,13 @@ def estimate_loss(model, eval_iters, config, val_dataloader, dist_training):
                 else:
                     X, Y = X.to(config.device), Y.to(config.device)
 
-                logits, loss = model(X, Y)
+                if config.model.name == ModelTypeEnum.llama_1b or config.model.name == ModelTypeEnum.llama_8b:
+                    # For Hugging Face's CausalLM, clone the input IDs to labels as the model internally handles the shift by one operation.
+                    Y = X.clone()
+                    output = model(input_ids=X, labels=Y)
+                    loss = output.loss
+                elif config.model.name == ModelTypeEnum.gpt2:
+                    logits, loss = model(X, Y)
                 losses[0] += loss.item()  # summing up batch loss
                 losses[1] += 1  # count steps
 
@@ -388,7 +402,7 @@ def main():
         config, base_seed, args.rpc_worker_rank, logger
     )
 
-    model, checkpoint = initialize_model(config.init_from, config.model, device)
+    model, checkpoint = initialize_model(config.init_from, config.model)
 
     # Synchronize initial model parameters on the master process
     if master_process:
@@ -400,9 +414,7 @@ def main():
                 f"Retrieved latest model state (version {model_version}, {data_size:.2f} MB) from parameter server"
             )
 
-            model = model.to("cpu")
             model.load_state_dict(latest_state)
-            model = model.to(device)
             checkpoint = None  # We don't need to load a checkpoint since we got the state from the parameter server
 
             print_color("Model successfully restored from parameter server state")
@@ -417,7 +429,6 @@ def main():
             else:
                 # Other workers receive the initial model from the parameter server
                 model, model_version, data_size = parameter_client.get_initial_model()
-                model = model.to(device)
                 print_color(
                     f"Received initial model (version {model_version}, {data_size:.2f} MB) from the parameter server for worker {args.rpc_worker_rank}"
                 )
@@ -455,6 +466,8 @@ def main():
             device_id=device,
             sync_module_states=True,  # sync module states across workers using parameters on rank 0
         )
+    else:
+        model = model.to(device)
 
     # Optimizer must be created after the model is wrapped with FSDP
     device_type = "cuda" if "cuda" in device else "cpu"
@@ -473,7 +486,7 @@ def main():
         out_dir=config.model.out_dir, max_checkpoints=config.max_checkpoints
     )  # manage regular checkpoints saving
     sync_checkpoint_manager = CheckpointManager(
-        out_dir=config.model.out_dir, max_checkpoints=1000000
+        out_dir=config.model.out_dir, max_checkpoints=1
     )  # manage sync checkpoints saving
 
     # Training loop
@@ -612,7 +625,7 @@ def main():
                                 checkpoint = {
                                     "model": cpu_state,
                                     "optimizer": local_optimizer.state_dict(),
-                                    "model_args": config.model.model_dump(),
+                                    "model_args": config.model.model_dump() if config.model.name == ModelTypeEnum.gpt2 else None,
                                     "iter_num": iter_num,
                                     "best_val_loss": best_val_loss,
                                     "config": config,
@@ -625,7 +638,7 @@ def main():
                             checkpoint = {
                                 "model": raw_model.state_dict(),
                                 "optimizer": local_optimizer.state_dict(),
-                                "model_args": config.model.model_dump(),
+                                "model_args": config.model.model_dump() if config.model.name == ModelTypeEnum.gpt2 else None,
                                 "iter_num": iter_num,
                                 "best_val_loss": best_val_loss,
                                 "config": config,
@@ -659,7 +672,15 @@ def main():
                     if (iter_num + 1) % config.gradient_accumulation_steps != 0
                     else nullcontext()
                 ):
-                    _, loss = model(X, Y)
+                    if config.model.name == ModelTypeEnum.gpt2:
+                        _, loss = model(X, Y)
+                    elif config.model.name == ModelTypeEnum.llama_1b or config.model.name == ModelTypeEnum.llama_8b:
+                        # For Hugging Face's CausalLM, clone the input IDs to labels as the model internally handles the shift by one operation.
+                        Y = X.clone()
+                        output = model(input_ids=X, labels=Y)
+                        loss = output.loss
+                    else:
+                        raise ValueError(f"Unknown model type: {config.model.name}")
                     loss = (
                         loss / config.gradient_accumulation_steps
                     )  # scale the loss to account for gradient accumulation
@@ -782,11 +803,9 @@ def main():
 
                         # re-establish the FSDP model
                         if master_process:
-                            model = copy.deepcopy(global_sync_model).to(
-                                device
-                            )  # copy the global_sync_model back to the model
+                            model = copy.deepcopy(global_sync_model)# copy the global_sync_model back to the model
                         else:
-                            model, _ = initialize_model("scratch", config.model, device)
+                            model, _ = initialize_model("scratch", config.model)
                         model = FSDP(
                             model,
                             sharding_strategy=model_sharding_strategy,
