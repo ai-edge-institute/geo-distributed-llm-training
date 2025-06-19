@@ -69,12 +69,8 @@ if __name__ == '__main__':
         filename = os.path.join(os.path.dirname(__file__), f'{split}.bin')
         # Use uint16 if vocab size allows, otherwise uint32
         # LLaMA 3.x models have vocab size around 128k, so we need uint32
-        if tokenizer.vocab_size <= 65535:
-            print("Using uint16")
-            dtype = np.uint16
-        else:
-            print("Using uint32")
-            dtype = np.uint32
+        print("Using uint32")
+        dtype = np.uint32
         arr = np.memmap(filename, dtype=dtype, mode='w+', shape=(arr_len,))
         total_batches = 1024
 

@@ -73,19 +73,21 @@ def init_dataloader(config, base_seed, rpc_worker_rank, logger, dataloader_worke
         train_file_path,
         config.model.block_size,
         "train",
+        logger=logger,
         shuffle=True,
         base_seed=base_seed,
         rank=rank,
         world_size=world_size,
-        logger=logger,
+        model_name=config.model.name,
     )
     val_dataset = IterableTextDataset(
         val_file_path,
         config.model.block_size,
         "val",
+        logger=logger,
         rank=rank,
         world_size=world_size,
-        logger=logger,
+        model_name=config.model.name,
     )
 
     # Create data loaders
@@ -653,14 +655,20 @@ def main():
                             if is_best:
                                 best_checkpoint_name = f"best-{curr_epoch}"
                                 print(f"saving best checkpoint to {config.model.out_dir}")
+                                start_time = time.time()
                                 checkpoint_manager.save_checkpoint(
                                     checkpoint, best_checkpoint_name, is_best=True
                                 )
+                                end_time = time.time()
+                                logger.info(f"Time taken to save best checkpoint: {end_time - start_time:.2f} seconds")
                             else:
                                 print(f"saving checkpoint to {config.model.out_dir}")
+                                start_time = time.time()
                                 checkpoint_manager.save_checkpoint(
                                     checkpoint, curr_epoch, is_best=False
                                 )
+                                end_time = time.time()
+                                logger.info(f"Time taken to save checkpoint: {end_time - start_time:.2f} seconds")
 
             if iter_num == 1 and config.eval_only:
                 break
