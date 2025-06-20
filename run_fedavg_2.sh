@@ -9,4 +9,4 @@ echo "Max Sync Rounds: $MAX_SYNC_ROUNDS"
 # echo "Telemetry Collection Endpoint: $3"
 # export OTEL_EXPORTER_OTLP_ENDPOINT=$3:4317
 # export OTEL_SERVICE_NAME="test"
-torchrun --standalone --nproc_per_node=1 -m client.train --config "client/config/openwebtext_2_fedavg.yaml" --rpc_worker_rank 2 --rpc_master_addr=localhost --disable_opentele --sync_mode "sync" --max_sync_rounds $MAX_SYNC_ROUNDS --rpc_master_port 4343
+torchrun --standalone --nproc_per_node=1 -m client.train --config "client/config/openwebtext_2_fedavg.yaml" --rpc_worker_rank 2 --rpc_master_addr=localhost --disable_opentele --sync_mode "sync" --sync_interval $SYNC_INTERVAL --max_sync_rounds $MAX_SYNC_ROUNDS --rpc_master_port 4343
