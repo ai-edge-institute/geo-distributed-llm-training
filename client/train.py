@@ -342,6 +342,7 @@ def main():
 
     # Create the output directory if it does not exist
     os.makedirs(config.model.out_dir, exist_ok=True)
+    os.makedirs(config.log_dir, exist_ok=True)
 
     # Create loggers
     logger = create_logger(config, dist_local_rank)
@@ -899,21 +900,36 @@ def main():
                     lossf *= config.gradient_accumulation_steps
                 else:
                     lossf = loss
+                
+                # Capture the max GPU memory usage
+                reserved_memory = torch.cuda.memory_reserved() / 1024**2  # Memory reserved by PyTorch caching allocator
+                allocated_memory = torch.cuda.memory_allocated() / 1024**2  # Currently allocated memory
+                max_reserved = torch.cuda.max_memory_reserved() / 1024**2  # Max reserved memory
 
                 print(
                     f"epoch {epoch:05d} "
                     f"| step {iter_num:010d} "
                     f"| loss {lossf:.4f} "
                     f"| time {dt * 1000:.2f}ms "
+                    f"| reserved memory {reserved_memory:.2f} MB"
+                    f"| allocated memory {allocated_memory:.2f} MB"
+                    f"| max reserved memory {max_reserved:.2f} MB"
                 )
                 logger.info(
                     f"epoch {epoch:05d} "
                     f"| step {iter_num:010d} "
                     f"| loss {lossf:.4f} "
                     f"| time {dt * 1000:.2f}ms "
+                    f"| reserved memory {reserved_memory:.2f} MB"
+                    f"| allocated memory {allocated_memory:.2f} MB"
+                    f"| max reserved memory {max_reserved:.2f} MB"
                 )
                 if master_process and telemetry_training_metrics:
                     telemetry_training_metrics.current_training_loss.set(lossf)
+
+                # Reset the max GPU memory usage
+                torch.cuda.reset_peak_memory_stats()
+
             iter_num += 1
 
     # Clean up gRPC client

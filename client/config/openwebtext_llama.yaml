@@ -3,7 +3,7 @@ dataset: openwebtext_llama
 
 log_dir: 'out_llama'
 max_checkpoints: 5
-eval_interval: 5000
+eval_interval: 2000
 
 model:
   name: llama_1b
