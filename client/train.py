@@ -44,6 +44,9 @@ from torch.distributed.fsdp.wrap import (
     ModuleWrapPolicy,
 )
 
+# Import distributed checkpoint utilities
+import torch.distributed.checkpoint.state_dict as dcp_state_dict
+
 from client.parameter_client import ParameterClient
 from client.utils.fsdp_utils import bfloat_support, MixedPrecisionPolicies
 
@@ -339,6 +342,8 @@ def main():
     dist_rank, dist_local_rank, dist_world_size, device, master_process = (
         setup_distributed_training(config, dist_training)
     )
+    if dist_training:
+        torch.cuda.set_device(dist_local_rank)
 
     # Create the output directory if it does not exist
     os.makedirs(config.model.out_dir, exist_ok=True)
@@ -797,45 +802,31 @@ def main():
                         if telemetry_training_metrics:
                             telemetry_training_metrics.round_trip_time.record(round_trip_duration)
 
-                        if dist_training:
+                    if dist_training:
+                        # Perform in-place update of FSDP model parameters using DCP approach
+                        start_time = time.time()
+
+                        # Use distributed checkpoint state_dict utilities for proper FSDP parameter synchronization
+                        # Based on PyTorch DCP tutorial: all ranks participate, master provides updated params
+                        if master_process:
+                            # Master process: prepare the updated parameters and set state dict
+                            dcp_state_dict.set_model_state_dict(
+                                model=model,
+                                model_state_dict=updated_params,
+                                options=dcp_state_dict.StateDictOptions(full_state_dict=True, broadcast_from_rank0=True)
+                            )
                             global_sync_model.load_state_dict(updated_params)
                             model_version = new_version
-
-                    if dist_training:
-                        # This is a last-ditch effort. We destroy the previous optimizer and FSDP instance, free up memory, and then re-establish the FSDP instance.
-                        # TODO: improve it probably with a more efficient way
-                        start_time = time.time()
-                        # free up memory of the original FSDP model
-                        del model
-                        gc.collect()
-                        torch.cuda.empty_cache()
-
-                        # re-establish the FSDP model
-                        if master_process:
-                            model = copy.deepcopy(global_sync_model)# copy the global_sync_model back to the model
                         else:
-                            model, _ = initialize_model("scratch", config.model)
-                        model = FSDP(
-                            model,
-                            sharding_strategy=model_sharding_strategy,
-                            auto_wrap_policy=wrapping_policy,
-                            mixed_precision=mp_policy,
-                            device_id=device,
-                            sync_module_states=True,  # sync module states across workers using parameters on rank 0
-                        )
-                        prev_local_optimizer_state = copy.deepcopy(
-                            local_optimizer.state_dict()
-                        )
-                        del local_optimizer
-                        gc.collect()
-                        local_optimizer = configure_optimizers(
-                            model,
-                            config.weight_decay,
-                            config.learning_rate,
-                            (config.beta1, config.beta2),
-                            device_type,
-                        )
-                        local_optimizer.load_state_dict(prev_local_optimizer_state)
+                            # Non-master processes: provide empty model state dict
+                            # DCP will handle parameter distribution automatically
+                            results = dcp_state_dict.set_model_state_dict(
+                                model=model,
+                                model_state_dict={},
+                                options=dcp_state_dict.StateDictOptions(strict=False, full_state_dict=True, broadcast_from_rank0=True)
+                            )
+                            print(results)
+                        
                         end_time = time.time()
                         model_loading_time = end_time - start_time
                     else:
@@ -846,6 +837,10 @@ def main():
                         model_version = new_version
                         end_time = time.time()
                         model_loading_time = end_time - start_time
+
+                    # Memory cleanup
+                    gc.collect()
+                    torch.cuda.empty_cache()
 
                     if master_process:
                         print_color(f"Model parameters after global sync:")
@@ -915,6 +910,34 @@ def main():
                     f"| allocated memory {allocated_memory:.2f} MB"
                     f"| max reserved memory {max_reserved:.2f} MB"
                 )
+                logger.info(
+                    f"epoch {epoch:05d} "
+                    f"| step {iter_num:010d} "
+                    f"| loss {lossf:.4f} "
+                    f"| time {dt * 1000:.2f}ms "
+                    f"| reserved memory {reserved_memory:.2f} MB"
+                    f"| allocated memory {allocated_memory:.2f} MB"
+                    f"| max reserved memory {max_reserved:.2f} MB"
+                )
+                if master_process and telemetry_training_metrics:
+                    telemetry_training_metrics.current_training_loss.set(lossf)
+
+                # Reset the max GPU memory usage
+                torch.cuda.reset_peak_memory_stats()
+            elif (iter_num + 1) % config.log_interval == 0:
+                if dist_training:
+                    # get loss as float. note: this is a CPU-GPU sync point
+                    # scale up to undo the division above, approximating the true total loss (exact would have been a sum)
+                    lossf = loss.item()
+                    lossf *= config.gradient_accumulation_steps
+                else:
+                    lossf = loss
+                
+                # Capture the max GPU memory usage
+                reserved_memory = torch.cuda.memory_reserved() / 1024**2  # Memory reserved by PyTorch caching allocator
+                allocated_memory = torch.cuda.memory_allocated() / 1024**2  # Currently allocated memory
+                max_reserved = torch.cuda.max_memory_reserved() / 1024**2  # Max reserved memory
+
                 logger.info(
                     f"epoch {epoch:05d} "
                     f"| step {iter_num:010d} "
