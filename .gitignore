@@ -191,5 +191,8 @@ test_train.py
 # Thrift
 gen-py/
 
+# generated figures
+*.png
+*.pdf
 # Claude 
 CLAUDE.md

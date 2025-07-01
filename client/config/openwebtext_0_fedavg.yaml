@@ -1,0 +1,7 @@
+batch_size: 40
+dataset: openwebtext
+
+log_dir: 'fedavg_0'
+
+model:
+  out_dir: 'fedavg_0'
