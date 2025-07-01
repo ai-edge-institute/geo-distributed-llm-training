@@ -358,7 +358,7 @@ def serve(rpc_master_port, rpc_num_workers, sync_interval, log_folder, use_low_p
 
 def main():
     args = parse_arguments()
-    args.log_folder = args.log_folder + "_" + str(args.rpc_master_port)
+    args.log_folder = args.log_folder + "-" + str(args.rpc_master_port)
     serve(args.rpc_master_port, args.rpc_num_workers, args.sync_interval, args.log_folder, args.use_low_precision)
 
 if __name__ == "__main__":

@@ -44,12 +44,15 @@ from torch.distributed.fsdp.wrap import (
     ModuleWrapPolicy,
 )
 
+# Import distributed checkpoint utilities
+import torch.distributed.checkpoint.state_dict as dcp_state_dict
+
 from client.parameter_client import ParameterClient
 from client.utils.fsdp_utils import bfloat_support, MixedPrecisionPolicies
 
 from client.utils.training_utils import get_lr, setup_distributed_training
 
-from client.utils.config import TrainingConfig, RANDOM_SEED
+from client.utils.config import TrainingConfig, RANDOM_SEED, ModelTypeEnum
 
 from client.utils.metric_utils import TelemetryExporter
 
@@ -73,19 +76,21 @@ def init_dataloader(config, base_seed, rpc_worker_rank, logger, dataloader_worke
         train_file_path,
         config.model.block_size,
         "train",
+        logger=logger,
         shuffle=True,
         base_seed=base_seed,
         rank=rank,
         world_size=world_size,
-        logger=logger,
+        model_name=config.model.name,
     )
     val_dataset = IterableTextDataset(
         val_file_path,
         config.model.block_size,
         "val",
+        logger=logger,
         rank=rank,
         world_size=world_size,
-        logger=logger,
+        model_name=config.model.name,
     )
 
     # Create data loaders
@@ -194,7 +199,15 @@ def estimate_loss(model, eval_iters, config, val_dataloader, dist_training):
                     config.device, non_blocking=True
                 )
 
-                logits, loss = model(X, Y)
+                if config.model.name == ModelTypeEnum.llama_1b or config.model.name == ModelTypeEnum.llama_8b:
+                    # For Hugging Face's CausalLM, clone the input IDs to labels as the model internally handles the shift by one operation.
+                    Y = X.clone()
+                    output = model(input_ids=X, labels=Y)
+                    loss = output.loss
+                elif config.model.name == ModelTypeEnum.gpt2:
+                    logits, loss = model(X, Y)
+                else:
+                    raise ValueError(f"Unknown model type: {config.model.name}")
 
                 losses[0] += loss.item()  # summing up batch loss
                 losses[1] += 1  # count steps
@@ -224,7 +237,13 @@ def estimate_loss(model, eval_iters, config, val_dataloader, dist_training):
                 else:
                     X, Y = X.to(config.device), Y.to(config.device)
 
-                logits, loss = model(X, Y)
+                if config.model.name == ModelTypeEnum.llama_1b or config.model.name == ModelTypeEnum.llama_8b:
+                    # For Hugging Face's CausalLM, clone the input IDs to labels as the model internally handles the shift by one operation.
+                    Y = X.clone()
+                    output = model(input_ids=X, labels=Y)
+                    loss = output.loss
+                elif config.model.name == ModelTypeEnum.gpt2:
+                    logits, loss = model(X, Y)
                 losses[0] += loss.item()  # summing up batch loss
                 losses[1] += 1  # count steps
 
@@ -326,9 +345,12 @@ def main():
     dist_rank, dist_local_rank, dist_world_size, device, master_process = (
         setup_distributed_training(config, dist_training)
     )
+    if dist_training:
+        torch.cuda.set_device(dist_local_rank)
 
     # Create the output directory if it does not exist
     os.makedirs(config.model.out_dir, exist_ok=True)
+    os.makedirs(config.log_dir, exist_ok=True)
 
     # Create loggers
     logger = create_logger(config, dist_local_rank)
@@ -391,7 +413,7 @@ def main():
         config, base_seed, args.rpc_worker_rank, logger
     )
 
-    model, checkpoint = initialize_model(config.init_from, config.model, device)
+    model, checkpoint = initialize_model(config.init_from, config.model)
 
     # Synchronize initial model parameters on the master process
     if master_process:
@@ -403,9 +425,7 @@ def main():
                 f"Retrieved latest model state (version {model_version}, {data_size:.2f} MB) from parameter server"
             )
 
-            model = model.to("cpu")
             model.load_state_dict(latest_state)
-            model = model.to(device)
             checkpoint = None  # We don't need to load a checkpoint since we got the state from the parameter server
 
             print_color("Model successfully restored from parameter server state")
@@ -420,7 +440,6 @@ def main():
             else:
                 # Other workers receive the initial model from the parameter server
                 model, model_version, data_size = parameter_client.get_initial_model()
-                model = model.to(device)
                 print_color(
                     f"Received initial model (version {model_version}, {data_size:.2f} MB) from the parameter server for worker {args.rpc_worker_rank}"
                 )
@@ -458,6 +477,8 @@ def main():
             device_id=device,
             sync_module_states=True,  # sync module states across workers using parameters on rank 0
         )
+    else:
+        model = model.to(device)
 
     # Optimizer must be created after the model is wrapped with FSDP
     device_type = "cuda" if "cuda" in device else "cpu"
@@ -476,7 +497,7 @@ def main():
         out_dir=config.model.out_dir, max_checkpoints=config.max_checkpoints
     )  # manage regular checkpoints saving
     sync_checkpoint_manager = CheckpointManager(
-        out_dir=config.model.out_dir, max_checkpoints=config.max_checkpoints
+        out_dir=config.model.out_dir, max_checkpoints=1000000
     )  # manage sync checkpoints saving
 
     # Training loop
@@ -620,7 +641,7 @@ def main():
                                 checkpoint = {
                                     "model": cpu_state,
                                     "optimizer": local_optimizer.state_dict(),
-                                    "model_args": config.model.model_dump(),
+                                    "model_args": config.model.model_dump() if config.model.name == ModelTypeEnum.gpt2 else None,
                                     "iter_num": iter_num,
                                     "best_val_loss": best_val_loss,
                                     "config": config,
@@ -633,7 +654,7 @@ def main():
                             checkpoint = {
                                 "model": raw_model.state_dict(),
                                 "optimizer": local_optimizer.state_dict(),
-                                "model_args": config.model.model_dump(),
+                                "model_args": config.model.model_dump() if config.model.name == ModelTypeEnum.gpt2 else None,
                                 "iter_num": iter_num,
                                 "best_val_loss": best_val_loss,
                                 "config": config,
@@ -648,14 +669,20 @@ def main():
                             if is_best:
                                 best_checkpoint_name = f"best-{curr_epoch}"
                                 print(f"saving best checkpoint to {config.model.out_dir}")
+                                start_time = time.time()
                                 checkpoint_manager.save_checkpoint(
                                     checkpoint, best_checkpoint_name, is_best=True
                                 )
+                                end_time = time.time()
+                                logger.info(f"Time taken to save best checkpoint: {end_time - start_time:.2f} seconds")
                             else:
                                 print(f"saving checkpoint to {config.model.out_dir}")
+                                start_time = time.time()
                                 checkpoint_manager.save_checkpoint(
                                     checkpoint, curr_epoch, is_best=False
                                 )
+                                end_time = time.time()
+                                logger.info(f"Time taken to save checkpoint: {end_time - start_time:.2f} seconds")
 
             if iter_num == 1 and config.eval_only:
                 break
@@ -667,7 +694,15 @@ def main():
                     if (iter_num + 1) % config.gradient_accumulation_steps != 0
                     else nullcontext()
                 ):
-                    _, loss = model(X, Y)
+                    if config.model.name == ModelTypeEnum.gpt2:
+                        _, loss = model(X, Y)
+                    elif config.model.name == ModelTypeEnum.llama_1b or config.model.name == ModelTypeEnum.llama_8b:
+                        # For Hugging Face's CausalLM, clone the input IDs to labels as the model internally handles the shift by one operation.
+                        Y = X.clone()
+                        output = model(input_ids=X, labels=Y)
+                        loss = output.loss
+                    else:
+                        raise ValueError(f"Unknown model type: {config.model.name}")
                     loss = (
                         loss / config.gradient_accumulation_steps
                     )  # scale the loss to account for gradient accumulation
@@ -782,47 +817,31 @@ def main():
                         if telemetry_training_metrics:
                             telemetry_training_metrics.round_trip_time.record(round_trip_duration)
 
-                        if dist_training:
+                    if dist_training:
+                        # Perform in-place update of FSDP model parameters using DCP approach
+                        start_time = time.time()
+
+                        # Use distributed checkpoint state_dict utilities for proper FSDP parameter synchronization
+                        # Based on PyTorch DCP tutorial: all ranks participate, master provides updated params
+                        if master_process:
+                            # Master process: prepare the updated parameters and set state dict
+                            dcp_state_dict.set_model_state_dict(
+                                model=model,
+                                model_state_dict=updated_params,
+                                options=dcp_state_dict.StateDictOptions(full_state_dict=True, broadcast_from_rank0=True)
+                            )
                             global_sync_model.load_state_dict(updated_params)
                             model_version = new_version
-
-                    if dist_training:
-                        # This is a last-ditch effort. We destroy the previous optimizer and FSDP instance, free up memory, and then re-establish the FSDP instance.
-                        # TODO: improve it probably with a more efficient way
-                        start_time = time.time()
-                        # free up memory of the original FSDP model
-                        del model
-                        gc.collect()
-                        torch.cuda.empty_cache()
-
-                        # re-establish the FSDP model
-                        if master_process:
-                            model = copy.deepcopy(global_sync_model).to(
-                                device
-                            )  # copy the global_sync_model back to the model
                         else:
-                            model, _ = initialize_model("scratch", config.model, device)
-                        model = FSDP(
-                            model,
-                            sharding_strategy=model_sharding_strategy,
-                            auto_wrap_policy=wrapping_policy,
-                            mixed_precision=mp_policy,
-                            device_id=device,
-                            sync_module_states=True,  # sync module states across workers using parameters on rank 0
-                        )
-                        prev_local_optimizer_state = copy.deepcopy(
-                            local_optimizer.state_dict()
-                        )
-                        del local_optimizer
-                        gc.collect()
-                        local_optimizer = configure_optimizers(
-                            model,
-                            config.weight_decay,
-                            config.learning_rate,
-                            (config.beta1, config.beta2),
-                            device_type,
-                        )
-                        local_optimizer.load_state_dict(prev_local_optimizer_state)
+                            # Non-master processes: provide empty model state dict
+                            # DCP will handle parameter distribution automatically
+                            results = dcp_state_dict.set_model_state_dict(
+                                model=model,
+                                model_state_dict={},
+                                options=dcp_state_dict.StateDictOptions(strict=False, full_state_dict=True, broadcast_from_rank0=True)
+                            )
+                            print(results)
+                        
                         end_time = time.time()
                         model_loading_time = end_time - start_time
                     else:
@@ -833,6 +852,10 @@ def main():
                         model_version = new_version
                         end_time = time.time()
                         model_loading_time = end_time - start_time
+
+                    # Memory cleanup
+                    gc.collect()
+                    torch.cuda.empty_cache()
 
                     if master_process:
                         print_color(f"Model parameters after global sync:")
@@ -892,21 +915,69 @@ def main():
                     lossf *= config.gradient_accumulation_steps
                 else:
                     lossf = loss
+                
+                # Capture the max GPU memory usage
+                reserved_memory = torch.cuda.memory_reserved() / 1024**2  # Memory reserved by PyTorch caching allocator
+                allocated_memory = torch.cuda.memory_allocated() / 1024**2  # Currently allocated memory
+                peak_allocated = torch.cuda.max_memory_allocated() / 1024**2  # Peak allocated memory
+                max_reserved = torch.cuda.max_memory_reserved() / 1024**2  # Max reserved memory
 
                 print(
                     f"epoch {epoch:05d} "
                     f"| step {iter_num:010d} "
                     f"| loss {lossf:.4f} "
                     f"| time {dt * 1000:.2f}ms "
+                    f"| reserved memory {reserved_memory:.2f} MB"
+                    f"| allocated memory {allocated_memory:.2f} MB"
+                    f"| peak allocated memory {peak_allocated:.2f} MB"
+                    f"| max reserved memory {max_reserved:.2f} MB"
                 )
                 logger.info(
                     f"epoch {epoch:05d} "
                     f"| step {iter_num:010d} "
                     f"| loss {lossf:.4f} "
                     f"| time {dt * 1000:.2f}ms "
+                    f"| reserved memory {reserved_memory:.2f} MB"
+                    f"| allocated memory {allocated_memory:.2f} MB"
+                    f"| peak allocated memory {peak_allocated:.2f} MB"
+                    f"| max reserved memory {max_reserved:.2f} MB"
                 )
                 if master_process and telemetry_training_metrics:
                     telemetry_training_metrics.current_training_loss.set(lossf)
+
+                # Reset the max GPU memory usage
+                torch.cuda.reset_peak_memory_stats()
+            elif (iter_num + 1) % config.log_interval == 0:
+                if dist_training:
+                    # get loss as float. note: this is a CPU-GPU sync point
+                    # scale up to undo the division above, approximating the true total loss (exact would have been a sum)
+                    lossf = loss.item()
+                    lossf *= config.gradient_accumulation_steps
+                else:
+                    lossf = loss
+                
+                # Capture the max GPU memory usage
+                reserved_memory = torch.cuda.memory_reserved() / 1024**2  # Memory reserved by PyTorch caching allocator
+                allocated_memory = torch.cuda.memory_allocated() / 1024**2  # Currently allocated memory
+                peak_allocated = torch.cuda.max_memory_allocated() / 1024**2  # Peak allocated memory
+                max_reserved = torch.cuda.max_memory_reserved() / 1024**2  # Max reserved memory
+
+                logger.info(
+                    f"epoch {epoch:05d} "
+                    f"| step {iter_num:010d} "
+                    f"| loss {lossf:.4f} "
+                    f"| time {dt * 1000:.2f}ms "
+                    f"| reserved memory {reserved_memory:.2f} MB"
+                    f"| allocated memory {allocated_memory:.2f} MB"
+                    f"| peak allocated memory {peak_allocated:.2f} MB"
+                    f"| max reserved memory {max_reserved:.2f} MB"
+                )
+                if master_process and telemetry_training_metrics:
+                    telemetry_training_metrics.current_training_loss.set(lossf)
+
+                # Reset the max GPU memory usage
+                torch.cuda.reset_peak_memory_stats()
+
             iter_num += 1
 
     # Clean up gRPC client

@@ -8,6 +8,8 @@ import torch
 class CheckpointManager:
     def __init__(self, out_dir, max_checkpoints):
         self.out_dir = out_dir
+        os.makedirs(out_dir, exist_ok=True)
+        print(f"Checkpoint directory: {out_dir}")
         self.max_checkpoints = max_checkpoints
         self.recent_checkpoints = []
         self.best_checkpoints = []

@@ -7,65 +7,108 @@ import math
 sys.path.append('../')
 from client.utils.utils import print_color
 
+from transformers import LlamaConfig
+
 from client.model.gpt2 import GPT
 from client.model.gpt2 import GPTConfig
+from client.model.llama import Llama
 
-from client.utils.config import TrainingConfig, ModelConfig
+from client.utils.config import TrainingConfig, ModelConfig, InitFromEnum, ModelTypeEnum
 
 import random
 import numpy as np
+import time
 
 def seed_everything(seed):
     torch.manual_seed(seed)
     random.seed(seed)
     np.random.seed(seed)
 
-def initialize_model(init_from, model_config: ModelConfig, device, print_info=False):
+def initialize_model(init_from, model_config: ModelConfig, print_info=False):
     model_args = model_config.dict()
     out_dir = model_config.out_dir
-    if init_from == 'scratch':
-        print_color("Initializing a new model from scratch", 'yellow') if print_info else None
-        if model_args['vocab_size'] is None:
-            print("defaulting to vocab_size of GPT-2 to 50304 (50257 rounded up for efficiency)") if print_info else None
-            model_args['vocab_size'] = 50304
-        gptconf = GPTConfig(**model_args) # Update the model configuration based on the provided arguments
-        model = GPT(gptconf)
-    elif init_from == 'resume':
-        print_color(f"Resuming training from {out_dir}", 'yellow') if print_info else None
-        ckpt_path = os.path.join(out_dir, 'ckpt.pt')
-        checkpoint = torch.load(ckpt_path, map_location=device, weights_only=False)
-        checkpoint_model_args = checkpoint['model_args']
-        # force these config attributes to be equal otherwise we can't even resume training
-        # the rest of the attributes (e.g. dropout) can stay as desired from command line
-        for k in ['n_layer', 'n_head', 'n_embd', 'block_size', 'bias', 'vocab_size']:
-            model_args[k] = checkpoint_model_args[k]
-        gptconf = GPTConfig(**model_args)
-        model = GPT(gptconf)
-        state_dict = checkpoint['model']
-        # fix the keys of the state dictionary :(
-        # honestly no idea how checkpoints sometimes get this prefix, have to debug more
-        unwanted_prefix = '_orig_mod.'
-        for k, v in list(state_dict.items()):
-            if k.startswith(unwanted_prefix):
-                state_dict[k[len(unwanted_prefix):]] = state_dict.pop(k)
-        model.load_state_dict(state_dict)
-    elif init_from.startswith('gpt2'):
-        print_color(f"Initializing from OpenAI GPT-2 weights: {init_from}", 'yellow') if print_info else None
-        override_args = dict(dropout=model_args['dropout'])
-        model = GPT.from_pretrained(init_from, override_args)
-        # read off the created config params, so we can store them into checkpoint correctly
-        for k in ['n_layer', 'n_head', 'n_embd', 'block_size', 'bias', 'vocab_size']:
-            model_args[k] = getattr(model.config, k)
+    if init_from == InitFromEnum.scratch:
+        if model_config.name == ModelTypeEnum.gpt2:
+            print_color("Initializing a new model from scratch", 'yellow') if print_info else None
+            if model_args['vocab_size'] is None:
+                print("defaulting to vocab_size of GPT-2 to 50304 (50257 rounded up for efficiency)") if print_info else None
+                model_args['vocab_size'] = 50304
+            gptconf = GPTConfig(**model_args) # Update the model configuration based on the provided arguments
+            model = GPT(gptconf)
+        elif model_config.name == ModelTypeEnum.llama_1b:
+            print_color("Initializing a new model from scratch", 'yellow') if print_info else None
+            config = LlamaConfig.from_pretrained("meta-llama/Llama-3.2-1B")
+            print_color(f"Starting to initialize LLaMA model from scratch", 'yellow') if print_info else None
+            loading_start_time = time.time()
+            model = Llama(config)
+            loading_end_time = time.time()
+            print_color(f"LLaMA model loaded in {loading_end_time - loading_start_time} seconds", 'yellow')
+        elif model_config.name == ModelTypeEnum.llama_8b:
+            print_color("Initializing a new model from scratch", 'yellow') if print_info else None
+            config = LlamaConfig.from_pretrained("meta-llama/Llama-3.1-8B")
+            print_color(f"Starting to initialize LLaMA model from scratch", 'yellow') if print_info else None
+            loading_start_time = time.time()
+            model = Llama(config)
+            loading_end_time = time.time()
+            print_color(f"LLaMA model loaded in {loading_end_time - loading_start_time} seconds", 'yellow')
+        else:
+            raise NotImplementedError(f"Unknown model type: {model_config.name}")
+    elif init_from == InitFromEnum.resume:
+        if model_config.name == ModelTypeEnum.gpt2:
+            print_color(f"Resuming training from {out_dir}", 'yellow')
+            ckpt_path = os.path.join(out_dir, 'ckpt.pt')
+            checkpoint = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+            checkpoint_model_args = checkpoint['model_args']
+            # force these config attributes to be equal otherwise we can't even resume training
+            # the rest of the attributes (e.g. dropout) can stay as desired from command line
+            for k in ['n_layer', 'n_head', 'n_embd', 'block_size', 'bias', 'vocab_size']:
+                model_args[k] = checkpoint_model_args[k]
+            gptconf = GPTConfig(**model_args)
+            model = GPT(gptconf)
+            state_dict = checkpoint['model']
+            # fix the keys of the state dictionary :(
+            # honestly no idea how checkpoints sometimes get this prefix, have to debug more
+            unwanted_prefix = '_orig_mod.'
+            for k, v in list(state_dict.items()):
+                if k.startswith(unwanted_prefix):
+                    state_dict[k[len(unwanted_prefix):]] = state_dict.pop(k)
+            model.load_state_dict(state_dict)
+        elif model_config.name == ModelTypeEnum.llama_1b or model_config.name == ModelTypeEnum.llama_8b:
+            print_color(f"Resuming training from {out_dir}", 'yellow')
+            ckpt_path = os.path.join(out_dir, 'ckpt.pt')
+            checkpoint = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+            if model_config.name == ModelTypeEnum.llama_1b:
+                config = LlamaConfig.from_pretrained("meta-llama/Llama-3.2-1B")
+            elif model_config.name == ModelTypeEnum.llama_8b:
+                config = LlamaConfig.from_pretrained("meta-llama/Llama-3.1-8B")
+            model = Llama(config)
+            model.load_state_dict(checkpoint['model'])
+        else:
+            raise NotImplementedError(f"Unknown model type: {model_config.name}")
+    elif init_from == InitFromEnum.pretrain:
+        if model_config.name == ModelTypeEnum.gpt2:
+            print_color(f"Initializing from OpenAI GPT-2 weights: {init_from}", 'yellow') if print_info else None
+            override_args = dict(dropout=model_args['dropout'])
+            model = GPT.from_pretrained(init_from, override_args)
+            # read off the created config params, so we can store them into checkpoint correctly
+            for k in ['n_layer', 'n_head', 'n_embd', 'block_size', 'bias', 'vocab_size']:
+                model_args[k] = getattr(model.config, k)
+        elif model_config.name == ModelTypeEnum.llama_1b or model_config.name == ModelTypeEnum.llama_8b:
+            print_color(f"Initializing from Meta AI's LLaMA weights: {init_from}", 'yellow') if print_info else None
+            # TODO: Implement LLaMA initialization from Meta AI's weights
+            raise NotImplementedError(f"LLaMA initialization from Meta AI's weights is not implemented yet")
+        else:
+            raise NotImplementedError(f"Unknown model type: {model_config.name}")
     else:
         raise ValueError("Unknown value for init_from")
-    # crop down the bock size (i.e., context length) if necessary
-    block_size = model_args['block_size']
-    if block_size < model.config.block_size:
-        model.crop_block_size(block_size)
-        model_args['block_size'] = block_size
-    model.to(device)
+    if model_config.name == ModelTypeEnum.gpt2:
+        # crop down the bock size (i.e., context length) if necessary
+        block_size = model_args['block_size']
+        if block_size < model.config.block_size:
+            model.crop_block_size(block_size)
+            model_args['block_size'] = block_size
 
-    return model, checkpoint if init_from == 'resume' else None
+    return model, checkpoint if init_from == InitFromEnum.resume else None
 
 def print_layer_params(model, rpc_worker_rank, logger, layer_idx=1, log_only=False):
     """

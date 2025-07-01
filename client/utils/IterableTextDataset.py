@@ -3,15 +3,31 @@ import math
 import time
 
 from client.utils.utils import print_color
+from client.utils.config import ModelTypeEnum
 
 import torch
 
 from torch.utils.data import IterableDataset
 
 class IterableTextDataset(IterableDataset):
-    def __init__(self, file_path, block_size, dataset_description, logger, shuffle=False, base_seed=0, rank=-1, world_size=-1):
+    def __init__(self, file_path, block_size, dataset_description, logger, model_name, shuffle=False, base_seed=0, rank=-1, world_size=-1):
         self.block_size = block_size
-        self.data = np.memmap(file_path, dtype=np.uint16, mode='r')
+        
+        # Determine dtype based on model type
+        if model_name == ModelTypeEnum.llama_1b or model_name == ModelTypeEnum.llama_8b:
+            # LLaMA models have large vocab size (~128k), need uint32
+            dtype = np.uint32
+            print_color(f"Using uint32 for LLaMA model: {model_name}", 'yellow')
+            logger.info(f"Using uint32 for LLaMA model: {model_name}")
+        elif model_name == ModelTypeEnum.gpt2:
+            # GPT models have smaller vocab size (~50k), use uint16
+            dtype = np.uint16
+            print_color(f"Using uint16 for GPT model: {model_name}", 'yellow')
+            logger.info(f"Using uint16 for GPT model: {model_name}")
+        else:
+            raise ValueError(f"Unsupported model type: {model_name}")
+        
+        self.data = np.memmap(file_path, dtype=dtype, mode='r')
         self.shuffle = shuffle
         self.base_seed = base_seed
         self.rng = np.random.default_rng(self.base_seed)

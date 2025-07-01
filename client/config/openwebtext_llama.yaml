@@ -1,0 +1,11 @@
+batch_size: 1
+dataset: openwebtext_llama
+
+log_dir: 'out_llama'
+max_checkpoints: 5
+eval_interval: 2000
+
+model:
+  name: llama_1b
+  out_dir: 'out_llama'
+  block_size: 1024

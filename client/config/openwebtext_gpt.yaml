@@ -1,5 +1,5 @@
 batch_size: 20  # set for the 3090s
-dataset: openwebtext
+dataset: openwebtext_gpt
 
 log_dir: 'out'
 
