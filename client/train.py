@@ -899,6 +899,7 @@ def main():
                 # Capture the max GPU memory usage
                 reserved_memory = torch.cuda.memory_reserved() / 1024**2  # Memory reserved by PyTorch caching allocator
                 allocated_memory = torch.cuda.memory_allocated() / 1024**2  # Currently allocated memory
+                peak_allocated = torch.cuda.max_memory_allocated() / 1024**2  # Peak allocated memory
                 max_reserved = torch.cuda.max_memory_reserved() / 1024**2  # Max reserved memory
 
                 print(
@@ -908,6 +909,7 @@ def main():
                     f"| time {dt * 1000:.2f}ms "
                     f"| reserved memory {reserved_memory:.2f} MB"
                     f"| allocated memory {allocated_memory:.2f} MB"
+                    f"| peak allocated memory {peak_allocated:.2f} MB"
                     f"| max reserved memory {max_reserved:.2f} MB"
                 )
                 logger.info(
@@ -917,6 +919,7 @@ def main():
                     f"| time {dt * 1000:.2f}ms "
                     f"| reserved memory {reserved_memory:.2f} MB"
                     f"| allocated memory {allocated_memory:.2f} MB"
+                    f"| peak allocated memory {peak_allocated:.2f} MB"
                     f"| max reserved memory {max_reserved:.2f} MB"
                 )
                 if master_process and telemetry_training_metrics:
@@ -936,6 +939,7 @@ def main():
                 # Capture the max GPU memory usage
                 reserved_memory = torch.cuda.memory_reserved() / 1024**2  # Memory reserved by PyTorch caching allocator
                 allocated_memory = torch.cuda.memory_allocated() / 1024**2  # Currently allocated memory
+                peak_allocated = torch.cuda.max_memory_allocated() / 1024**2  # Peak allocated memory
                 max_reserved = torch.cuda.max_memory_reserved() / 1024**2  # Max reserved memory
 
                 logger.info(
@@ -945,6 +949,7 @@ def main():
                     f"| time {dt * 1000:.2f}ms "
                     f"| reserved memory {reserved_memory:.2f} MB"
                     f"| allocated memory {allocated_memory:.2f} MB"
+                    f"| peak allocated memory {peak_allocated:.2f} MB"
                     f"| max reserved memory {max_reserved:.2f} MB"
                 )
                 if master_process and telemetry_training_metrics:
