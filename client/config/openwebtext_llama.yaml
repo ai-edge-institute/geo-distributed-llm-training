@@ -3,6 +3,7 @@ dataset: openwebtext_llama
 
 log_dir: 'out_llama'
 max_checkpoints: 5
+max_sync_checkpoints: 1000
 eval_interval: 2000
 
 model:

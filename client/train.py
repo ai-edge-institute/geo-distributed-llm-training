@@ -497,7 +497,7 @@ def main():
         out_dir=config.model.out_dir, max_checkpoints=config.max_checkpoints
     )  # manage regular checkpoints saving
     sync_checkpoint_manager = CheckpointManager(
-        out_dir=config.model.out_dir, max_checkpoints=1000000
+        out_dir=config.model.out_dir, max_checkpoints=config.max_sync_checkpoints
     )  # manage sync checkpoints saving
 
     # Training loop

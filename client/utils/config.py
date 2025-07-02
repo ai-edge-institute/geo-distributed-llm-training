@@ -47,6 +47,7 @@ class TrainingConfig(BaseModel):
     gradient_accumulation_steps: int = Field(1, description="Steps for gradient accumulation")
     always_save_checkpoint: bool = Field(True, description="Always save checkpoint flag")
     max_checkpoints: int = Field(10, description="Maximum number of checkpoints to save")
+    max_sync_checkpoints: int = Field(100, description="Maximum number of sync checkpoints to save")
     wandb_log: bool = Field(True, description="Log to Weights & Biases")
     wandb_project: str = Field("shakespeare-char", description="Weights & Biases project name")
     wandb_run_name: str = Field("mini-gpt", description="Weights & Biases run name")
