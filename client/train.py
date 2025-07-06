@@ -7,6 +7,8 @@ from contextlib import nullcontext
 import logging
 from tqdm import tqdm
 import threading
+import os
+from client.utils.ravan_integration import create_ravan_config, apply_ravan_to_model, print_ravan_parameters, validate_ravan_setup
 
 from client.utils.utils import (
     print_color,
@@ -408,26 +410,66 @@ def main():
 
     model, checkpoint = initialize_model(config.init_from, config.model, device, training_task=config.task)
         
-    #####################################################################    
-    # Define the LoRA configuration
-    lora_config = LoraConfig(
-        r=8,  # Low-rank dimension
-        lora_alpha=32,  # Scaling factor #8? 
-        lora_dropout=0.1,  # Dropout probability
-        target_modules=['attn.c_attn', 'attn.c_proj', 'mlp.c_fc', 'mlp.c_proj'],  # Target layers to apply LoRA
-    )
-    
-    # Wrap GPT model with PEFT
-    model = get_peft_model(model, lora_config)
+#####################################################################    
+# Adaptive Method Selection - Support both LoRA and RAVAN
+
+
+    adaptation_method = os.getenv('ADAPTATION_METHOD', 'lora')  # Default to LoRA
+    print_color(f"Using adaptation method: {adaptation_method}", "yellow")
+
+    if adaptation_method.lower() == 'ravan':
+        # RAVAN Configuration with same hyperparameters as original LoRA
+        ravan_config = create_ravan_config(
+            rank=8,  # Same as original LoRA r
+            lora_alpha=32,  # Same as original LoRA alpha  
+            lora_dropout=0.1,  # Same as original LoRA dropout
+            num_heads=4,  # RAVAN-specific: number of heads
+            b_var=0.0,  # RAVAN-specific: B matrix variance
+            r_var=0.02,  # RAVAN-specific: R matrix variance  
+            a_var=0.02,  # RAVAN-specific: A matrix variance
+            init_scheme="random_normal",  # RAVAN-specific: initialization
+            target_modules=['attn.c_attn', 'attn.c_proj', 'mlp.c_fc', 'mlp.c_proj']
+        )
+        
+        # Apply RAVAN to the model
+        model = apply_ravan_to_model(model, ravan_config)
+        
+        # Validate RAVAN setup
+        if not validate_ravan_setup(model):
+            raise RuntimeError("RAVAN setup validation failed")
+        
+        # Print RAVAN parameter information
+        print_ravan_parameters(model)
+        
+    elif adaptation_method.lower() == 'lora':
+        # Original LoRA Configuration (keep exactly as before)
+        from peft import LoraConfig, get_peft_model
+        
+        lora_config = LoraConfig(
+            r=8,  # Low-rank dimension
+            lora_alpha=32,  # Scaling factor
+            lora_dropout=0.1,  # Dropout probability
+            target_modules=['attn.c_attn', 'attn.c_proj', 'mlp.c_fc', 'mlp.c_proj'],  # Target layers
+        )
+        
+        # Wrap GPT model with PEFT
+        model = get_peft_model(model, lora_config)
+        
+        # Print trainable parameters for LoRA
+        model.print_trainable_parameters()
+        
+    else:
+        raise ValueError(f"Unknown adaptation method: {adaptation_method}")
+
+    # Handle question answering task specifics (same for both methods)
     if config.task == FineTuningTask.QUESTION_ANSWERING:
         for name, param in model.named_parameters():
             if 'qa_output' in name:
-                # Because this layer is not pretrained, we need to allow it to be trainable along with the lora adapter layers
                 print_color(f"{name}: Before setting requires_grad = {param.requires_grad}", 'yellow')
                 param.requires_grad = True  
                 print_color(f"{name}: After setting requires_grad = {param.requires_grad}", 'yellow')
-    
-    #####################################################################
+
+#####################################################################
 
     # Synchronize initial model parameters on the master process
     if master_process:

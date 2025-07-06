@@ -52,13 +52,13 @@ def initialize_model(init_from, model_config: ModelConfig, device, training_task
                 if k.startswith(unwanted_prefix):
                     state_dict[k[len(unwanted_prefix):]] = state_dict.pop(k)
             model.load_state_dict(state_dict)
-        elif init_from.startswith('gpt2'):
+        elif (hasattr(init_from, "value") and init_from.value.startswith('gpt2')) or str(init_from).startswith('gpt2'):
             print_color(f"Initializing from OpenAI GPT-2 weights: {init_from}", 'yellow') if print_info else None
             override_args = dict(dropout=model_args['dropout'])
-            model = GPT.from_pretrained(init_from, override_args)
+            model = GPT.from_pretrained(init_from.value, override_args)
             # read off the created config params, so we can store them into checkpoint correctly
             for k in ['n_layer', 'n_head', 'n_embd', 'block_size', 'bias', 'vocab_size']:
-                model_args[k] = getattr(model.config, k)
+                model_args[k] = model.config[k] if isinstance(model.config, dict) else getattr(model.config, k)
         else:
             raise ValueError("Unknown value for init_from")
         # crop down the bock size (i.e., context length) if necessary
