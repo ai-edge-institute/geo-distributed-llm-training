@@ -265,7 +265,7 @@ def create_logger(config: TrainingConfig, dist_local_rank):
     logger = logging.getLogger(f"Training Log")
     logger.setLevel(logging.INFO)  # Set to INFO to avoid logging debug-level messages
     file_handler = logging.FileHandler(
-        f"{log_dir}/{model_name}-{dist_local_rank}.log", mode="w"
+        f"{log_dir}/{model_name}-{dist_local_rank}-{time.strftime('%Y%m%d-%H%M%S')}.log", mode="w"
     )
     formatter = logging.Formatter("%(asctime)s - %(levelname)s - %(message)s")
     file_handler.setFormatter(formatter)
@@ -279,7 +279,7 @@ def create_gpu_logger(config: TrainingConfig, dist_local_rank):
     logger = logging.getLogger(f"GPU Utilization Log")
     logger.setLevel(logging.INFO)
     file_handler = logging.FileHandler(
-        f"{log_dir}/{model_name}-gpu_utilization-{dist_local_rank}.log", mode="w"
+        f"{log_dir}/{model_name}-gpu_utilization-{dist_local_rank}-{time.strftime('%Y%m%d-%H%M%S')}.log", mode="w"
     )
     formatter = logging.Formatter("%(asctime)s - GPU Utilization: %(message)s")
     file_handler.setFormatter(formatter)

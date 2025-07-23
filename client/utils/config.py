@@ -8,7 +8,7 @@ import torch
 
 RANDOM_SEED = 4096  # Random seed for initializing the model
 GRPC_CHUNK_SIZE = 64 * 1024  # 64 KiB, as suggested by grpc documentation
-MAX_RETRY_ATTEMPTS = 15  # Maximum number of retry attempts for RPC calls
+MAX_RETRY_ATTEMPTS = 1  # Maximum number of retry attempts for RPC calls
 
 class BackendEnum(str, Enum):
     nccl = "nccl"
