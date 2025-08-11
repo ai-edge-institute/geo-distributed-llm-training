@@ -1,62 +1,38 @@
-# Python
-__pycache__/
-*.py[cod]
-*$py.class
-*.so
-.Python
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-lib/
+# Local Python environment & scripts
 lib64/
-parts/
-sdist/
-var/
-wheels/
-*.egg-info/
-.installed.cfg
-*.egg
+pip-selfcheck.json
+pyvenv.cfg
 
-# Virtual environments
+# Virtual environment activation scripts
+activate
+activate.csh
+activate.fish
+
+# Build or install helper scripts
+easy_install
+easy_install-3.6
+f2py
+f2py3
+f2py3.6
+huggingface-cli
+pip
+pip3
+pip3.6
+
+# Onnx / conversion tools (generated locally)
+convert-onnx-to-caffe2
+convert-caffe2-to-onnx
+
+# Local binary folders
+bin/
+Scripts/
+
 venv/
-venv_*/
+.venv/
 env/
-ENV/
-
-# Training outputs
-out/
-logs/
-results/
-*.log
-*.pt
-*.pth
-checkpoints/
-
-# Data files
-*.bin
-*.pkl
-*.h5
-*.hdf5
-
-# IDE
-.vscode/
-.idea/
-*.swp
-*.swo
-*~
-
-# OS
-.DS_Store
-Thumbs.db
-
-# Jupyter
-.ipynb_checkpoints/
-
-# Weights & Biases
-wandb/
-
-# CUDA cache
-.nv/
+.env/
+*/lib/
+*/lib64/
+bin/
+Scripts/
+venv*/
