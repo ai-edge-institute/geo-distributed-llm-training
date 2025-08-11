@@ -56,8 +56,8 @@ def init_dataloader(config):
         val_file_path = os.path.join(data_dir, f"val_{config['model']}.bin")
 
         # Create datasets
-        train_dataset = torch.load(train_file_path)
-        val_dataset = torch.load(val_file_path)
+        train_dataset = torch.load(train_file_path, weights_only=False)
+        val_dataset = torch.load(val_file_path, weights_only=False)
     else:
         raise ValueError(f"Task {config['task']} not supported")
 
@@ -523,7 +523,7 @@ def main():
                 
 
                 updated_params_buffer.seek(0)
-                updated_params = torch.load(updated_params_buffer)
+                updated_params = torch.load(updated_params_buffer, weights_only=False)
 
                
                 # Update all parameters with requires_grad=True in the model
