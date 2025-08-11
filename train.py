@@ -305,7 +305,7 @@ def main():
             model_buffer.write(response.model_chunk)
     
         model_buffer.seek(0)
-        model = torch.load(model_buffer)
+        model = torch.load(model_buffer, weights_only=False)
         model = model.to(device)
 
     print_color(f"Model initialized and synchronized for worker {rpc_worker_rank}")

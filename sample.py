@@ -72,7 +72,7 @@ if config['init_from'] == 'resume':
         if ckpt_path is None:
             raise ValueError(f"No .pt files found in the directory: {config['checkpoint_folder']}")
     print_color(f"Loading checkpoint from {ckpt_path}...", 'yellow')
-    checkpoint = torch.load(ckpt_path, map_location=config['device'])
+    checkpoint = torch.load(ckpt_path, map_location=config['device'], weights_only=False)
 
     gptconf = GPTConfig(**checkpoint['model_args'])
     model = GPT(gptconf)

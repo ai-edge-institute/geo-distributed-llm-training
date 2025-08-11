@@ -45,7 +45,7 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             buffer.write(request.gradient_chunk)
         
         buffer.seek(0)
-        grads = torch.load(buffer)
+        grads = torch.load(buffer, weights_only=False)
 
         with self.grad_condition:
             while self.phase != Phase.RECEIVING:
@@ -124,7 +124,7 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
                 buffer.write(request.model_chunk)
             
             buffer.seek(0)
-            self.model = torch.load(buffer, map_location='cpu')
+            self.model = torch.load(buffer, map_location='cpu', weights_only=False)
             self.optimizer = torch.optim.SGD(self.model.parameters(), lr=1.0)   # We are simply applying the gradients directly to the model
             print("Received initial model and initialized optimizer on Parameter Server")
             

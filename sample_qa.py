@@ -28,7 +28,7 @@ def load_model_with_lora(checkpoint_path):
     # Load the model with PEFT
     model = get_peft_model(base_model, lora_config)
 
-    checkpoint = torch.load(checkpoint_path)
+    checkpoint = torch.load(checkpoint_path, weights_only=False)
     state_dict = checkpoint['model']
     model.load_state_dict(state_dict)
 
