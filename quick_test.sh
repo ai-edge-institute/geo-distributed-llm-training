@@ -1,217 +1,298 @@
-#!/bin/bash
-# quick_test.sh - Fast LoRA vs RAVAN comparison for initial testing
+#!/usr/bin/env bash
+set -euo pipefail
 
-# IMPORTANT: Update these paths for your setup
-export CONFIG_FILE="client/config/quick_test_config.yaml"  # Use the quick config
-export RPC_MASTER_ADDR="localhost"  # Change if needed
-export RPC_MASTER_PORT=4242
-export RPC_NUM_WORKERS=1
-export RPC_WORKER_RANK=0
+# Live progress training script - shows real-time training progress
 
-# Create results directory
-TIMESTAMP=$(date +%Y%m%d_%H%M%S)
-RESULTS_DIR="results/quick_test_${TIMESTAMP}"
-mkdir -p "$RESULTS_DIR"
+# Find repo root
+if command -v git >/dev/null 2>&1 && git rev-parse --show-toplevel >/dev/null 2>&1; then
+  REPO_ROOT="$(git rev-parse --show-toplevel)"
+else
+  SCRIPT_PATH="${BASH_SOURCE[0]:-$0}"
+  REPO_ROOT="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
+fi
 
-echo "=========================================="
-echo "Quick LoRA vs RAVAN Test (3 epochs)"
-echo "=========================================="
-echo "Results will be saved in: $RESULTS_DIR"
+cd "$REPO_ROOT"
+echo "Repo root: $PWD"
+
+# Configuration for single GPU
+export PYTHONPATH="$PWD:${PYTHONPATH:-}"
+export OTEL_SDK_DISABLED=true
+
+NUM_WORKERS=1  # Single worker for single GPU
+NUM_EPOCHS=3
+SYNC_INTERVAL=60
+
+CONFIG_FILE="client/config/question_answering.yaml"
+TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
+BASE_RESULTS="results/live_progress_compare_${TIMESTAMP}"
+mkdir -p "$BASE_RESULTS"
+
+echo "=== Live Progress RAVAN vs LoRA Comparison ==="
+echo "Workers: $NUM_WORKERS (single GPU mode)"
+echo "Epochs: $NUM_EPOCHS"
+echo "Results dir: $BASE_RESULTS"
+echo "You'll see live training progress with step numbers and losses!"
 echo ""
 
-# Function to run quick experiment
-run_quick_experiment() {
-    local method=$1
-    local log_file="$RESULTS_DIR/${method}_quick_test.log"
-    
-    echo "Testing $method (3 epochs)..."
-    echo "Log file: $log_file"
-    
-    export ADAPTATION_METHOD=$method
-    
-    # Run training with timeout to prevent hanging
-    timeout 60m python client/train.py \
-        --config $CONFIG_FILE \
-        --rpc_master_addr $RPC_MASTER_ADDR \
-        --rpc_master_port $RPC_MASTER_PORT \
-        --rpc_num_workers $RPC_NUM_WORKERS \
-        --rpc_worker_rank $RPC_WORKER_RANK \
-        > $log_file 2>&1
-    
-    local exit_code=$?
-    
-    if [ $exit_code -eq 0 ]; then
-        echo "✓ $method test completed successfully"
-        return 0
-    elif [ $exit_code -eq 124 ]; then
-        echo "⚠ $method test timed out (30 minutes)"
-        return 1
-    else
-        echo "✗ $method test failed! Check $log_file for details"
-        return 1
-    fi
+cleanup_processes() {
+  echo "Cleaning up processes..."
+  pkill -f "parameter_server.py" 2>/dev/null || true
+  pkill -f "client.train" 2>/dev/null || true
+  sleep 2
 }
 
-# Test LoRA first
-echo "=================================================="
-echo "TEST 1: LoRA (3 epochs)"
-echo "=================================================="
-if run_quick_experiment "lora"; then
-    echo "LoRA test successful ✓"
-else
-    echo "LoRA test failed ✗"
-    echo "Check logs in $RESULTS_DIR"
-    exit 1
-fi
-
-echo ""
-sleep 5  # Brief pause between tests
-
-# Test RAVAN
-echo "=================================================="
-echo "TEST 2: RAVAN (3 epochs)"  
-echo "=================================================="
-if run_quick_experiment "ravan"; then
-    echo "RAVAN test successful ✓"
-else
-    echo "RAVAN test failed ✗"
-    echo "Check logs in $RESULTS_DIR"
-    exit 1
-fi
-
-echo ""
-echo "=================================================="
-echo "QUICK TEST COMPLETE"
-echo "=================================================="
-echo "Results saved in: $RESULTS_DIR"
-
-# Quick results summary
-echo ""
-echo "Quick Results Summary:"
-echo "======================"
-
-if [ -f "$RESULTS_DIR/lora_quick_test.log" ]; then
-    echo "LoRA Test:"
-    echo "  - Trainable parameters: $(grep -o "trainable params: [0-9,]*" $RESULTS_DIR/lora_quick_test.log | tail -1)"
-    lora_val_loss=$(grep "val loss" $RESULTS_DIR/lora_quick_test.log | tail -1 | grep -o "[0-9]\+\.[0-9]\+")
-    echo "  - Final validation loss: ${lora_val_loss:-"Not found"}"
-fi
-
-if [ -f "$RESULTS_DIR/ravan_quick_test.log" ]; then
-    echo "RAVAN Test:" 
-    echo "  - Trainable parameters: $(grep -o "Trainable parameters: [0-9,]*" $RESULTS_DIR/ravan_quick_test.log | tail -1)"
-    ravan_val_loss=$(grep "val loss" $RESULTS_DIR/ravan_quick_test.log | tail -1 | grep -o "[0-9]\+\.[0-9]\+")
-    echo "  - Final validation loss: ${ravan_val_loss:-"Not found"}"
-fi
-
-echo ""
-echo "If both tests passed, you can run the full comparison with more epochs!"
-echo "Use: ./run_comparison.sh (after updating the config)"#!/bin/bash
-# quick_test.sh - Fast LoRA vs RAVAN comparison for initial testing
-
-# IMPORTANT: Update these paths for your setup
-export CONFIG_FILE="client/config/quick_test_config.yaml"  # Use the quick config
-export RPC_MASTER_ADDR="localhost"  # Change if needed
-export RPC_MASTER_PORT=4242
-export RPC_NUM_WORKERS=1
-export RPC_WORKER_RANK=0
-
-# Create results directory
-TIMESTAMP=$(date +%Y%m%d_%H%M%S)
-RESULTS_DIR="results/quick_test_${TIMESTAMP}"
-mkdir -p "$RESULTS_DIR"
-
-echo "=========================================="
-echo "Quick LoRA vs RAVAN Test (3 epochs)"
-echo "=========================================="
-echo "Results will be saved in: $RESULTS_DIR"
-echo ""
-
-# Function to run quick experiment
-run_quick_experiment() {
-    local method=$1
-    local log_file="$RESULTS_DIR/${method}_quick_test.log"
-    
-    echo "Testing $method (3 epochs)..."
-    echo "Log file: $log_file"
-    
-    export ADAPTATION_METHOD=$method
-    
-    # Run training with timeout to prevent hanging
-    timeout 60m python client/train.py \
-        --config $CONFIG_FILE \
-        --rpc_master_addr $RPC_MASTER_ADDR \
-        --rpc_master_port $RPC_MASTER_PORT \
-        --rpc_num_workers $RPC_NUM_WORKERS \
-        --rpc_worker_rank $RPC_WORKER_RANK \
-        > $log_file 2>&1
-    
-    local exit_code=$?
-    
-    if [ $exit_code -eq 0 ]; then
-        echo "✓ $method test completed successfully"
-        return 0
-    elif [ $exit_code -eq 124 ]; then
-        echo "⚠ $method test timed out (30 minutes)"
-        return 1
-    else
-        echo "✗ $method test failed! Check $log_file for details"
-        return 1
-    fi
+# Function to tail log file and show progress
+show_live_progress() {
+  local log_file="$1"
+  local method="$2"
+  
+  echo "📊 Showing live training progress for $method..."
+  echo "    (Press Ctrl+C to stop viewing, training will continue)"
+  echo ""
+  
+  # Start tailing the log file in background
+  tail -f "$log_file" 2>/dev/null &
+  local tail_pid=$!
+  
+  # Function to kill tail when training is done
+  wait_for_training() {
+    while kill -0 "$TRAINING_PID" 2>/dev/null; do
+      sleep 1
+    done
+    kill "$tail_pid" 2>/dev/null || true
+  }
+  
+  wait_for_training &
+  
+  # Allow user to stop viewing progress but keep training running
+  (
+    while kill -0 "$TRAINING_PID" 2>/dev/null; do
+      sleep 1
+    done
+  ) || {
+    kill "$tail_pid" 2>/dev/null || true
+  }
 }
 
-# Test LoRA first
-echo "=================================================="
-echo "TEST 1: LoRA (3 epochs)"
-echo "=================================================="
-if run_quick_experiment "lora"; then
-    echo "LoRA test successful ✓"
+run_single_gpu_training_with_progress() {
+  local method="$1"
+  local tag="$2"
+  
+  local ps_logs_dir="${BASE_RESULTS}/ps_logs_${tag}"
+  local out_dir="${BASE_RESULTS}/${tag}"
+  mkdir -p "$ps_logs_dir" "$out_dir"
+  
+  echo "=== Running $method training with live progress ==="
+  
+  # Start parameter server
+  cleanup_processes
+  echo "Starting parameter server..."
+  python server/parameter_server.py \
+    --rpc_master_port 4242 \
+    --rpc_num_workers "$NUM_WORKERS" \
+    --sync_interval "$SYNC_INTERVAL" \
+    --log_folder "$ps_logs_dir" \
+    >"$ps_logs_dir/ps.out" 2>"$ps_logs_dir/ps.err" &
+  PS_PID=$!
+  
+  sleep 5
+  
+  if ! kill -0 "$PS_PID" 2>/dev/null; then
+    echo "❌ Parameter server failed"
+    cat "$ps_logs_dir/ps.err"
+    return 1
+  fi
+  
+  echo "✓ Parameter server started (PID: $PS_PID)"
+  echo ""
+  
+  # Start single worker with live output
+  local worker_log="$out_dir/worker_0.log"
+  
+  echo "🚀 Starting $method training worker..."
+  echo "📝 Training log: $worker_log"
+  echo ""
+  
+  # Start training in background and capture PID
+  PYTHONPATH="$PWD:${PYTHONPATH:-}" \
+  ADAPTATION_METHOD="$method" \
+  RUN_TAG="${tag}_worker_0" \
+  NUM_EPOCHS="$NUM_EPOCHS" \
+  ALWAYS_SAVE_CHECKPOINT="1" \
+  CUDA_VISIBLE_DEVICES="0" \
+  python -m client.train \
+    --config "$CONFIG_FILE" \
+    --rpc_master_addr localhost \
+    --rpc_master_port 4242 \
+    --rpc_num_workers "$NUM_WORKERS" \
+    --rpc_worker_rank 0 \
+    --use_low_precision \
+    --save_on_sync \
+    > >(tee "$worker_log") 2>&1 &
+  
+  TRAINING_PID=$!
+  
+  echo "✓ Training started (PID: $TRAINING_PID)"
+  echo "════════════════════════════════════════════════════════════════════"
+  echo "🔴 LIVE TRAINING OUTPUT ($method)"
+  echo "════════════════════════════════════════════════════════════════════"
+  
+  # Wait for training to complete and show live output
+  wait "$TRAINING_PID"
+  local exit_code=$?
+  
+  echo ""
+  echo "════════════════════════════════════════════════════════════════════"
+  echo "🏁 TRAINING COMPLETED ($method)"
+  echo "════════════════════════════════════════════════════════════════════"
+  
+  # Cleanup parameter server
+  echo "Shutting down parameter server..."
+  kill "$PS_PID" 2>/dev/null || true
+  wait "$PS_PID" 2>/dev/null || true
+  
+  if [[ $exit_code -eq 0 ]]; then
+    echo "✅ $method training completed successfully!"
+    cp "$worker_log" "$out_dir/training.log"
+    
+    # Show summary
+    echo ""
+    echo "📊 Training Summary for $method:"
+    echo "────────────────────────────────"
+    
+    # Show training losses
+    if grep -q "epoch.*step.*loss" "$worker_log"; then
+      echo "📈 Training progress (sample):"
+      grep "epoch.*step.*loss" "$worker_log" | head -5
+      echo "   ..."
+      grep "epoch.*step.*loss" "$worker_log" | tail -5
+    fi
+    
+    # Show validation losses
+    if grep -q "val loss" "$worker_log"; then
+      echo ""
+      echo "🎯 Validation losses:"
+      grep "val loss" "$worker_log"
+    fi
+    
+    return 0
+  else
+    echo "❌ $method training failed (exit code: $exit_code)"
+    echo ""
+    echo "🔍 Error details (last 15 lines):"
+    tail -15 "$worker_log"
+    return 1
+  fi
+}
+
+# Function to run training with method selection
+run_method_with_confirmation() {
+  local method="$1"
+  
+  echo ""
+  echo "╔══════════════════════════════════════════════════════════════════╗"
+  echo "║                    STARTING $method TRAINING                     ║"
+  echo "╚══════════════════════════════════════════════════════════════════╝"
+  echo ""
+  echo "This will run $NUM_EPOCHS epochs with live progress display."
+  echo "You'll see step numbers, losses, and validation results in real-time."
+  echo ""
+  read -p "Press Enter to start $method training, or Ctrl+C to cancel..."
+  echo ""
+  
+  if run_single_gpu_training_with_progress "$method" "$method"; then
+    echo ""
+    echo "🎉 $method training completed successfully!"
+    return 0
+  else
+    echo ""
+    echo "💥 $method training failed!"
+    return 1
+  fi
+}
+
+# Main execution
+echo ""
+echo "This script will run both RAVAN and LoRA training with live progress."
+echo "You'll see step-by-step training output including:"
+echo "  • Epoch and step numbers"
+echo "  • Training losses in real-time"
+echo "  • Validation losses"
+echo "  • Parameter synchronization messages"
+echo ""
+
+# Run RAVAN training
+echo "== Run 1/2: RAVAN Training =="
+if run_method_with_confirmation "ravan"; then
+  RAVAN_SUCCESS=true
 else
-    echo "LoRA test failed ✗"
-    echo "Check logs in $RESULTS_DIR"
-    exit 1
+  RAVAN_SUCCESS=false
 fi
 
 echo ""
-sleep 5  # Brief pause between tests
+echo "⏳ Waiting 5 seconds between methods..."
+sleep 5
 
-# Test RAVAN
-echo "=================================================="
-echo "TEST 2: RAVAN (3 epochs)"  
-echo "=================================================="
-if run_quick_experiment "ravan"; then
-    echo "RAVAN test successful ✓"
+# Run LoRA training
+echo ""
+echo "== Run 2/2: LoRA Training =="
+if run_method_with_confirmation "lora"; then
+  LORA_SUCCESS=true
 else
-    echo "RAVAN test failed ✗"
-    echo "Check logs in $RESULTS_DIR"
-    exit 1
+  LORA_SUCCESS=false
 fi
 
+# Final results
 echo ""
-echo "=================================================="
-echo "QUICK TEST COMPLETE"
-echo "=================================================="
-echo "Results saved in: $RESULTS_DIR"
-
-# Quick results summary
+echo "╔══════════════════════════════════════════════════════════════════╗"
+echo "║                        FINAL RESULTS                            ║"
+echo "╚══════════════════════════════════════════════════════════════════╝"
 echo ""
-echo "Quick Results Summary:"
-echo "======================"
+echo "🔵 RAVAN: $([ "$RAVAN_SUCCESS" = true ] && echo "✅ SUCCESS" || echo "❌ FAILED")"
+echo "🟠 LoRA:  $([ "$LORA_SUCCESS" = true ] && echo "✅ SUCCESS" || echo "❌ FAILED")"
+echo ""
+echo "📁 Results directory: $BASE_RESULTS"
 
-if [ -f "$RESULTS_DIR/lora_quick_test.log" ]; then
-    echo "LoRA Test:"
-    echo "  - Trainable parameters: $(grep -o "trainable params: [0-9,]*" $RESULTS_DIR/lora_quick_test.log | tail -1)"
-    lora_val_loss=$(grep "val loss" $RESULTS_DIR/lora_quick_test.log | tail -1 | grep -o "[0-9]\+\.[0-9]\+")
-    echo "  - Final validation loss: ${lora_val_loss:-"Not found"}"
+if [[ "$RAVAN_SUCCESS" = true && "$LORA_SUCCESS" = true ]]; then
+  echo ""
+  echo "🏆 COMPARISON RESULTS:"
+  echo "════════════════════════════════════════════════════════════════════"
+  
+  echo ""
+  echo "🔵 RAVAN Final Validation Losses:"
+  if grep -q "val loss" "$BASE_RESULTS/ravan/training.log"; then
+    grep "val loss" "$BASE_RESULTS/ravan/training.log" | sed 's/^/   /'
+  else
+    echo "   No validation losses found"
+  fi
+  
+  echo ""
+  echo "🟠 LoRA Final Validation Losses:"
+  if grep -q "val loss" "$BASE_RESULTS/lora/training.log"; then
+    grep "val loss" "$BASE_RESULTS/lora/training.log" | sed 's/^/   /'
+  else
+    echo "   No validation losses found"
+  fi
+  
+  echo ""
+  echo "📈 Training Step Comparison:"
+  echo "   RAVAN total steps: $(grep -c "epoch.*step.*loss" "$BASE_RESULTS/ravan/training.log" 2>/dev/null || echo "0")"
+  echo "   LoRA total steps:  $(grep -c "epoch.*step.*loss" "$BASE_RESULTS/lora/training.log" 2>/dev/null || echo "0")"
+  
+  echo ""
+  echo "🎯 Best validation loss comparison:"
+  ravan_best=$(grep "val loss" "$BASE_RESULTS/ravan/training.log" 2>/dev/null | awk '{print $NF}' | sort -n | head -1 || echo "N/A")
+  lora_best=$(grep "val loss" "$BASE_RESULTS/lora/training.log" 2>/dev/null | awk '{print $NF}' | sort -n | head -1 || echo "N/A")
+  echo "   RAVAN best: $ravan_best"
+  echo "   LoRA best:  $lora_best"
+  
+  echo ""
+  echo "✅ Both methods completed successfully!"
+  exit 0
+else
+  echo ""
+  echo "⚠️  One or both methods failed, but logs are available for analysis:"
+  echo "   - RAVAN logs: $BASE_RESULTS/ravan/"
+  echo "   - LoRA logs: $BASE_RESULTS/lora/"
+  exit 1
 fi
-
-if [ -f "$RESULTS_DIR/ravan_quick_test.log" ]; then
-    echo "RAVAN Test:" 
-    echo "  - Trainable parameters: $(grep -o "Trainable parameters: [0-9,]*" $RESULTS_DIR/ravan_quick_test.log | tail -1)"
-    ravan_val_loss=$(grep "val loss" $RESULTS_DIR/ravan_quick_test.log | tail -1 | grep -o "[0-9]\+\.[0-9]\+")
-    echo "  - Final validation loss: ${ravan_val_loss:-"Not found"}"
-fi
-
-echo ""
-echo "If both tests passed, you can run the full comparison with more epochs!"
-echo "Use: ./run_comparison.sh (after updating the config)"

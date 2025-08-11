@@ -1,367 +1,538 @@
-import threading
-import argparse
-import time
-import os
-import sys
-import logging
-import copy
+"""
+Complete Parameter Server with RAVAN Support
+This module provides a full-featured parameter server that handles both LoRA and RAVAN training.
+"""
 
+import io
 import torch
-
 import grpc
+import logging
+import threading
+import time
+import argparse
 from concurrent import futures
+from typing import Dict, List, Optional
+
 import shared.grpc_parameter_server.parameter_server_pb2 as parameter_server_pb2
 import shared.grpc_parameter_server.parameter_server_pb2_grpc as parameter_server_pb2_grpc
-import io
-
-from shared.config import GRPC_CHUNK_SIZE
-
-from enum import Enum, auto
 
 
-class Phase(Enum):
-    INIT_RECEIVING = auto()
-    INIT_SENDING = auto()
-    RECEIVING = auto()
-    SENDING = auto()
+def aggregate_ravan_states(ravan_states: list) -> Dict[str, torch.Tensor]:
+    """
+    Aggregate RAVAN states from multiple clients.
+    
+    Args:
+        ravan_states: List of RAVAN state dictionaries from different clients
+        
+    Returns:
+        Aggregated RAVAN state dictionary
+    """
+    if not ravan_states:
+        return {}
+    
+    # Filter out empty states
+    valid_states = [state for state in ravan_states if state]
+    if not valid_states:
+        return {}
+    
+    # Initialize the aggregated state
+    aggregated_state = {}
+    
+    # Get all parameter names from all states
+    all_param_names = set()
+    for state in valid_states:
+        all_param_names.update(state.keys())
+    
+    for param_name in all_param_names:
+        # Collect tensors for this parameter from all clients that have it
+        param_tensors = []
+        scaling_factors = []
+        
+        for state in valid_states:
+            if param_name in state:
+                tensor = state[param_name]
+                if tensor is not None and isinstance(tensor, torch.Tensor):
+                    param_tensors.append(tensor)
+                    
+                    # If this is an R matrix, try to get the corresponding scaling factor
+                    if 'ravan_R' in param_name:
+                        scaling_param_name = param_name.replace('ravan_R', 'ravan_scaling')
+                        scaling = state.get(scaling_param_name, torch.tensor(1.0))
+                        if isinstance(scaling, torch.Tensor):
+                            scaling_factors.append(scaling.item() if scaling.numel() == 1 else scaling)
+                        else:
+                            scaling_factors.append(1.0)
+        
+        if not param_tensors:
+            continue
+            
+        # Improved aggregation logic for RAVAN
+        if 'ravan_R' in param_name and len(scaling_factors) == len(param_tensors):
+            # For R matrices, apply scaling-weighted averaging
+            weighted_sum = torch.zeros_like(param_tensors[0])
+            total_weight = 0.0
+            
+            for r_tensor, scaling in zip(param_tensors, scaling_factors):
+                weight = scaling if isinstance(scaling, (int, float)) else scaling.item()
+                weighted_sum += weight * r_tensor
+                total_weight += abs(weight)  # Use absolute value to handle negative weights
+            
+            if total_weight > 1e-8:  # Avoid division by very small numbers
+                aggregated_state[param_name] = weighted_sum / total_weight
+            else:
+                aggregated_state[param_name] = torch.stack(param_tensors).mean(dim=0)
+                
+        elif 'ravan_scaling' in param_name:
+            # For scaling factors, we take the mean
+            aggregated_state[param_name] = torch.stack(param_tensors).mean(dim=0)
+            
+        else:
+            # For other parameters (A, B if they were trainable), simple averaging
+            aggregated_state[param_name] = torch.stack(param_tensors).mean(dim=0)
+    
+    return aggregated_state
 
-class DataCategory(Enum):
-    SEND = auto()
-    RECEIVE = auto()
 
-class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
-    def __init__(self, num_workers, sync_interval, log_folder, use_low_precision=False):
-        self.lock = threading.Lock()
-        self.init_condition = threading.Condition(self.lock)
-        self.grad_condition = threading.Condition(self.lock)
-        self.batch_update_size = num_workers
-        self.curr_update_size = 0
-        self.accumulated_grads = None
-        self.phase = Phase.INIT_RECEIVING
-        self.chunk_size = GRPC_CHUNK_SIZE
+class RavanParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
+    """
+    Enhanced Parameter Server that supports both LoRA and RAVAN training methods.
+    """
+    
+    def __init__(self, rpc_num_workers: int, sync_interval: int, logger: logging.Logger):
+        self.rpc_num_workers = rpc_num_workers
         self.sync_interval = sync_interval
-        self.last_sync_time = None
-        self.model = None
-        self.optimizer = None
-        self.init_send_counter = num_workers - 1
-
-        # Tracking training statistics
-        self.total_big_steps = 0
-        self.total_aggregated_worker_num = 0
-
-        # Tracking data transfer statistics
+        self.logger = logger
+        
+        # State management
+        self.model_version = 0
+        self.global_model_state = None
+        self.initial_model = None
+        
+        # LoRA-specific state
+        self.accumulated_gradients = []
+        self.gradient_versions = []
+        
+        # RAVAN-specific state
+        self.accumulated_ravan_states = []
+        self.ravan_versions = []
+        self.global_ravan_state = None
+        
+        # Synchronization
+        self.lock = threading.Lock()
+        self.should_sync = False
+        self.last_sync_time = time.time()
+        
+        # Statistics
         self.total_data_received = 0
         self.total_data_sent = 0
-
-        # Fault tolerance
-        self.latest_model_state = None
-        self.latest_model_version = -1
-
-        # Set up logging
-        self.setup_logger(log_folder)
-        self.log_and_print(f"Parameter Server initialized with {num_workers} workers and {sync_interval}s sync interval")
-
-        self.use_low_precision = use_low_precision
-        self.dtype = torch.bfloat16 if use_low_precision else torch.float32
-
-    def setup_logger(self, log_folder):
-        if not os.path.exists(log_folder):
-            os.makedirs(log_folder)
-        log_file = os.path.join(log_folder, 'parameter_server.log')
-        file_handler = logging.FileHandler(log_file, mode='w')
-        console_handler = logging.StreamHandler(sys.stdout)
-        formatter = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
-        file_handler.setFormatter(formatter)
-        console_handler.setFormatter(formatter)
-        self.logger = logging.getLogger('ParameterServer')
-        self.logger.setLevel(logging.INFO)
-        self.logger.addHandler(file_handler)
-        self.logger.addHandler(console_handler)
-
-    def log_and_print(self, message):
-        self.logger.info(message)
-
-    def log_data_size(self, data_size, direction):
-        size_mb = data_size / (1024 * 1024)
-        size_gb = size_mb / 1024
-        size_tb = size_gb / 1024
-
-        if size_tb >= 1:
-            size_str = f"{size_tb:.2f} TB"
-        elif size_gb >= 1:
-            size_str = f"{size_gb:.2f} GB"
-        else:
-            size_str = f"{size_mb:.2f} MB"
-
-        if direction == DataCategory.RECEIVE:
-            total_size_mb = self.total_data_received / (1024 * 1024)
-            total_size_gb = total_size_mb / 1024
-            total_size_tb = total_size_gb / 1024
-        else:
-            total_size_mb = self.total_data_sent / (1024 * 1024)
-            total_size_gb = total_size_mb / 1024
-            total_size_tb = total_size_gb / 1024
-
-        if total_size_tb >= 1:
-            total_size_str = f"{total_size_tb:.2f} TB"
-        elif total_size_gb >= 1:
-            total_size_str = f"{total_size_gb:.2f} GB"
-        else:
-            total_size_str = f"{total_size_mb:.2f} MB"
-
-        if direction == DataCategory.RECEIVE:
-            self.log_and_print(f"Received {size_str} of data. Total data received: {total_size_str}")
-        else:
-            assert direction == DataCategory.SEND, "Invalid data category"
-            self.log_and_print(f"Sent {size_str} of data. Total data sent: {total_size_str}")
-
-    def ReceiveGradients(self, request_iterator, context):
-        start_time = time.time()  # Start timing the receive operation
+        
+        # Start the sync timer
+        self._start_sync_timer()
+    
+    def _start_sync_timer(self):
+        """Start the timer that triggers periodic synchronization."""
+        def sync_timer():
+            while True:
+                time.sleep(self.sync_interval)
+                with self.lock:
+                    if len(self.accumulated_gradients) >= self.rpc_num_workers or \
+                       len(self.accumulated_ravan_states) >= self.rpc_num_workers:
+                        self.should_sync = True
+                        self.logger.info("Sync timer triggered - setting should_sync=True")
+        
+        timer_thread = threading.Thread(target=sync_timer, daemon=True)
+        timer_thread.start()
+    
+    def _deserialize_chunked_data(self, request_iterator):
+        """Helper method to deserialize chunked data."""
         buffer = io.BytesIO()
-        for request in request_iterator:
-            buffer.write(request.gradient_chunk)
-        end_time = time.time()  # End timing the receive operation
-        self.log_and_print(f"Time taken to receive gradients: {end_time - start_time:.2f} seconds")    
+        for chunk in request_iterator:
+            if hasattr(chunk, 'gradient_chunk'):
+                buffer.write(chunk.gradient_chunk)
+            elif hasattr(chunk, 'payload'):
+                buffer.write(chunk.payload)
+            elif hasattr(chunk, 'model_chunk'):
+                buffer.write(chunk.model_chunk)
         
         buffer.seek(0)
-        data = torch.load(buffer)
-        grads = data['grads']
-        big_steps = data['big_steps']
-        worker_model_version = data['model_version']
-
-        with self.grad_condition:
-            while self.phase != Phase.RECEIVING:
-                self.grad_condition.wait()
-
-            data_size = buffer.getbuffer().nbytes
-            self.total_data_received += data_size
-            self.log_data_size(data_size, DataCategory.RECEIVE)
-
-            if worker_model_version != self.latest_model_version:
-                self.log_and_print(f"Received outdated gradients (version {worker_model_version}). Current version: {self.latest_model_version}. Discarding.")
-            else:
-                if self.accumulated_grads is None:
-                    self.accumulated_grads = [g.float().clone() for g in grads]  # Convert to float32
-                else:
-                    for acc_grad, grad in zip(self.accumulated_grads, grads):
-                        acc_grad += grad.float()  # Convert to float32 before adding
-                self.total_aggregated_worker_num += 1
-
-            self.total_big_steps += big_steps
-            self.curr_update_size += 1
-            self.log_and_print(f"Received gradients (version {worker_model_version}) from worker. Current update size: {self.curr_update_size}/{self.batch_update_size}. Big steps: {big_steps}")
-
-            if self.curr_update_size >= self.batch_update_size:
-                
-                # Average the gradients based on the number of workers that have sent gradients
-                self.log_and_print(f"Averaging gradients based on {self.total_aggregated_worker_num} workers")
-                for grad in self.accumulated_grads:
-                    grad /= self.total_aggregated_worker_num
-                
-                grad_counter = 0
-                # Apply gradients to the model; We do not average the gradients here
-                for param in self.model.parameters():
-                    if param.requires_grad:
-                        grad = self.accumulated_grads[grad_counter]
-                        assert param.shape == grad.shape, \
-                            f"Shape mismatch: param {param.shape}, grad {grad.shape}"
-                        param.grad = grad
-                        grad_counter += 1
-
-                assert grad_counter==len(self.accumulated_grads)
-
-                # Step the optimizer
-                self.optimizer.step()
-                self.optimizer.zero_grad()
-
-                self.phase = Phase.SENDING
-                self.log_and_print(f"All gradients received and applied. Total big steps: {self.total_big_steps}. Switching to SENDING phase.")
-
-                self.latest_model_state = copy.deepcopy(self.model.state_dict())
-                self.latest_model_version += 1
-                self.grad_condition.notify_all()
+        data = torch.load(buffer, map_location='cpu')
+        size_mb = buffer.getbuffer().nbytes / (1024 * 1024)
+        return data, size_mb
+    
+    def _serialize_and_chunk_data(self, data, chunk_size=1024*1024):
+        """Helper method to serialize and chunk data."""
+        buffer = io.BytesIO()
+        torch.save(data, buffer)
+        payload = buffer.getvalue()
         
-        return parameter_server_pb2.EmptyResponse()
-
-    def NotifyParametersReceived(self, request, context):
-        with self.grad_condition:
-            self.curr_update_size -= 1
-            self.log_and_print(f"Notified that parameters (version {self.latest_model_version}) were received. Remaining updates: {self.curr_update_size}")
-
-            if self.curr_update_size == 0:
-                self.accumulated_grads = None
-                self.total_big_steps = 0
-                self.total_aggregated_worker_num = 0
-                self.phase = Phase.RECEIVING
-                self.log_and_print(f"All parameters sent and received. Switching back to RECEIVING phase. Time since last sync: {time.time() - self.last_sync_time:.2f}s")
-                self.last_sync_time = time.time()
-                self.grad_condition.notify_all()
-
-        return parameter_server_pb2.EmptyResponse()
-
-    def NotifyModelStateReceived(self, request, context):
-        with self.lock:
-            self.log_and_print(f"Notified that latest model state (version {self.latest_model_version}) was received by a restarted worker.")
-        return parameter_server_pb2.EmptyResponse()
-
-    def NotifyInitialModelReceived(self, request, context):
-        with self.init_condition:
-            self.init_send_counter -= 1
-            self.log_and_print(f"Notified that initial model (version {self.latest_model_version}) was received by a worker. Remaining workers: {self.init_send_counter}")
-
-            if self.init_send_counter == 0:
-                self.phase = Phase.RECEIVING
-                self.log_and_print("All initial models sent and received. Switching to RECEIVING phase.")
-                assert self.last_sync_time is None, "Last sync time should be None"
-                self.last_sync_time = time.time()
-                self.init_condition.notify_all()
-                self.grad_condition.notify_all()
-
-        return parameter_server_pb2.EmptyResponse()
-
+        for i in range(0, len(payload), chunk_size):
+            yield payload[i:i+chunk_size]
+    
+    # ==================== Original LoRA Methods ====================
+    
+    def ReceiveGradients(self, request_iterator, context):
+        """Receive gradients from clients (LoRA method)."""
+        try:
+            data, size_mb = self._deserialize_chunked_data(request_iterator)
+            
+            with self.lock:
+                self.accumulated_gradients.append(data['grads'])
+                self.gradient_versions.append(data['model_version'])
+                self.total_data_received += size_mb
+                
+                self.logger.info(
+                    f"Received gradients ({size_mb:.2f}MB) - "
+                    f"Total accumulated: {len(self.accumulated_gradients)}/{self.rpc_num_workers}"
+                )
+                
+                # Trigger aggregation if we have enough gradients
+                if len(self.accumulated_gradients) >= self.rpc_num_workers:
+                    self._aggregate_gradients()
+            
+            return parameter_server_pb2.Empty()
+            
+        except Exception as e:
+            self.logger.error(f"Error receiving gradients: {e}")
+            context.set_code(grpc.StatusCode.INTERNAL)
+            context.set_details(str(e))
+            return parameter_server_pb2.Empty()
+    
     def SendUpdatedParameters(self, request, context):
-        with self.grad_condition:
-            while self.phase != Phase.SENDING:
-                self.grad_condition.wait()
-
-            buffer = io.BytesIO()
-            torch.save({
-                'model_state': {k: v.to(self.dtype) for k, v in self.model.state_dict().items()},
-                'version': self.latest_model_version
-            }, buffer)
-            serialized_state = buffer.getvalue()
-            data_size = buffer.getbuffer().nbytes
-
-        start_time = time.time()
-        for i in range(0, len(serialized_state), self.chunk_size):
-            chunk = serialized_state[i:i + self.chunk_size]
-            yield parameter_server_pb2.ParameterResponse(parameter_chunk=chunk)
-        end_time = time.time()
-        self.log_and_print(f"Time taken to send updated parameters: {end_time - start_time:.2f} seconds")
-
-        with self.grad_condition:
-            self.total_data_sent += data_size
-            self.log_data_size(data_size, DataCategory.SEND)
-            self.log_and_print(f"Sent updated parameters (version {self.latest_model_version}). Waiting for client notification.")
-
-    def ReceiveInitialModel(self, request_iterator, context):
-        with self.init_condition:
-            assert self.phase == Phase.INIT_RECEIVING, "Parameter Server is not in INIT_RECEIVING phase"
-
-            start_time = time.time()
-            buffer = io.BytesIO()
-            for request in request_iterator:
-                buffer.write(request.model_chunk)
-            end_time = time.time()
-            self.log_and_print(f"Time taken to receive initial model: {end_time - start_time:.2f} seconds")
-
-            buffer.seek(0)
-            self.model = torch.load(buffer, map_location='cpu')
-            self.optimizer = torch.optim.SGD(self.model.parameters(), lr=1.0)   # We are simply applying the gradients directly to the model
-
-            data_size = buffer.getbuffer().nbytes
-            self.total_data_received += data_size
-            self.log_data_size(data_size, DataCategory.RECEIVE)
-            self.latest_model_state = copy.deepcopy(self.model.state_dict())
-            self.latest_model_version += 1
-            self.log_and_print("Received initial model and initialized optimizer on Parameter Server")
+        """Send updated parameters to clients (LoRA method)."""
+        try:
+            with self.lock:
+                if self.global_model_state is None:
+                    context.set_code(grpc.StatusCode.UNAVAILABLE)
+                    context.set_details("No updated parameters available")
+                    return
+                
+                data = {
+                    'model_state': self.global_model_state,
+                    'version': self.model_version
+                }
             
-            if self.batch_update_size == 1:
-                self.phase = Phase.RECEIVING
-                self.log_and_print("Single worker detected. Skipping INIT_SENDING phase and switching directly to RECEIVING phase.")
-                self.last_sync_time = time.time()
-                self.grad_condition.notify_all()
+            for chunk in self._serialize_and_chunk_data(data):
+                yield parameter_server_pb2.ParameterResponse(parameter_chunk=chunk)
+                
+        except Exception as e:
+            self.logger.error(f"Error sending parameters: {e}")
+            context.set_code(grpc.StatusCode.INTERNAL)
+            context.set_details(str(e))
+    
+    def _aggregate_gradients(self):
+        """Aggregate gradients from all clients (LoRA method)."""
+        if not self.accumulated_gradients:
+            return
+        
+        self.logger.info("Aggregating LoRA gradients...")
+        
+        # Simple gradient averaging
+        num_gradients = len(self.accumulated_gradients[0])
+        aggregated_grads = []
+        
+        for i in range(num_gradients):
+            grad_list = [grads[i] for grads in self.accumulated_gradients if grads[i] is not None]
+            if grad_list:
+                avg_grad = torch.stack(grad_list).mean(dim=0)
+                aggregated_grads.append(avg_grad)
             else:
-                self.phase = Phase.INIT_SENDING
-                self.log_and_print("Switching to INIT_SENDING phase.")
+                aggregated_grads.append(None)
+        
+        # Apply gradients to global model state (simple SGD update)
+        if self.global_model_state is not None:
+            param_names = list(self.global_model_state.keys())
+            lr = 0.01  # Simple learning rate
             
-            self.init_condition.notify_all()
-
-        return parameter_server_pb2.EmptyResponse()
-
-    def SendInitialModel(self, request, context):
-        with self.init_condition:
-            while self.phase != Phase.INIT_SENDING:
-                self.init_condition.wait()
-
-            if self.model is None:
-                context.abort(grpc.StatusCode.FAILED_PRECONDITION, "Initial model not set")
+            for i, grad in enumerate(aggregated_grads):
+                if grad is not None and i < len(param_names):
+                    param_name = param_names[i]
+                    if param_name in self.global_model_state:
+                        self.global_model_state[param_name] -= lr * grad
+        
+        # Clear accumulated gradients
+        self.accumulated_gradients.clear()
+        self.gradient_versions.clear()
+        self.model_version += 1
+        
+        self.logger.info(f"LoRA gradient aggregation complete - new version: {self.model_version}")
+    
+    # ==================== RAVAN-Specific Methods ====================
+    
+    def ReceiveRavanState(self, request_iterator, context):
+        """Receive RAVAN state from clients."""
+        try:
+            data, size_mb = self._deserialize_chunked_data(request_iterator)
             
-            buffer = io.BytesIO()
-            torch.save({
-                'model': self.model,
-                'version': self.latest_model_version
-            }, buffer)
-            serialized_model = buffer.getvalue()
-            data_size = buffer.getbuffer().nbytes
-
-        start_time = time.time()
-        for i in range(0, len(serialized_model), self.chunk_size):
-            chunk = serialized_model[i:i + self.chunk_size]
-            yield parameter_server_pb2.ModelResponse(model_chunk=chunk)
-        end_time = time.time()
-        self.log_and_print(f"Time taken to send initial model: {end_time - start_time:.2f} seconds")
-
-        with self.init_condition:
-            self.total_data_sent += data_size
-            self.log_data_size(data_size, DataCategory.SEND)
-            self.log_and_print(f"Sent initial model (version {self.latest_model_version}) to a worker. Waiting for client notification.")
-
-    def GetLatestModelState(self, request, context):
-        with self.lock:
-            if self.latest_model_state is None:
-                context.abort(grpc.StatusCode.FAILED_PRECONDITION, "No model state available yet")
+            with self.lock:
+                self.accumulated_ravan_states.append(data['ravan_state'])
+                self.ravan_versions.append(data['version'])
+                self.total_data_received += size_mb
+                
+                self.logger.info(
+                    f"Received RAVAN state ({size_mb:.2f}MB) with {len(data['ravan_state'])} parameters - "
+                    f"Total accumulated: {len(self.accumulated_ravan_states)}/{self.rpc_num_workers}"
+                )
+                
+                # Debug: Print received parameter names
+                param_names = list(data['ravan_state'].keys())
+                self.logger.debug(f"Received RAVAN parameters: {param_names[:5]}...")  # Log first 5
+                
+                # Trigger aggregation if we have enough states
+                if len(self.accumulated_ravan_states) >= self.rpc_num_workers:
+                    self._aggregate_ravan_states()
             
-            buffer = io.BytesIO()
-            torch.save({
-                'model_state': self.latest_model_state,
-                'version': self.latest_model_version
-            }, buffer)
-            serialized_state = buffer.getvalue()
-            data_size = buffer.getbuffer().nbytes
-
-        start_time = time.time()
-        for i in range(0, len(serialized_state), self.chunk_size):
-            chunk = serialized_state[i:i + self.chunk_size]
-            yield parameter_server_pb2.ModelStateResponse(state_chunk=chunk)
-        end_time = time.time()
-
-        self.log_and_print(f"Time taken to send latest model state: {end_time - start_time:.2f} seconds")
-        with self.lock:
-            self.total_data_sent += data_size
-        self.log_data_size(data_size, DataCategory.SEND)
-        self.log_and_print(f"Sent latest model state (version {self.latest_model_version}) to a restarted worker. Waiting for client notification.")
-
+            return parameter_server_pb2.Empty()
+            
+        except Exception as e:
+            self.logger.error(f"Error receiving RAVAN state: {e}")
+            context.set_code(grpc.StatusCode.INTERNAL)
+            context.set_details(str(e))
+            return parameter_server_pb2.Empty()
+    
+    def SendRavanUpdate(self, request, context):
+        """Send aggregated RAVAN state to clients."""
+        try:
+            with self.lock:
+                if self.global_ravan_state is None:
+                    context.set_code(grpc.StatusCode.UNAVAILABLE)
+                    context.set_details("No RAVAN update available")
+                    return
+                
+                data = {
+                    'ravan_state': self.global_ravan_state,
+                    'version': self.model_version
+                }
+                
+                self.logger.info(
+                    f"Sending RAVAN update with {len(self.global_ravan_state)} parameters, "
+                    f"version: {self.model_version}"
+                )
+            
+            for chunk in self._serialize_and_chunk_data(data):
+                yield parameter_server_pb2.RavanUpdateResponse(payload=chunk)
+                
+        except Exception as e:
+            self.logger.error(f"Error sending RAVAN update: {e}")
+            context.set_code(grpc.StatusCode.INTERNAL)
+            context.set_details(str(e))
+    
+    def _aggregate_ravan_states(self):
+        """Aggregate RAVAN states from all clients."""
+        if not self.accumulated_ravan_states:
+            return
+        
+        self.logger.info(f"Aggregating RAVAN states from {len(self.accumulated_ravan_states)} clients...")
+        
+        # Debug: Print all parameter names from all clients
+        for i, state in enumerate(self.accumulated_ravan_states):
+            self.logger.debug(f"Client {i} RAVAN parameters: {len(state)} params")
+        
+        # Use the aggregation function
+        self.global_ravan_state = aggregate_ravan_states(self.accumulated_ravan_states)
+        
+        if self.global_ravan_state:
+            self.logger.info(
+                f"RAVAN aggregation complete - "
+                f"Aggregated {len(self.global_ravan_state)} parameters"
+            )
+            self.logger.debug(f"Aggregated parameters: {list(self.global_ravan_state.keys())[:5]}...")
+        else:
+            self.logger.warning("RAVAN aggregation resulted in empty state")
+        
+        # Clear accumulated states
+        self.accumulated_ravan_states.clear()
+        self.ravan_versions.clear()
+        self.model_version += 1
+        
+        self.logger.info(f"RAVAN aggregation complete - new version: {self.model_version}")
+    
+    # ==================== Common Methods ====================
+    
     def CheckSyncStatus(self, request, context):
-        with self.grad_condition:
-            while self.phase != Phase.RECEIVING:
-                self.grad_condition.wait()  # Wait for the RECEIVING phase to start
+        """Check if synchronization should be triggered."""
+        with self.lock:
             current_time = time.time()
-            should_sync = (current_time - self.last_sync_time) >= self.sync_interval
-        return parameter_server_pb2.SyncStatusResponse(should_sync=should_sync)
+            time_since_last_sync = current_time - self.last_sync_time
+            
+            # Trigger sync based on time or accumulation
+            should_sync = (
+                self.should_sync or 
+                time_since_last_sync >= self.sync_interval or
+                len(self.accumulated_gradients) >= self.rpc_num_workers or
+                len(self.accumulated_ravan_states) >= self.rpc_num_workers
+            )
+            
+            if should_sync:
+                self.should_sync = False
+                self.last_sync_time = current_time
+                self.logger.info("Sync status check: triggering sync")
+            
+            return parameter_server_pb2.SyncStatusResponse(should_sync=should_sync)
+    
+    def ReceiveInitialModel(self, request_iterator, context):
+        """Receive initial model from the first client."""
+        try:
+            data, size_mb = self._deserialize_chunked_data(request_iterator)
+            
+            with self.lock:
+                self.initial_model = data
+                # Initialize global model state from the initial model
+                if hasattr(data, 'state_dict'):
+                    self.global_model_state = {k: v.clone() for k, v in data.state_dict().items()}
+                else:
+                    # If data is already a state dict
+                    self.global_model_state = {k: v.clone() for k, v in data.items()}
+                self.total_data_received += size_mb
+                
+                self.logger.info(
+                    f"Received initial model ({size_mb:.2f}MB) with "
+                    f"{len(self.global_model_state)} parameters"
+                )
+            
+            return parameter_server_pb2.Empty()
+            
+        except Exception as e:
+            self.logger.error(f"Error receiving initial model: {e}")
+            context.set_code(grpc.StatusCode.INTERNAL)
+            context.set_details(str(e))
+            return parameter_server_pb2.Empty()
+    
+    def SendInitialModel(self, request, context):
+        """Send initial model to clients."""
+        try:
+            with self.lock:
+                if self.initial_model is None:
+                    context.set_code(grpc.StatusCode.UNAVAILABLE)
+                    context.set_details("No initial model available")
+                    return
+                
+                data = {
+                    'model': self.initial_model,
+                    'version': self.model_version
+                }
+            
+            for chunk in self._serialize_and_chunk_data(data):
+                yield parameter_server_pb2.ModelResponse(model_chunk=chunk)
+                
+        except Exception as e:
+            self.logger.error(f"Error sending initial model: {e}")
+            context.set_code(grpc.StatusCode.INTERNAL)
+            context.set_details(str(e))
+    
+    def GetLatestModelState(self, request, context):
+        """Get the latest model state."""
+        try:
+            with self.lock:
+                if self.global_model_state is None:
+                    context.set_code(grpc.StatusCode.UNAVAILABLE)
+                    context.set_details("No model state available")
+                    return
+                
+                data = {
+                    'model_state': self.global_model_state,
+                    'version': self.model_version
+                }
+            
+            for chunk in self._serialize_and_chunk_data(data):
+                yield parameter_server_pb2.ModelStateResponse(state_chunk=chunk)
+                
+        except Exception as e:
+            self.logger.error(f"Error sending model state: {e}")
+            context.set_code(grpc.StatusCode.INTERNAL)
+            context.set_details(str(e))
+    
+    def NotifyParametersReceived(self, request, context):
+        """Acknowledge that parameters were received by client."""
+        return parameter_server_pb2.Empty()
+    
+    def NotifyInitialModelReceived(self, request, context):
+        """Acknowledge that initial model was received by client."""
+        return parameter_server_pb2.Empty()
+    
+    def NotifyModelStateReceived(self, request, context):
+        """Acknowledge that model state was received by client."""
+        return parameter_server_pb2.Empty()
+    
+    def get_statistics(self):
+        """Get server statistics."""
+        with self.lock:
+            return {
+                'model_version': self.model_version,
+                'accumulated_gradients': len(self.accumulated_gradients),
+                'accumulated_ravan_states': len(self.accumulated_ravan_states),
+                'total_data_received': self.total_data_received,
+                'total_data_sent': self.total_data_sent,
+                'has_global_model': self.global_model_state is not None,
+                'has_global_ravan_state': self.global_ravan_state is not None,
+            }
 
-def parse_arguments():
-    parser = argparse.ArgumentParser(description="Parameter Server")
-    parser.add_argument('--rpc_master_port', type=int, default=4242, help='Port of the RPC master node (the parameter server).')
-    parser.add_argument('--rpc_num_workers', type=int, default=1, help='Number of workers for training, excluding the parameter server.')
-    parser.add_argument('--sync_interval', type=int, default=60, help='Synchronization interval in seconds.')
-    parser.add_argument('--log_folder', type=str, default='ps_logs', help='Folder to store log files.')
-    parser.add_argument('--use_low_precision', action='store_true', help='Use low precision (BF16) for gradient and parameter communication.')
-    args = parser.parse_args()
-    return args
 
-def serve(rpc_master_port, rpc_num_workers, sync_interval, log_folder, use_low_precision):
-    server = grpc.server(futures.ThreadPoolExecutor(max_workers=rpc_num_workers))
-    parameter_server = ParameterServer(rpc_num_workers, sync_interval, log_folder, use_low_precision)
-    parameter_server_pb2_grpc.add_ParameterServerServicer_to_server(parameter_server, server)
-    server.add_insecure_port(f'[::]:{rpc_master_port}')
-    parameter_server.log_and_print(f"Parameter server starting on [::]:{rpc_master_port}")
+def serve_ravan_parameter_server(
+    rpc_master_port: int,
+    rpc_num_workers: int,
+    sync_interval: int,
+    log_folder: str = "logs"
+):
+    """
+    Start the RAVAN-enabled parameter server.
+    """
+    # Set up logging
+    import os
+    os.makedirs(log_folder, exist_ok=True)
+    
+    logging.basicConfig(
+        level=logging.INFO,
+        format='%(asctime)s - %(levelname)s - %(message)s',
+        handlers=[
+            logging.FileHandler(os.path.join(log_folder, 'parameter_server.log')),
+            logging.StreamHandler()
+        ]
+    )
+    logger = logging.getLogger(__name__)
+    
+    # Create server
+    server = grpc.server(futures.ThreadPoolExecutor(max_workers=10))
+    parameter_server = RavanParameterServer(rpc_num_workers, sync_interval, logger)
+    
+    parameter_server_pb2_grpc.add_ParameterServerServicer_to_server(
+        parameter_server, server
+    )
+    
+    listen_addr = f'[::]:{rpc_master_port}'
+    server.add_insecure_port(listen_addr)
+    
+    logger.info(f"Starting RAVAN Parameter Server on {listen_addr}")
+    logger.info(f"Configuration: workers={rpc_num_workers}, sync_interval={sync_interval}s")
+    
     server.start()
-    server.wait_for_termination()
+    
+    try:
+        while True:
+            time.sleep(60)  # Print stats every minute
+            stats = parameter_server.get_statistics()
+            logger.info(f"Server stats: {stats}")
+            
+    except KeyboardInterrupt:
+        logger.info("Shutting down parameter server...")
+        server.stop(0)
 
-def main():
-    args = parse_arguments()
-    serve(args.rpc_master_port, args.rpc_num_workers, args.sync_interval, args.log_folder, args.use_low_precision)
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description="RAVAN-enabled Parameter Server")
+    parser.add_argument("--rpc_master_port", type=int, default=4242, 
+                       help="Port for the parameter server")
+    parser.add_argument("--rpc_num_workers", type=int, default=1,
+                       help="Number of worker clients")
+    parser.add_argument("--sync_interval", type=int, default=20,
+                       help="Synchronization interval in seconds")
+    parser.add_argument("--log_folder", type=str, default="logs",
+                       help="Folder for log files")
+    
+    args = parser.parse_args()
+    
+    serve_ravan_parameter_server(
+        args.rpc_master_port,
+        args.rpc_num_workers, 
+        args.sync_interval,
+        args.log_folder
+    )

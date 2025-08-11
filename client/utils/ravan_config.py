@@ -167,6 +167,7 @@ class RavanLayer(nn.Module):
     
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Forward pass through RAVAN layer."""
+        device = x.device
         # Base layer computation
         if hasattr(self.base_layer, 'bias') and self.base_layer.bias is not None:
             result = F.linear(x, self.base_layer.weight, self.base_layer.bias)
@@ -178,10 +179,10 @@ class RavanLayer(nn.Module):
         
         for i in range(self.num_heads):
             head_name = f"head_{i}"
-            A_i = self.ravan_A[head_name]
-            R_i = self.ravan_R[head_name]  
-            B_i = self.ravan_B[head_name]
-            scaling_i = self.ravan_scaling[head_name]
+            A_i = self.ravan_A[head_name].to(device)  # Ensure on correct device
+            R_i = self.ravan_R[head_name].to(device)  # Ensure on correct device
+            B_i = self.ravan_B[head_name].to(device)  # Ensure on correct device
+            scaling_i = self.ravan_scaling[head_name].to(device)  # Ensure on correct device
             
             # Compute B_i @ R_i @ A_i @ x with scaling
             update = F.linear(x, A_i)  # A_i @ x

@@ -1,0 +1,437 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ---- Find repo root reliably ----
+if command -v git >/dev/null 2>&1 && git rev-parse --show-toplevel >/dev/null 2>&1; then
+  REPO_ROOT="$(git rev-parse --show-toplevel)"
+else
+  SCRIPT_PATH="${BASH_SOURCE[0]:-$0}"
+  REPO_ROOT="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
+fi
+
+cd "$REPO_ROOT"
+echo "Repo root: $PWD"
+
+# ---- Configuration ----
+export PYTHONPATH="$PWD:${PYTHONPATH:-}"
+export OTEL_SDK_DISABLED=true
+
+# Auto-detect GPU configuration
+if command -v nvidia-smi >/dev/null 2>&1; then
+  NUM_GPUS=$(nvidia-smi --query-gpu=index --format=csv,noheader,nounits | wc -l)
+  echo "Detected $NUM_GPUS GPU(s)"
+else
+  NUM_GPUS=1
+fi
+
+# Adjust workers based on available GPUs
+if [[ $NUM_GPUS -eq 1 ]]; then
+  NUM_WORKERS=1  # Single GPU: use 1 worker to avoid GPU conflicts
+  echo "⚠️  Single GPU detected: using 1 worker per method"
+else
+  NUM_WORKERS=2  # Multiple GPUs: can use more workers
+fi
+
+NUM_EPOCHS=3   # Keep short for comparison
+SYNC_INTERVAL=60
+
+# Mark packages
+[[ -f client/__init__.py ]] || touch client/__init__.py
+[[ -f client/utils/__init__.py ]] || touch client/utils/__init__.py
+
+CONFIG_FILE="client/config/question_answering.yaml"
+TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
+BASE_RESULTS="results/live_federated_${TIMESTAMP}"
+mkdir -p "$BASE_RESULTS"
+
+echo "=== Live Progress Federated RAVAN vs LoRA Comparison ==="
+echo "Workers: $NUM_WORKERS"
+echo "Epochs: $NUM_EPOCHS"
+echo "Sync interval: ${SYNC_INTERVAL}s"
+echo "Results dir: $BASE_RESULTS"
+echo "🔴 LIVE PROGRESS MODE - You'll see training steps in real-time!"
+echo ""
+
+preflight_python () {
+  echo "=== Preflight: Python env ==="
+  python - <<'PY'
+import os, sys, importlib.util
+print("sys.executable:", sys.executable)
+print("cwd:", os.getcwd())
+print("sys.path[0:3]:", sys.path[:3])
+print("client importable:", importlib.util.find_spec("client") is not None)
+
+# Check for required packages
+try:
+    import torch
+    print(f"✓ PyTorch available - version: {torch.__version__}")
+    if torch.cuda.is_available():
+        print(f"✓ CUDA available - {torch.cuda.device_count()} GPUs")
+    else:
+        print("! CUDA not available")
+except ImportError:
+    print("✗ PyTorch not available")
+
+try:
+    import transformers
+    print(f"✓ Transformers available - version: {transformers.__version__}")
+except ImportError:
+    print("✗ Transformers not available")
+
+try:
+    from peft import LoraConfig
+    print("✓ PEFT (LoRA) available")
+except ImportError:
+    print("✗ PEFT not available")
+
+# Check for RAVAN integration
+try:
+    from client.utils.ravan_integration import create_ravan_config
+    print("✓ RAVAN integration available")
+except ImportError as e:
+    print(f"✗ RAVAN integration not available: {e}")
+
+# Check config file
+config_path = "client/config/question_answering.yaml"
+if os.path.exists(config_path):
+    print(f"✓ Config file found: {config_path}")
+else:
+    print(f"✗ Config file missing: {config_path}")
+PY
+}
+
+cleanup_processes() {
+  echo "=== Cleaning up processes ==="
+  pkill -f "parameter_server.py" 2>/dev/null || true
+  pkill -f "client.train" 2>/dev/null || true
+  sleep 3
+  pkill -9 -f "parameter_server.py" 2>/dev/null || true
+  pkill -9 -f "client.train" 2>/dev/null || true
+  sleep 1
+}
+
+check_config_file() {
+  if [[ ! -f "$CONFIG_FILE" ]]; then
+    echo "❌ Config file not found: $CONFIG_FILE"
+    echo "Available config files:"
+    find client/config -name "*.yaml" 2>/dev/null || echo "No config files found"
+    exit 1
+  fi
+  echo "✓ Config file found: $CONFIG_FILE"
+}
+
+start_parameter_server() {
+  local method="$1"
+  local ps_logs_dir="$2"
+  
+  echo "=== Starting parameter server for $method ==="
+  cleanup_processes
+  
+  if [[ ! -f "server/parameter_server.py" ]]; then
+    echo "❌ Parameter server script not found: server/parameter_server.py"
+    exit 1
+  fi
+  
+  echo "Starting parameter server with config:"
+  echo "  Port: 4242"
+  echo "  Workers: $NUM_WORKERS"
+  echo "  Sync interval: ${SYNC_INTERVAL}s"
+  echo "  Log dir: $ps_logs_dir"
+  
+  python server/parameter_server.py \
+    --rpc_master_port 4242 \
+    --rpc_num_workers "$NUM_WORKERS" \
+    --sync_interval "$SYNC_INTERVAL" \
+    --log_folder "$ps_logs_dir" \
+    >"$ps_logs_dir/ps.out" 2>"$ps_logs_dir/ps.err" &
+  PS_PID=$!
+  
+  echo "Waiting for parameter server to initialize..."
+  sleep 8
+  
+  if ! kill -0 "$PS_PID" 2>/dev/null; then
+    echo "❌ Parameter server failed to start"
+    echo "=== Parameter server stdout ==="
+    cat "$ps_logs_dir/ps.out" 2>/dev/null || echo "No stdout"
+    echo "=== Parameter server stderr ==="
+    cat "$ps_logs_dir/ps.err" 2>/dev/null || echo "No stderr"
+    exit 1
+  fi
+  
+  echo "✓ Parameter server started successfully (PID: $PS_PID)"
+  return 0
+}
+
+run_single_worker_with_live_output() {
+  local method="$1"
+  local worker_rank="$2"
+  local out_dir="$3"
+  local worker_log="$4"
+  
+  # Smart GPU assignment
+  local gpu_id="0"  # Use GPU 0 for single GPU setups
+  if [[ $NUM_GPUS -gt 1 ]]; then
+    gpu_id=$((worker_rank % NUM_GPUS))
+  fi
+  
+  echo "🚀 Starting worker $worker_rank on GPU $gpu_id with LIVE OUTPUT..."
+  
+  # Set environment for this worker
+  export PYTHONPATH="$PWD:${PYTHONPATH:-}"
+  export ADAPTATION_METHOD="$method"
+  export RUN_TAG="${method}_worker_${worker_rank}"
+  export NUM_EPOCHS="$NUM_EPOCHS"
+  export ALWAYS_SAVE_CHECKPOINT="1"
+  export CUDA_VISIBLE_DEVICES="$gpu_id"
+  
+  echo "════════════════════════════════════════════════════════════════════"
+  echo "🔴 LIVE TRAINING OUTPUT - Worker $worker_rank ($method)"
+  echo "════════════════════════════════════════════════════════════════════"
+  
+  # Run training with live output using tee
+  python -m client.train \
+    --config "$CONFIG_FILE" \
+    --rpc_master_addr localhost \
+    --rpc_master_port 4242 \
+    --rpc_num_workers "$NUM_WORKERS" \
+    --rpc_worker_rank "$worker_rank" \
+    --use_low_precision \
+    --save_on_sync \
+    2>&1 | tee "$worker_log"
+  
+  local exit_code=${PIPESTATUS[0]}
+  
+  echo ""
+  echo "════════════════════════════════════════════════════════════════════"
+  echo "🏁 Worker $worker_rank COMPLETED (exit code: $exit_code)"
+  echo "════════════════════════════════════════════════════════════════════"
+  
+  if [[ $exit_code -eq 0 ]]; then
+    echo "✅ Worker $worker_rank completed successfully!"
+    
+    # Show quick summary
+    if grep -q "val loss" "$worker_log"; then
+      echo "🎯 Final validation loss:"
+      grep "val loss" "$worker_log" | tail -1
+    fi
+  else
+    echo "❌ Worker $worker_rank failed!"
+  fi
+  
+  return $exit_code
+}
+
+run_federated_training_with_live_progress() {
+  local method="$1"
+  local tag="$2"
+  
+  local ps_logs_dir="${BASE_RESULTS}/ps_logs_${tag}"
+  local out_dir="${BASE_RESULTS}/${tag}"
+  mkdir -p "$ps_logs_dir" "$out_dir"
+  
+  echo ""
+  echo "╔══════════════════════════════════════════════════════════════════╗"
+  echo "║                 STARTING $method TRAINING                        ║"
+  echo "╚══════════════════════════════════════════════════════════════════╝"
+  echo "Output directory: $out_dir"
+  echo "PS logs directory: $ps_logs_dir"
+  
+  # Start parameter server
+  start_parameter_server "$method" "$ps_logs_dir"
+  
+  # Trap to ensure cleanup
+  trap "cleanup_processes" EXIT
+  
+  echo "=== Starting $NUM_WORKERS workers for $method ==="
+  
+  local all_success=true
+  declare -a WORKER_LOGS=()
+  
+  if [[ $NUM_WORKERS -eq 1 ]]; then
+    # Single worker: run with live output
+    local worker_log="$out_dir/worker_0.log"
+    WORKER_LOGS[0]="$worker_log"
+    
+    if run_single_worker_with_live_output "$method" 0 "$out_dir" "$worker_log"; then
+      echo "✓ Single worker completed successfully"
+    else
+      echo "❌ Single worker failed"
+      all_success=false
+    fi
+  else
+    # Multiple workers: run in parallel (original logic)
+    declare -a WORKER_PIDS=()
+    
+    for worker_rank in $(seq 0 $((NUM_WORKERS - 1))); do
+      local worker_log="$out_dir/worker_${worker_rank}.log"
+      WORKER_LOGS[$worker_rank]="$worker_log"
+      
+      echo "Starting worker $worker_rank in background..."
+      run_single_worker_with_live_output "$method" "$worker_rank" "$out_dir" "$worker_log" &
+      WORKER_PIDS[$worker_rank]=$!
+      
+      echo "✓ Worker $worker_rank started (PID: ${WORKER_PIDS[$worker_rank]})"
+      sleep 5  # Stagger starts
+    done
+    
+    # Wait for all workers
+    echo "=== Waiting for workers to complete ==="
+    for worker_rank in $(seq 0 $((NUM_WORKERS - 1))); do
+      echo "Waiting for worker $worker_rank (PID: ${WORKER_PIDS[$worker_rank]})"
+      
+      if wait "${WORKER_PIDS[$worker_rank]}"; then
+        echo "✓ Worker $worker_rank completed successfully"
+      else
+        echo "❌ Worker $worker_rank failed"
+        all_success=false
+      fi
+    done
+  fi
+  
+  # Combine worker logs
+  echo "=== Combining worker logs ==="
+  if ls "$out_dir"/worker_*.log >/dev/null 2>&1; then
+    cat "$out_dir"/worker_*.log > "$out_dir/training.log"
+    echo "✓ Combined logs written to $out_dir/training.log"
+  else
+    echo "⚠️  No worker logs found to combine"
+    touch "$out_dir/training.log"
+  fi
+  
+  # Shutdown parameter server
+  echo "=== Shutting down parameter server ==="
+  if kill "$PS_PID" 2>/dev/null; then
+    echo "✓ Sent shutdown signal to parameter server"
+    wait "$PS_PID" 2>/dev/null || true
+  else
+    echo "⚠️  Parameter server already stopped"
+  fi
+  
+  # Print summary
+  echo ""
+  echo "=== SUMMARY FOR $method ==="
+  echo "Training success: $all_success"
+  
+  if [[ -f "$out_dir/training.log" ]] && grep -q "val loss" "$out_dir/training.log"; then
+    echo "📊 Validation losses:"
+    grep "val loss" "$out_dir/training.log" | tail -5
+  else
+    echo "⚠️  No validation losses found"
+  fi
+  
+  return $([ "$all_success" = true ] && echo 0 || echo 1)
+}
+
+# Main execution
+echo "=== Starting live progress federated training comparison ==="
+
+preflight_python
+check_config_file
+
+echo "== Run 1/2: RAVAN Training =="
+if run_federated_training_with_live_progress "ravan" "ravan"; then
+  echo "✅ RAVAN training completed successfully"
+  RAVAN_SUCCESS=true
+else
+  echo "❌ RAVAN training failed"
+  RAVAN_SUCCESS=false
+fi
+
+echo ""
+echo "⏳ Waiting 10 seconds between methods..."
+cleanup_processes
+sleep 10
+
+echo ""
+echo "== Run 2/2: LoRA Training =="
+if run_federated_training_with_live_progress "lora" "lora"; then
+  echo "✅ LoRA training completed successfully"
+  LORA_SUCCESS=true
+else
+  echo "❌ LoRA training failed"
+  LORA_SUCCESS=false
+fi
+
+echo ""
+echo "== Both training runs complete =="
+
+# Create comparison plot if both succeeded
+if [[ "$RAVAN_SUCCESS" = true && "$LORA_SUCCESS" = true ]]; then
+  echo "Analyzing results and creating comparison plot..."
+  
+  if [[ -f "tools/plot_compare_qna.py" ]]; then
+    python tools/plot_compare_qna.py \
+      --ravan "$BASE_RESULTS/ravan/training.log" \
+      --lora "$BASE_RESULTS/lora/training.log" \
+      --out "$BASE_RESULTS/live_federated_ravan_vs_lora.png"
+    echo "✓ Comparison plot created"
+  else
+    echo "⚠️  Plot script not found: tools/plot_compare_qna.py"
+  fi
+else
+  echo "⚠️  Skipping comparison plot due to failed runs"
+fi
+
+# Final results
+echo ""
+echo "╔══════════════════════════════════════════════════════════════════╗"
+echo "║                        FINAL RESULTS                            ║"
+echo "╚══════════════════════════════════════════════════════════════════╝"
+echo ""
+echo "🔵 RAVAN: $([ "$RAVAN_SUCCESS" = true ] && echo "✅ SUCCESS" || echo "❌ FAILED")"
+echo "🟠 LoRA:  $([ "$LORA_SUCCESS" = true ] && echo "✅ SUCCESS" || echo "❌ FAILED")"
+echo ""
+echo "📁 Results directory: $BASE_RESULTS"
+
+if [[ -f "$BASE_RESULTS/live_federated_ravan_vs_lora.png" ]]; then
+  echo "📊 Comparison plot: $BASE_RESULTS/live_federated_ravan_vs_lora.png"
+fi
+
+echo ""
+echo "📂 Check these files:"
+echo "- RAVAN logs: $BASE_RESULTS/ravan/"
+echo "- LoRA logs: $BASE_RESULTS/lora/"
+echo "- Parameter server logs: $BASE_RESULTS/ps_logs_*/"
+
+# Final comparison summary
+if [[ "$RAVAN_SUCCESS" = true && "$LORA_SUCCESS" = true ]]; then
+  echo ""
+  echo "🏆 COMPARISON SUMMARY:"
+  echo "════════════════════════════════════════════════════════════════════"
+  
+  echo ""
+  echo "🔵 RAVAN Validation Losses:"
+  if grep -q "val loss" "$BASE_RESULTS/ravan/training.log"; then
+    grep "val loss" "$BASE_RESULTS/ravan/training.log" | sed 's/^/   /'
+  else
+    echo "   No validation losses found"
+  fi
+  
+  echo ""
+  echo "🟠 LoRA Validation Losses:"
+  if grep -q "val loss" "$BASE_RESULTS/lora/training.log"; then
+    grep "val loss" "$BASE_RESULTS/lora/training.log" | sed 's/^/   /'
+  else
+    echo "   No validation losses found"
+  fi
+  
+  echo ""
+  echo "📈 Training Steps:"
+  echo "   RAVAN: $(grep -c "epoch.*step.*loss" "$BASE_RESULTS/ravan/training.log" 2>/dev/null || echo "0") steps"
+  echo "   LoRA:  $(grep -c "epoch.*step.*loss" "$BASE_RESULTS/lora/training.log" 2>/dev/null || echo "0") steps"
+  
+  # Best validation loss comparison
+  ravan_best=$(grep "val loss" "$BASE_RESULTS/ravan/training.log" 2>/dev/null | awk '{print $NF}' | sort -n | head -1 || echo "N/A")
+  lora_best=$(grep "val loss" "$BASE_RESULTS/lora/training.log" 2>/dev/null | awk '{print $NF}' | sort -n | head -1 || echo "N/A")
+  
+  echo ""
+  echo "🎯 Best Validation Loss:"
+  echo "   RAVAN: $ravan_best"
+  echo "   LoRA:  $lora_best"
+  
+  exit 0
+else
+  echo ""
+  echo "⚠️  Some methods failed, but logs are available for analysis"
+  exit 1
+fi
