@@ -776,6 +776,8 @@ def main():
             gStats.report()
 
     gStats.close()
+    # Clean up gRPC channel
+    channel.close()
 
 if __name__ == '__main__':
     main()
