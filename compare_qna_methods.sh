@@ -24,13 +24,10 @@ else
   NUM_GPUS=1
 fi
 
-# Adjust workers based on available GPUs
-if [[ $NUM_GPUS -eq 1 ]]; then
-  NUM_WORKERS=1  # Single GPU: use 1 worker to avoid GPU conflicts
-  echo "⚠️  Single GPU detected: using 1 worker per method"
-else
-  NUM_WORKERS=2  # Multiple GPUs: can use more workers
-fi
+# FIXED: Force 2 workers for federated learning simulation, regardless of GPU count
+NUM_WORKERS=2
+echo "🔧 FORCED: Using 2 workers for federated simulation (sequential execution on 1 GPU)"
+echo "⚠️  Note: Both workers will use GPU 0 but run sequentially to avoid conflicts"
 
 NUM_EPOCHS=3   # Keep short for comparison
 SYNC_INTERVAL=60
@@ -168,11 +165,8 @@ run_single_worker_with_live_output() {
   local out_dir="$3"
   local worker_log="$4"
   
-  # Smart GPU assignment
-  local gpu_id="0"  # Use GPU 0 for single GPU setups
-  if [[ $NUM_GPUS -gt 1 ]]; then
-    gpu_id=$((worker_rank % NUM_GPUS))
-  fi
+  # FIXED: Always use GPU 0 for single GPU setup
+  local gpu_id="0"
   
   echo "🚀 Starting worker $worker_rank on GPU $gpu_id with LIVE OUTPUT..."
   
@@ -247,19 +241,34 @@ run_federated_training_with_live_progress() {
   local all_success=true
   declare -a WORKER_LOGS=()
   
-  if [[ $NUM_WORKERS -eq 1 ]]; then
-    # Single worker: run with live output
-    local worker_log="$out_dir/worker_0.log"
-    WORKER_LOGS[0]="$worker_log"
+  # FIXED: Always run sequentially for single GPU, regardless of NUM_WORKERS
+  if [[ $NUM_GPUS -eq 1 ]]; then
+    echo "🔧 Single GPU detected: Running $NUM_WORKERS workers SEQUENTIALLY"
     
-    if run_single_worker_with_live_output "$method" 0 "$out_dir" "$worker_log"; then
-      echo "✓ Single worker completed successfully"
-    else
-      echo "❌ Single worker failed"
-      all_success=false
-    fi
+    # Run workers sequentially to avoid GPU conflicts
+    for worker_rank in $(seq 0 $((NUM_WORKERS - 1))); do
+      local worker_log="$out_dir/worker_${worker_rank}.log"
+      WORKER_LOGS[$worker_rank]="$worker_log"
+      
+      echo ""
+      echo "--- Starting Worker $worker_rank SEQUENTIALLY ---"
+      
+      if run_single_worker_with_live_output "$method" "$worker_rank" "$out_dir" "$worker_log"; then
+        echo "✓ Worker $worker_rank completed successfully"
+      else
+        echo "❌ Worker $worker_rank failed"
+        all_success=false
+      fi
+      
+      # Brief pause between workers
+      if [[ $worker_rank -lt $((NUM_WORKERS - 1)) ]]; then
+        echo "⏳ Brief pause before next worker..."
+        sleep 3
+      fi
+    done
+    
   else
-    # Multiple workers: run in parallel (original logic)
+    # Multiple GPUs: run in parallel (original logic)
     declare -a WORKER_PIDS=()
     
     for worker_rank in $(seq 0 $((NUM_WORKERS - 1))); do
@@ -428,6 +437,12 @@ if [[ "$RAVAN_SUCCESS" = true && "$LORA_SUCCESS" = true ]]; then
   echo "🎯 Best Validation Loss:"
   echo "   RAVAN: $ravan_best"
   echo "   LoRA:  $lora_best"
+  
+  echo ""
+  echo "📊 Federated Setup:"
+  echo "   Each method used 2 workers running sequentially on GPU 0"
+  echo "   Dataset was split between workers for proper federated simulation"
+  echo "   Parameter server aggregated updates from both workers"
   
   exit 0
 else

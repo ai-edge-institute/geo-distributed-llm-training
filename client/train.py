@@ -95,18 +95,52 @@ def init_dataloader(config: TrainingConfig, base_seed, rpc_worker_rank, rpc_num_
             world_size=world_size,
             logger=logger,
         )
-    elif config.task == FineTuningTask.QUESTION_ANSWERING:  # Fixed: This was indented wrong
+    elif config.task == FineTuningTask.QUESTION_ANSWERING:
         data_dir = os.path.join("client/data", config.dataset)
         train_file_path = os.path.join(data_dir, f"train_{config.model.name}.bin")
         val_file_path = os.path.join(data_dir, f"val_{config.model.name}.bin")
 
-        # Load datasets
-        train_dataset = torch.load(train_file_path)
-        val_dataset = torch.load(val_file_path)
+        # Load full datasets
+        full_train_dataset = torch.load(train_file_path)
+        full_val_dataset = torch.load(val_file_path)
         
         # Debug info
-        print(f"Train dataset type: {type(train_dataset)}")
-        print(f"Train dataset length: {len(train_dataset)}")
+        print(f"Full train dataset type: {type(full_train_dataset)}")
+        print(f"Full train dataset length: {len(full_train_dataset)}")
+        print(f"Worker rank: {rpc_worker_rank}, World size: {rpc_num_workers}")
+        
+        # FEDERATED LEARNING: Split dataset between workers
+        if rpc_num_workers > 1:
+            # Calculate split indices for this worker
+            total_train_samples = len(full_train_dataset)
+            total_val_samples = len(full_val_dataset)
+            
+            # Train dataset split
+            train_start_idx = (total_train_samples * rpc_worker_rank) // rpc_num_workers
+            train_end_idx = (total_train_samples * (rpc_worker_rank + 1)) // rpc_num_workers
+            
+            # Val dataset split  
+            val_start_idx = (total_val_samples * rpc_worker_rank) // rpc_num_workers
+            val_end_idx = (total_val_samples * (rpc_worker_rank + 1)) // rpc_num_workers
+            
+            # Create subsets for this worker
+            train_indices = list(range(train_start_idx, train_end_idx))
+            val_indices = list(range(val_start_idx, val_end_idx))
+            
+            train_dataset = torch.utils.data.Subset(full_train_dataset, train_indices)
+            val_dataset = torch.utils.data.Subset(full_val_dataset, val_indices)
+            
+            print(f"🔀 FEDERATED SPLIT - Worker {rpc_worker_rank}:")
+            print(f"   Train: [{train_start_idx}:{train_end_idx}] = {len(train_dataset)} samples")
+            print(f"   Val: [{val_start_idx}:{val_end_idx}] = {len(val_dataset)} samples")
+            
+        else:
+            # Single worker: use full datasets
+            train_dataset = full_train_dataset
+            val_dataset = full_val_dataset
+            print(f"📊 SINGLE WORKER - Using full datasets:")
+            print(f"   Train: {len(train_dataset)} samples")
+            print(f"   Val: {len(val_dataset)} samples")
     else:
         raise ValueError(f"Task {config.task} not supported")
 
@@ -436,21 +470,19 @@ def handle_parameter_synchronization(
     local_optimizer,
 ):
     """
-    Handle parameter synchronization with the parameter server.
-    This function abstracts the differences between LoRA and RAVAN synchronization.
+    Handle parameter synchronization with proper device management.
     """
     raw_model = model.module if dist_training else model
+
+    data_sent = 0.0
+    data_received = 0.0
     
     if adaptation_method.lower() == 'lora':
-        # LoRA synchronization: send gradients, receive updated parameters
+        # LoRA synchronization logic (unchanged)
         grads = [p.grad for p in raw_model.parameters() if p.requires_grad and p.grad is not None]
-
-        data_sent = parameter_client.send_gradients(
-            grads, big_steps_since_last_sync, model_version
-        )
+        data_sent = parameter_client.send_gradients(grads, big_steps_since_last_sync, model_version)
         updated_params, new_version, data_received = parameter_client.get_updated_parameters()
         
-        # Apply updated parameters to both raw_model and global_sync_model
         for name, param in raw_model.named_parameters():
             if name in updated_params and param.requires_grad:
                 param.data.copy_(updated_params[name].to(param.device))
@@ -459,55 +491,38 @@ def handle_parameter_synchronization(
             global_sync_model.load_state_dict(updated_params)
         
         model_version = new_version
-        
+
     elif adaptation_method.lower() == 'ravan':
-        ensure_ravan_on_device(raw_model, device)
-        if dist_training:
-            ensure_ravan_on_device(global_sync_model, device)
-        # RAVAN synchronization: send RAVAN state, receive averaged RAVAN state
         print_color("Extracting RAVAN state for synchronization...", "cyan")
         
-        # Extract RAVAN state from the model
+        # Extract and send RAVAN state
         ravan_state = get_ravan_state_dict(raw_model)
+        ravan_state = {k: v.to(device) for k, v in ravan_state.items()}
         
         if not ravan_state:
             print_color("Warning: No RAVAN state extracted!", "red")
-            debug_ravan_parameters(raw_model)
-            return model_version
+            return model_version, local_optimizer
         
-        print_color(f"Sending RAVAN state with {len(ravan_state)} parameters", "cyan")
+        # Send to parameter server
+        data_sent = parameter_client.send_ravan_state(
+            ravan_state, big_steps_since_last_sync, model_version
+        )
         
-        # Send RAVAN state to parameter server
-        try:
-            data_sent = parameter_client.send_ravan_state(
-                ravan_state, big_steps_since_last_sync, model_version
-            )
-            print_color(f"Successfully sent RAVAN state ({data_sent:.2f}MB)", "green")
-        except Exception as e:
-            print_color(f"Failed to send RAVAN state: {e}", "red")
-            raise
+        # Receive from parameter server  
+        global_ravan_state, new_version, data_received = parameter_client.get_ravan_update()
+        global_ravan_state = {k: v.to(device) for k, v in global_ravan_state.items()}
         
-        # Receive aggregated RAVAN state from parameter server
-        try:
-            global_ravan_state, new_version, data_received = parameter_client.get_ravan_update()
-            print_color(f"Received RAVAN update with {len(global_ravan_state)} parameters", "cyan")
-        except Exception as e:
-            print_color(f"Failed to receive RAVAN update: {e}", "red")
-            raise
+        # BEST FIX: Sync optimizer state with model before parameter update
+        print_color("🔧 Syncing optimizer state with model parameters", "yellow")
+        sync_optimizer_with_model_parameters(local_optimizer, raw_model, device)
         
-        # Load averaged state into both raw_model and global_sync_model
+        # Load into model
         load_ravan_state_dict(raw_model, global_ravan_state)
         if dist_training:
             load_ravan_state_dict(global_sync_model, global_ravan_state)
         
+        print_color(f"✅ RAVAN state synchronized on {device}", "green")
         
-        # SIMPLE FIX: Move all optimizer state tensors to correct device
-        if local_optimizer is not None:         # <— guard
-            for state in local_optimizer.state.values():
-                for k, v in state.items():
-                    if isinstance(v, torch.Tensor) and v.device != device:
-                        state[k] = v.to(device)
-    
         model_version = new_version
         
     else:
@@ -520,7 +535,73 @@ def handle_parameter_synchronization(
         "cyan"
     )
     
-    return model_version
+    return model_version, local_optimizer
+
+
+def sync_optimizer_with_model_parameters(optimizer, model, target_device):
+    """
+    Comprehensive optimizer device synchronization.
+    This ensures ALL optimizer state tensors are on the correct device.
+    """
+    print_color(f"🔧 Moving all optimizer state to {target_device}", "blue")
+    
+    moved_tensors = 0
+    
+    # 1. Ensure all model parameters are on target device
+    for param in model.parameters():
+        if param.device != target_device:
+            param.data = param.data.to(target_device)
+            moved_tensors += 1
+        if param.grad is not None and param.grad.device != target_device:
+            param.grad = param.grad.to(target_device)
+            moved_tensors += 1
+    
+    # 2. Move ALL optimizer state tensors to target device
+    for param_group in optimizer.param_groups:
+        for param in param_group['params']:
+            if param in optimizer.state:
+                param_state = optimizer.state[param]
+                
+                # Move ALL state tensors (exp_avg, exp_avg_sq, etc.)
+                for key, value in param_state.items():
+                    if isinstance(value, torch.Tensor):
+                        if value.device != target_device:
+                            param_state[key] = value.to(target_device)
+                            moved_tensors += 1
+                            print_color(f"    Moved {key} from {value.device} to {target_device}", "blue")
+    
+    # 3. Double-check for any remaining mismatches
+    device_issues = 0
+    for param_group in optimizer.param_groups:
+        for param in param_group['params']:
+            # Check parameter device
+            if param.device != target_device:
+                #print_color(f"⚠️  Parameter still on wrong device: {param.device}", "red")
+                param.data = param.data.to(target_device)
+                device_issues += 1
+                
+            # Check gradient device
+            if param.grad is not None and param.grad.device != target_device:
+                #print_color(f"⚠️  Gradient still on wrong device: {param.grad.device}", "red")
+                param.grad = param.grad.to(target_device)
+                device_issues += 1
+            
+            # Check optimizer state device
+            if param in optimizer.state:
+                param_state = optimizer.state[param]
+                for key, value in param_state.items():
+                    if isinstance(value, torch.Tensor) and value.device != target_device:
+                        #print_color(f"⚠️  Optimizer state {key} still on wrong device: {value.device}", "red")
+                        param_state[key] = value.to(target_device)
+                        device_issues += 1
+    
+    if moved_tensors > 0:
+        print_color(f"✅ Moved {moved_tensors} tensors to {target_device}", "green")
+    
+    if device_issues > 0:
+        print_color(f"🔧 Fixed {device_issues} remaining device issues", "yellow")
+    else:
+        print_color(f"✅ All optimizer state confirmed on {target_device}", "green")
 
 
 def main():
@@ -934,7 +1015,7 @@ def main():
                 if should_sync:
                     # Handle parameter synchronization
                     try:
-                        model_version = handle_parameter_synchronization(
+                        model_version, local_optimizer = handle_parameter_synchronization(
                             model,
                             global_sync_model,
                             parameter_client,
@@ -943,7 +1024,7 @@ def main():
                             model_version,
                             dist_training,
                             device,
-                            local_optimizer = local_optimizer,
+                            local_optimizer,
                         )
                         
                         # Reset counter

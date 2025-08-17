@@ -19,76 +19,42 @@ import shared.grpc_parameter_server.parameter_server_pb2_grpc as parameter_serve
 
 def aggregate_ravan_states(ravan_states: list) -> Dict[str, torch.Tensor]:
     """
-    Aggregate RAVAN states from multiple clients.
-    
-    Args:
-        ravan_states: List of RAVAN state dictionaries from different clients
-        
-    Returns:
-        Aggregated RAVAN state dictionary
+    Aggregate RAVAN products (s_i * H_i) from multiple clients.
+    Returns aggregated H values with scaling reset to 1.0.
     """
     if not ravan_states:
         return {}
     
-    # Filter out empty states
     valid_states = [state for state in ravan_states if state]
     if not valid_states:
         return {}
     
-    # Initialize the aggregated state
     aggregated_state = {}
     
-    # Get all parameter names from all states
+    # Get all H parameter names from all states
     all_param_names = set()
     for state in valid_states:
         all_param_names.update(state.keys())
     
     for param_name in all_param_names:
-        # Collect tensors for this parameter from all clients that have it
-        param_tensors = []
-        scaling_factors = []
+        if 'ravan_H' not in param_name:
+            continue  # Skip non-H parameters
+            
+        # Collect s_i * H_i products from all clients
+        param_products = []
         
         for state in valid_states:
             if param_name in state:
-                tensor = state[param_name]
-                if tensor is not None and isinstance(tensor, torch.Tensor):
-                    param_tensors.append(tensor)
-                    
-                    # If this is an R matrix, try to get the corresponding scaling factor
-                    if 'ravan_R' in param_name:
-                        scaling_param_name = param_name.replace('ravan_R', 'ravan_scaling')
-                        scaling = state.get(scaling_param_name, torch.tensor(1.0))
-                        if isinstance(scaling, torch.Tensor):
-                            scaling_factors.append(scaling.item() if scaling.numel() == 1 else scaling)
-                        else:
-                            scaling_factors.append(1.0)
+                product = state[param_name]
+                if product is not None and isinstance(product, torch.Tensor):
+                    param_products.append(product)
         
-        if not param_tensors:
-            continue
+        if param_products:
+            # Average the products: mean(s_i * H_i)
+            averaged_product = torch.stack(param_products).mean(dim=0)
             
-        # Improved aggregation logic for RAVAN
-        if 'ravan_R' in param_name and len(scaling_factors) == len(param_tensors):
-            # For R matrices, apply scaling-weighted averaging
-            weighted_sum = torch.zeros_like(param_tensors[0])
-            total_weight = 0.0
-            
-            for r_tensor, scaling in zip(param_tensors, scaling_factors):
-                weight = scaling if isinstance(scaling, (int, float)) else scaling.item()
-                weighted_sum += weight * r_tensor
-                total_weight += abs(weight)  # Use absolute value to handle negative weights
-            
-            if total_weight > 1e-8:  # Avoid division by very small numbers
-                aggregated_state[param_name] = weighted_sum / total_weight
-            else:
-                aggregated_state[param_name] = torch.stack(param_tensors).mean(dim=0)
-                
-        elif 'ravan_scaling' in param_name:
-            # For scaling factors, we take the mean
-            aggregated_state[param_name] = torch.stack(param_tensors).mean(dim=0)
-            
-        else:
-            # For other parameters (A, B if they were trainable), simple averaging
-            aggregated_state[param_name] = torch.stack(param_tensors).mean(dim=0)
+            # Store as H parameter (scaling will be reset to 1.0 in load function)
+            aggregated_state[param_name] = averaged_product
     
     return aggregated_state
 

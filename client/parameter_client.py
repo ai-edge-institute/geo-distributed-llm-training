@@ -284,56 +284,36 @@ ParameterClient = ParameterClient
 
 def aggregate_ravan_states(ravan_states: list) -> Dict[str, torch.Tensor]:
     """
-    Aggregate RAVAN states from multiple clients.
-    
-    Args:
-        ravan_states: List of RAVAN state dictionaries from different clients
-        
-    Returns:
-        Aggregated RAVAN state dictionary
+    Aggregate RAVAN products (s_i * H_i) from multiple clients.
+    This is the same logic as the server-side for testing/reference.
     """
     if not ravan_states:
         return {}
     
-    # Initialize the aggregated state with the first client's state
+    valid_states = [state for state in ravan_states if state]
+    if not valid_states:
+        return {}
+    
     aggregated_state = {}
     
-    # Get all parameter names from the first state
-    param_names = list(ravan_states[0].keys())
+    # Get all H parameter names from all states
+    all_param_names = set()
+    for state in valid_states:
+        all_param_names.update(state.keys())
     
-    for param_name in param_names:
-        # Stack tensors from all clients
-        param_tensors = [state[param_name] for state in ravan_states if param_name in state]
+    for param_name in all_param_names:
+        # Collect s_i * H_i products from all clients
+        param_products = []
         
-        if param_tensors:
-            # For RAVAN, we need special handling based on parameter type
-            if 'ravan_R' in param_name:
-                # For R matrices, we apply scaling-weighted averaging
-                # Extract corresponding scaling factors
-                scaling_param_name = param_name.replace('ravan_R', 'ravan_scaling')
-                scaling_factors = [state.get(scaling_param_name, torch.tensor(1.0)) for state in ravan_states]
-                
-                # Weighted average of R matrices
-                weighted_sum = torch.zeros_like(param_tensors[0])
-                total_weight = 0.0
-                
-                for r_tensor, scaling in zip(param_tensors, scaling_factors):
-                    weight = scaling.item() if scaling.numel() == 1 else scaling
-                    weighted_sum += weight * r_tensor
-                    total_weight += weight
-                
-                if total_weight > 0:
-                    aggregated_state[param_name] = weighted_sum / total_weight
-                else:
-                    aggregated_state[param_name] = torch.stack(param_tensors).mean(dim=0)
-                    
-            elif 'ravan_scaling' in param_name:
-                # For scaling factors, we take the mean
-                aggregated_state[param_name] = torch.stack(param_tensors).mean(dim=0)
-                
-            else:
-                # For other parameters (A, B if they were trainable), simple averaging
-                aggregated_state[param_name] = torch.stack(param_tensors).mean(dim=0)
+        for state in valid_states:
+            if param_name in state:
+                product = state[param_name]
+                if product is not None and isinstance(product, torch.Tensor):
+                    param_products.append(product)
+        
+        if param_products:
+            # Simple averaging of products maintains exact aggregation
+            aggregated_state[param_name] = torch.stack(param_products).mean(dim=0)
     
     return aggregated_state
 
