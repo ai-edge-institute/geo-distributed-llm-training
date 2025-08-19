@@ -190,7 +190,7 @@ class GrafanaStats:
         # secrets
         self.url = "http://64.227.16.211:8086"
         self.org = "aiedge"
-        self.bucket = "e2e3a"
+        self.bucket = "e2e3a_hybrid_lora"
         self.token = "e2e3a_token"
         # InfluxDB client and write API
         self.client = InfluxDBClient(url="http://64.227.16.211:8086", token=self.token)
@@ -212,7 +212,7 @@ class GrafanaStats:
         points.append(
             Point("pretraining")
             .tag("type", "loss_train")
-            .tag("client", f"client_{self.curr_clientID}")
+            .tag("client", f"Worker {self.curr_clientID}")
             .field("value", self.loss_train)
             .field("epoch", self.curr_epoch)
             .time(_ts, WritePrecision.NS)
@@ -220,7 +220,7 @@ class GrafanaStats:
         points.append(
             Point("pretraining")
             .tag("type", "loss_val")
-            .tag("client", f"client_{self.curr_clientID}")
+            .tag("client", f"Worker {self.curr_clientID}")
             .field("value", self.loss_val)
             .field("epoch", self.curr_epoch)
             .time(_ts, WritePrecision.NS)
@@ -228,7 +228,7 @@ class GrafanaStats:
         points.append(
             Point("pretraining")
             .tag("type", "bytes_received")
-            .tag("client", f"client_{self.curr_clientID}")
+            .tag("client", f"Worker {self.curr_clientID}")
             .field("value", float(self.tot_data_received / (1024 ** 3)))
             .field("epoch", self.curr_epoch)
             .time(_ts, WritePrecision.NS)
@@ -236,7 +236,7 @@ class GrafanaStats:
         points.append(
             Point("pretraining")
             .tag("type", "gpu_util")
-            .tag("client", f"client_{self.curr_clientID}")
+            .tag("client", f"Worker {self.curr_clientID}")
             .field("value", float(self.gpu_util))
             .field("epoch", self.curr_epoch)
             .time(_ts, WritePrecision.NS)
@@ -244,7 +244,7 @@ class GrafanaStats:
         points.append(
             Point("pretraining")
             .tag("type", "rtt_latest")
-            .tag("client", f"client_{self.curr_clientID}")
+            .tag("client", f"Worker {self.curr_clientID}")
             .field("value", float(self.rtt_latest))
             .field("epoch", self.curr_epoch)
             .time(_ts, WritePrecision.NS)
@@ -255,7 +255,7 @@ class GrafanaStats:
         points.append(
             Point("pretraining")
             .tag("type", "rtt_avg")
-            .tag("client", f"client_{self.curr_clientID}")
+            .tag("client", f"Worker {self.curr_clientID}")
             .field("value", float(_avg_value))
             .field("epoch", self.curr_epoch)
             .time(_ts, WritePrecision.NS)
