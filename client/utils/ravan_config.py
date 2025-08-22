@@ -83,7 +83,7 @@ class RavanLayer(nn.Module):
         
         # Create RAVAN parameters for each head
         self.ravan_A = nn.ParameterDict()
-        self.ravan_R = nn.ParameterDict()
+        self.ravan_H = nn.ParameterDict()
         self.ravan_B = nn.ParameterDict()
         self.ravan_scaling = nn.ParameterDict()
         
@@ -94,7 +94,7 @@ class RavanLayer(nn.Module):
             self.ravan_A[head_name] = nn.Parameter(
                 torch.randn(r, in_features) * a_var
             )
-            self.ravan_R[head_name] = nn.Parameter(
+            self.ravan_H[head_name] = nn.Parameter(
                 torch.randn(r, r) * r_var
             )
             self.ravan_B[head_name] = nn.Parameter(
@@ -180,7 +180,7 @@ class RavanLayer(nn.Module):
         for i in range(self.num_heads):
             head_name = f"head_{i}"
             A_i = self.ravan_A[head_name].to(device)  # Ensure on correct device
-            R_i = self.ravan_R[head_name].to(device)  # Ensure on correct device
+            R_i = self.ravan_H[head_name].to(device)  # Ensure on correct device
             B_i = self.ravan_B[head_name].to(device)  # Ensure on correct device
             scaling_i = self.ravan_scaling[head_name].to(device)  # Ensure on correct device
             

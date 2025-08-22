@@ -377,17 +377,14 @@ def create_ravan_compatible_parameter_server():
                 yield parameter_server_pb2.RavanUpdateResponse(payload=chunk)
 
 
-# ==================== Testing and Validation ====================
-
 def test_ravan_parameter_client():
     """Test function for RAVAN parameter client functionality."""
     print("Testing RAVAN Parameter Client...")
     
-    # Create dummy RAVAN state
     dummy_ravan_state = {
-        'model.attn.c_attn.ravan_R.head_0': torch.randn(8, 8),
+        'model.attn.c_attn.ravan_H.head_0': torch.randn(8, 8),
         'model.attn.c_attn.ravan_scaling.head_0': torch.tensor(1.0),
-        'model.attn.c_attn.ravan_R.head_1': torch.randn(8, 8),
+        'model.attn.c_attn.ravan_H.head_1': torch.randn(8, 8),
         'model.attn.c_attn.ravan_scaling.head_1': torch.tensor(0.8),
     }
     

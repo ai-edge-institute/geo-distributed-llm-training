@@ -1,8 +1,3 @@
-"""
-Complete Parameter Server with RAVAN Support
-This module provides a full-featured parameter server that handles both LoRA and RAVAN training.
-"""
-
 import io
 import torch
 import grpc
@@ -18,10 +13,6 @@ import shared.grpc_parameter_server.parameter_server_pb2_grpc as parameter_serve
 
 
 def aggregate_ravan_states(ravan_states: list) -> Dict[str, torch.Tensor]:
-    """
-    Aggregate RAVAN products (s_i * H_i) from multiple clients.
-    Returns aggregated H values with scaling reset to 1.0.
-    """
     if not ravan_states:
         return {}
     
@@ -60,9 +51,6 @@ def aggregate_ravan_states(ravan_states: list) -> Dict[str, torch.Tensor]:
 
 
 class RavanParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
-    """
-    Enhanced Parameter Server that supports both LoRA and RAVAN training methods.
-    """
     
     def __init__(self, rpc_num_workers: int, sync_interval: int, logger: logging.Logger):
         self.rpc_num_workers = rpc_num_workers
@@ -96,7 +84,6 @@ class RavanParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         self._start_sync_timer()
     
     def _start_sync_timer(self):
-        """Start the timer that triggers periodic synchronization."""
         def sync_timer():
             while True:
                 time.sleep(self.sync_interval)
@@ -110,7 +97,6 @@ class RavanParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         timer_thread.start()
     
     def _deserialize_chunked_data(self, request_iterator):
-        """Helper method to deserialize chunked data."""
         buffer = io.BytesIO()
         for chunk in request_iterator:
             if hasattr(chunk, 'gradient_chunk'):
@@ -126,7 +112,6 @@ class RavanParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         return data, size_mb
     
     def _serialize_and_chunk_data(self, data, chunk_size=1024*1024):
-        """Helper method to serialize and chunk data."""
         buffer = io.BytesIO()
         torch.save(data, buffer)
         payload = buffer.getvalue()
@@ -151,7 +136,6 @@ class RavanParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
                     f"Total accumulated: {len(self.accumulated_gradients)}/{self.rpc_num_workers}"
                 )
                 
-                # Trigger aggregation if we have enough gradients
                 if len(self.accumulated_gradients) >= self.rpc_num_workers:
                     self._aggregate_gradients()
             
@@ -164,7 +148,6 @@ class RavanParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             return parameter_server_pb2.Empty()
     
     def SendUpdatedParameters(self, request, context):
-        """Send updated parameters to clients (LoRA method)."""
         try:
             with self.lock:
                 if self.global_model_state is None:
@@ -186,7 +169,6 @@ class RavanParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             context.set_details(str(e))
     
     def _aggregate_gradients(self):
-        """Aggregate gradients from all clients (LoRA method)."""
         if not self.accumulated_gradients:
             return
         
@@ -204,10 +186,9 @@ class RavanParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             else:
                 aggregated_grads.append(None)
         
-        # Apply gradients to global model state (simple SGD update)
         if self.global_model_state is not None:
             param_names = list(self.global_model_state.keys())
-            lr = 0.01  # Simple learning rate
+            lr = 0.01  
             
             for i, grad in enumerate(aggregated_grads):
                 if grad is not None and i < len(param_names):
@@ -215,17 +196,13 @@ class RavanParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
                     if param_name in self.global_model_state:
                         self.global_model_state[param_name] -= lr * grad
         
-        # Clear accumulated gradients
         self.accumulated_gradients.clear()
         self.gradient_versions.clear()
         self.model_version += 1
         
         self.logger.info(f"LoRA gradient aggregation complete - new version: {self.model_version}")
-    
-    # ==================== RAVAN-Specific Methods ====================
-    
+        
     def ReceiveRavanState(self, request_iterator, context):
-        """Receive RAVAN state from clients."""
         try:
             data, size_mb = self._deserialize_chunked_data(request_iterator)
             
@@ -311,9 +288,7 @@ class RavanParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         self.model_version += 1
         
         self.logger.info(f"RAVAN aggregation complete - new version: {self.model_version}")
-    
-    # ==================== Common Methods ====================
-    
+        
     def CheckSyncStatus(self, request, context):
         """Check if synchronization should be triggered."""
         with self.lock:
@@ -364,7 +339,7 @@ class RavanParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             return parameter_server_pb2.Empty()
     
     def SendInitialModel(self, request, context):
-        """Send initial model to clients."""
+        """Send initial moel to clients."""
         try:
             with self.lock:
                 if self.initial_model is None:

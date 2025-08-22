@@ -1,8 +1,3 @@
-"""
-Fixed RAVAN Integration for GPT2ForQuestionAnswering
-This module fixes the target module detection and handles both text generation and QA tasks.
-"""
-
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -58,7 +53,7 @@ class RavanLayer(nn.Module):
         
         # Create RAVAN parameters for each head
         self.ravan_A = nn.ParameterDict()
-        self.ravan_H = nn.ParameterDict()  # Changed from ravan_R to ravan_H
+        self.ravan_H = nn.ParameterDict() 
         self.ravan_B = nn.ParameterDict()
         self.ravan_scaling = nn.ParameterDict()
         
@@ -69,7 +64,7 @@ class RavanLayer(nn.Module):
                 torch.randn(r, in_features) * a_var,
                 requires_grad=False  # A is frozen
             )
-            self.ravan_H[head_name] = nn.Parameter(  # Changed from ravan_R
+            self.ravan_H[head_name] = nn.Parameter( 
                 torch.randn(r, r) * r_var,
                 requires_grad=True   # H is trainable
             )
@@ -210,7 +205,7 @@ class RavanLayer(nn.Module):
                 )
                 
                 # H matrices get identity + small noise initialization
-                self.ravan_H[head_name].data.copy_(  # Changed from ravan_R to ravan_H
+                self.ravan_H[head_name].data.copy_(  
                     torch.eye(self.r) + 0.01 * torch.randn(self.r, self.r)
                 )
         
@@ -227,7 +222,7 @@ class RavanLayer(nn.Module):
                 head_name = f"head_{i}"
                 self.ravan_B[head_name].data.copy_(B_shared)
                 self.ravan_A[head_name].data.copy_(A_shared)
-                self.ravan_H[head_name].data.copy_(H_shared)  # Changed from ravan_R
+                self.ravan_H[head_name].data.copy_(H_shared) 
 
     def _shared_subspace_init(self, in_features, out_features):
         """Initialize heads in a shared subspace."""
@@ -246,7 +241,7 @@ class RavanLayer(nn.Module):
                     (H_i @ N * self.a_var)
                 )
                 # H gets the transformation matrix
-                self.ravan_H[head_name].data.copy_(H_i * self.r_var)  # Changed from ravan_R
+                self.ravan_H[head_name].data.copy_(H_i * self.r_var) 
     
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Forward pass through RAVAN layer."""
@@ -543,7 +538,7 @@ def print_ravan_parameters(model):
         if param.requires_grad:
             trainable_params += param_count
             
-        if any(ravan_component in name for ravan_component in ['ravan_A', 'ravan_R', 'ravan_B', 'ravan_scaling']):
+        if any(ravan_component in name for ravan_component in ['ravan_A', 'ravan_H', 'ravan_B', 'ravan_scaling']):
             ravan_found = True
             ravan_params += param_count
             status = "TRAINABLE" if param.requires_grad else "FROZEN"
@@ -571,12 +566,12 @@ def validate_ravan_setup(model):
     ravan_param_count = 0
     
     for name, param in model.named_parameters():
-        if any(ravan_component in name for ravan_component in ['ravan_A', 'ravan_R', 'ravan_B', 'ravan_scaling']):
+        if any(ravan_component in name for ravan_component in ['ravan_A', 'ravan_H', 'ravan_B', 'ravan_scaling']):
             has_ravan_layers = True
             ravan_param_count += 1
             
             # Only R and scaling parameters should be trainable in RAVAN
-            if ('ravan_R' in name or 'ravan_scaling' in name):
+            if ('ravan_H' in name or 'ravan_scaling' in name):
                 if not param.requires_grad:
                     print(f"❌ Error: RAVAN parameter {name} should be trainable but is not")
                     ravan_params_correct = False
@@ -607,7 +602,7 @@ def get_ravan_state_dict(model):
     
     # Find all H parameters and compute their products with scaling factors
     for name, param in model.named_parameters():
-        if param.requires_grad and 'ravan_H' in name:  # Changed from ravan_R to ravan_H
+        if param.requires_grad and 'ravan_H' in name: 
             # Find the corresponding scaling parameter
             scaling_name = name.replace('ravan_H', 'ravan_scaling')
             scaling_param = None

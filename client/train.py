@@ -38,11 +38,9 @@ import torch
 from torch.utils.data import DataLoader
 from client.model.gpt2 import CausalSelfAttention, MLP
 
-# Distributed Training Functions
 import torch.distributed as dist
 import torch.cuda.nccl as nccl
 
-# FSDP
 from torch.distributed.fsdp import (
     FullyShardedDataParallel as FSDP,
     ShardingStrategy,
@@ -55,7 +53,6 @@ from client.parameter_client import ParameterClient
 from client.utils.fsdp_utils import bfloat_support, MixedPrecisionPolicies
 from client.utils.training_utils import get_lr, setup_distributed_training
 
-# For LoRA (when needed)
 from peft import LoraConfig, get_peft_model
 
 from client.utils.config import TrainingConfig, FineTuningTask, RANDOM_SEED
@@ -105,34 +102,30 @@ def init_dataloader(config: TrainingConfig, base_seed, rpc_worker_rank, rpc_num_
         full_val_dataset = torch.load(val_file_path)
         
         # Debug info
-        print(f"Full train dataset type: {type(full_train_dataset)}")
-        print(f"Full train dataset length: {len(full_train_dataset)}")
-        print(f"Worker rank: {rpc_worker_rank}, World size: {rpc_num_workers}")
+        # print(f"Full train dataset type: {type(full_train_dataset)}")
+        # print(f"Full train dataset length: {len(full_train_dataset)}")
+        # print(f"Worker rank: {rpc_worker_rank}, World size: {rpc_num_workers}")
         
-        # FEDERATED LEARNING: Split dataset between workers
+        # Split dataset between workers
         if rpc_num_workers > 1:
-            # Calculate split indices for this worker
             total_train_samples = len(full_train_dataset)
             total_val_samples = len(full_val_dataset)
             
-            # Train dataset split
             train_start_idx = (total_train_samples * rpc_worker_rank) // rpc_num_workers
             train_end_idx = (total_train_samples * (rpc_worker_rank + 1)) // rpc_num_workers
             
-            # Val dataset split  
             val_start_idx = (total_val_samples * rpc_worker_rank) // rpc_num_workers
             val_end_idx = (total_val_samples * (rpc_worker_rank + 1)) // rpc_num_workers
             
-            # Create subsets for this worker
             train_indices = list(range(train_start_idx, train_end_idx))
             val_indices = list(range(val_start_idx, val_end_idx))
             
             train_dataset = torch.utils.data.Subset(full_train_dataset, train_indices)
             val_dataset = torch.utils.data.Subset(full_val_dataset, val_indices)
             
-            print(f"🔀 FEDERATED SPLIT - Worker {rpc_worker_rank}:")
-            print(f"   Train: [{train_start_idx}:{train_end_idx}] = {len(train_dataset)} samples")
-            print(f"   Val: [{val_start_idx}:{val_end_idx}] = {len(val_dataset)} samples")
+            # print(f"FEDERATED SPLIT - Worker {rpc_worker_rank}:")
+            # print(f"Train: [{train_start_idx}:{train_end_idx}] = {len(train_dataset)} samples")
+            # print(f"Val: [{val_start_idx}:{val_end_idx}] = {len(val_dataset)} samples")
             
         else:
             # Single worker: use full datasets
@@ -144,11 +137,9 @@ def init_dataloader(config: TrainingConfig, base_seed, rpc_worker_rank, rpc_num_
     else:
         raise ValueError(f"Task {config.task} not supported")
 
-    # Create data loaders
     device = config.device
     device_type = "cuda" if "cuda" in device else "cpu"
     
-    # Fixed: Removed duplicate code
     if device_type == "cuda":
         train_loader = DataLoader(
             train_dataset,
@@ -184,7 +175,6 @@ def init_dataloader(config: TrainingConfig, base_seed, rpc_worker_rank, rpc_num_
 
 
 def set_fsdp_config(config):
-    """Set up FSDP configuration."""
     if config.sharding_strategy == "full_shard":
         model_sharding_strategy = ShardingStrategy.FULL_SHARD
     elif config.sharding_strategy == "no_shard":
@@ -206,7 +196,6 @@ def set_fsdp_config(config):
         )
         mp_policy = MixedPrecisionPolicies.bfSixteen_working
 
-    # Wrapping policy
     wrapping_policy = ModuleWrapPolicy({CausalSelfAttention, MLP})
 
     return model_sharding_strategy, mp_policy, wrapping_policy
@@ -214,7 +203,6 @@ def set_fsdp_config(config):
 
 @torch.no_grad()
 def estimate_loss(model, eval_iters, config: TrainingConfig, val_dataloader, dist_training):
-    """Estimate validation loss."""
     model.eval()
     eval_iters = len(val_dataloader) if eval_iters == -1 else eval_iters
     device_type = "cuda" if "cuda" in config.device else "cpu"
@@ -286,7 +274,6 @@ def estimate_loss(model, eval_iters, config: TrainingConfig, val_dataloader, dis
 
 
 def create_logger(config: TrainingConfig, dist_local_rank):
-    """Create training logger."""
     model_name = config.model.name
     log_dir = config.log_dir
 
@@ -302,7 +289,6 @@ def create_logger(config: TrainingConfig, dist_local_rank):
 
 
 def create_gpu_logger(config: TrainingConfig, dist_local_rank):
-    """Create GPU utilization logger."""
     model_name = config.model.name
     log_dir = config.log_dir
 
@@ -318,7 +304,6 @@ def create_gpu_logger(config: TrainingConfig, dist_local_rank):
 
 
 def log_gpu_utilization(logger, otel_gauge, device_index):
-    """Log GPU utilization in a separate thread."""
     while True:
         gpu_utilization = torch.cuda.utilization(device_index)
         logger.info(f"{gpu_utilization}%")
@@ -327,7 +312,6 @@ def log_gpu_utilization(logger, otel_gauge, device_index):
 
 
 class ProgramArguments(BaseSettings):
-    """Program arguments configuration."""
     config: str = Field(..., description="Path to the YAML configuration file.")
     rpc_master_addr: str = Field(..., description="Address of the RPC master node (the parameter server)")
     rpc_master_port: int = Field(default=4242, description="Port of the RPC master node (the parameter server).")
@@ -339,7 +323,6 @@ class ProgramArguments(BaseSettings):
 
 
 def args_from_model(parser: argparse.ArgumentParser, model: ProgramArguments) -> ProgramArguments:
-    """Add Pydantic model to an ArgumentParser."""
     fields = model.model_fields
     for name, field in fields.items():
         arguments = {
@@ -358,7 +341,6 @@ def args_from_model(parser: argparse.ArgumentParser, model: ProgramArguments) ->
 
 
 def initialize_config():
-    """Initialize configuration from command line arguments."""
     parser = argparse.ArgumentParser(description="Train an LLM.")
     args = args_from_model(parser, ProgramArguments)
     config = TrainingConfig.from_yaml(args.config)
@@ -370,9 +352,6 @@ def setup_adaptation_method(model, adaptation_method, device, config):
     Set up the adaptation method (LoRA or RAVAN) for the model.
     This handles both text generation and question answering tasks.
     """
-    print_color(f"Setting up adaptation method: {adaptation_method}", "yellow")
-    print_color(f"Task type: {config.task}", "yellow")
-    
     # Determine target modules based on task
     if config.task == FineTuningTask.QUESTION_ANSWERING:
         # GPT2ForQuestionAnswering has transformer layers under 'transformer.h.{layer_num}'
@@ -387,15 +366,14 @@ def setup_adaptation_method(model, adaptation_method, device, config):
     
     # Apply adaptation method
     if adaptation_method.lower() == 'ravan':
-        # RAVAN Configuration
         ravan_config = create_ravan_config(
             rank=8,  # Low-rank dimension
             lora_alpha=32,  # Scaling factor
             lora_dropout=0.1,  # Dropout
             num_heads=4,  # RAVAN-specific: number of heads
-            b_var=0.0,  # RAVAN-specific: B matrix variance
-            r_var=0.02,  # RAVAN-specific: R matrix variance  
-            a_var=0.02,  # RAVAN-specific: A matrix variance
+            b_var=0.0,  
+            r_var=0.02,  
+            a_var=0.02,
             init_scheme="random_normal",  # Initialization scheme
             target_modules=target_modules  # Task-specific target modules
         )
@@ -421,17 +399,15 @@ def setup_adaptation_method(model, adaptation_method, device, config):
     elif adaptation_method.lower() == 'lora':
         # LoRA Configuration with task-specific modules
         lora_config = LoraConfig(
-            r=8,  # Low-rank dimension
-            lora_alpha=32,  # Scaling factor
-            lora_dropout=0.1,  # Dropout probability
-            target_modules=target_modules,  # Task-specific target modules
+            r=8,  
+            lora_alpha=32, 
+            lora_dropout=0.1, 
+            target_modules=target_modules,
         )
         
-        # Wrap model with PEFT
         model = get_peft_model(model, lora_config)
         
-        # Print trainable parameters for LoRA
-        model.print_trainable_parameters()
+        #model.print_trainable_parameters()
         
     else:
         raise ValueError(f"Unknown adaptation method: {adaptation_method}")
