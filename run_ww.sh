@@ -24,24 +24,21 @@ fi
 tmux new-session -d -s $SESSION_NAME
 
 # pane 0: start the parameter server
-tmux send-keys -t $SESSION_NAME "conda activate $CONDA_ENV_NAME" C-m
-tmux send-keys -t $SESSION_NAME "python3 parameter_server.py  --rpc_master_port $RPC_MASTER_PORT --rpc_num_workers 2" C-m
+tmux send-keys -t "$SESSION_NAME:0.0" \
+  "bash -lc 'conda activate $CONDA_ENV_NAME && python3 parameter_server.py --rpc_master_port $RPC_MASTER_PORT --rpc_num_workers 2'" C-m
 
 # pane 1: worker-0
-tmux split-window -h -t $SESSION_NAME
-tmux send-keys -t $SESSION_NAME:0.1 "conda activate $CONDA_ENV_NAME" C-m
-tmux send-keys -t $SESSION_NAME:0.1 "export OMP_NUM_THREADS=4" C-m
-tmux send-keys -t $SESSION_NAME:0.1 "python train.py --local_rank $ACTIVE_GPU --rpc_master_addr localhost --rpc_master_port $RPC_MASTER_PORT --rpc_num_workers 2 --rpc_worker_rank 0 --config config/question_answering.yaml" C-m
+tmux split-window -h -t "$SESSION_NAME:0.0" \
+  "bash -lc 'conda activate $CONDA_ENV_NAME && export OMP_NUM_THREADS=4 && python train.py --local_rank $ACTIVE_GPU --rpc_master_addr localhost --rpc_master_port $RPC_MASTER_PORT --rpc_num_workers 2 --rpc_worker_rank 0 --config config/question_answering.yaml'"
 
 # pane 2: worker-1
-tmux split-window -v -t $SESSION_NAME:0.1
-tmux send-keys -t $SESSION_NAME:0.2 "conda activate $CONDA_ENV_NAME" C-m
-tmux send-keys -t $SESSION_NAME:0.2 "export OMP_NUM_THREADS=4" C-m
-tmux send-keys -t $SESSION_NAME:0.2 "python train.py --local_rank $ACTIVE_GPU --rpc_master_addr localhost --rpc_master_port $RPC_MASTER_PORT --rpc_num_workers 2 --rpc_worker_rank 1 --config config/question_answering.yaml" C-m
+tmux split-window -v -t "$SESSION_NAME:0.1" \
+  "bash -lc 'conda activate $CONDA_ENV_NAME && export OMP_NUM_THREADS=4 && python train.py --local_rank $ACTIVE_GPU --rpc_master_addr localhost --rpc_master_port $RPC_MASTER_PORT --rpc_num_workers 2 --rpc_worker_rank 1 --config config/question_answering.yaml'"
+
 
 # pane 3: gpu resource monitor
-tmux split-window -v -t $SESSION_NAME:0.0
-tmux send-keys -t $SESSION_NAME:0.3 "nvitop" C-m
+tmux split-window -v -t "$SESSION_NAME:0.0" \
+  "bash -lc 'nvitop'"
 
 # attach to the session
 tmux select-layout -t $SESSION_NAME tiled
