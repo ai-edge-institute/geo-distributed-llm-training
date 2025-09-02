@@ -6,11 +6,6 @@ import math
 from typing import Optional, List, Union, Dict, Any
 
 class RavanLayer(nn.Module):
-    """
-    RAVAN layer implementation with multi-head architecture.
-    Each head has its own A, R, B matrices and scaling factor.
-    """
-    
     def __init__(
         self,
         base_layer: nn.Module,
@@ -44,67 +39,61 @@ class RavanLayer(nn.Module):
                 # Conv1D: weight.shape is (out_features, in_features) - same as Linear
                 in_features, out_features = base_layer.weight.shape  # Keep your original "SWAPPED" logic!
                 #print(f"Conv1D INIT: weight.shape={base_layer.weight.shape}, using {in_features} -> {out_features}")
-
             else:
                 out_features, in_features = base_layer.weight.shape
                 print(f"Other: weight.shape={base_layer.weight.shape}, using {in_features} -> {out_features}")
         else:
             raise ValueError("Base layer must have weight attribute")
         
-        # Create RAVAN parameters for each head
-        self.ravan_A = nn.ParameterDict()
-        self.ravan_H = nn.ParameterDict() 
-        self.ravan_B = nn.ParameterDict()
-        self.ravan_scaling = nn.ParameterDict()
-        
+        # Create RAVAN parameters for each head using FLAT NAMES
         for i in range(num_heads):
-            head_name = f"head_{i}"
-            
-            self.ravan_A[head_name] = nn.Parameter(
+            # Create parameters with flat names: lora_A_0, lora_R_0, etc.
+            A_param = nn.Parameter(
                 torch.randn(r, in_features) * a_var,
                 requires_grad=False  # A is frozen
             )
-            self.ravan_H[head_name] = nn.Parameter( 
+            R_param = nn.Parameter(
                 torch.randn(r, r) * r_var,
-                requires_grad=True   # H is trainable
+                requires_grad=True   # R is trainable
             )
-            self.ravan_B[head_name] = nn.Parameter(
+            B_param = nn.Parameter(
                 torch.randn(out_features, r) * b_var,
                 requires_grad=False  # B is frozen
             )
-            self.ravan_scaling[head_name] = nn.Parameter(
+            scaling_param = nn.Parameter(
                 torch.tensor(1.0),
                 requires_grad=True   # Scaling is trainable
             )
+            
+            # Register parameters using setattr for flat naming
+            setattr(self, f'lora_A_{i}', A_param)
+            setattr(self, f'lora_R_{i}', R_param)
+            setattr(self, f'lora_B_{i}', B_param)
+            setattr(self, f'lora_scaling_{i}', scaling_param)
         
-        # Apply custom initialization if specified
         if init_scheme != "random_normal":
             self._apply_init_scheme(in_features, out_features)
         
-        # Dropout layer
         if lora_dropout > 0.0:
             self.lora_dropout = nn.Dropout(p=lora_dropout)
         else:
             self.lora_dropout = nn.Identity()
         
-        # Freeze base layer
         for param in self.base_layer.parameters():
             param.requires_grad = False
 
-        self.active_heads = list(range(num_heads))  # All heads active by default
-        self.frozen_heads = []  # Track which heads are frozen
+        self.active_heads = list(range(num_heads))
+        self.frozen_heads = [] 
     
     def freeze_heads_by_indices(self, head_indices_to_freeze: List[int]):
-        """Freeze specific heads by their indices."""
         for head_idx in head_indices_to_freeze:
             if head_idx < self.num_heads and head_idx not in self.frozen_heads:
-                head_name = f"head_{head_idx}"
-                
                 # Freeze the trainable parameters for this head
-                if head_name in self.ravan_H:
-                    self.ravan_H[head_name].requires_grad = False
-                if head_name in self.ravan_scaling:
-                    self.ravan_scaling[head_name].requires_grad = False
+                R_param = getattr(self, f'lora_R_{head_idx}')
+                scaling_param = getattr(self, f'lora_scaling_{head_idx}')
+                
+                R_param.requires_grad = False
+                scaling_param.requires_grad = False
                 
                 self.frozen_heads.append(head_idx)
                 print(f"  Froze head {head_idx}")
@@ -114,13 +103,6 @@ class RavanLayer(nn.Module):
         print(f"Active heads: {self.active_heads}")
     
     def freeze_heads_by_fraction(self, keep_fraction: float, ranking_method: str = "random"):
-        """
-        Freeze heads to keep only a fraction of them active.
-        
-        Args:
-            keep_fraction: Fraction of heads to keep active (0.0 to 1.0)
-            ranking_method: "random", "weight", or "gradient"
-        """
         num_heads_to_keep = max(1, int(keep_fraction * self.num_heads))
         num_heads_to_freeze = self.num_heads - num_heads_to_keep
         
@@ -136,10 +118,12 @@ class RavanLayer(nn.Module):
             # Freeze heads with smallest weight norms
             head_norms = []
             for i in range(self.num_heads):
-                head_name = f"head_{i}"
-                h_norm = torch.norm(self.ravan_H[head_name], p='fro').item()
-                scaling = self.ravan_scaling[head_name].item()
-                weighted_norm = scaling * h_norm
+                R_param = getattr(self, f'lora_R_{i}')
+                scaling_param = getattr(self, f'lora_scaling_{i}')
+                
+                r_norm = torch.norm(R_param, p='fro').item()
+                scaling = scaling_param.item()
+                weighted_norm = scaling * r_norm
                 head_norms.append((i, weighted_norm))
             
             # Sort by norm (ascending) and take the smallest
@@ -154,11 +138,11 @@ class RavanLayer(nn.Module):
     def unfreeze_all_heads(self):
         """Unfreeze all heads (restore to full RAVAN)."""
         for i in range(self.num_heads):
-            head_name = f"head_{i}"
-            if head_name in self.ravan_H:
-                self.ravan_H[head_name].requires_grad = True
-            if head_name in self.ravan_scaling:
-                self.ravan_scaling[head_name].requires_grad = True
+            R_param = getattr(self, f'lora_R_{i}')
+            scaling_param = getattr(self, f'lora_scaling_{i}')
+            
+            R_param.requires_grad = True
+            scaling_param.requires_grad = True
         
         self.frozen_heads = []
         self.active_heads = list(range(self.num_heads))
@@ -190,24 +174,22 @@ class RavanLayer(nn.Module):
         # Step 3: Assign orthogonal blocks to each head
         with torch.no_grad():
             for i in range(self.num_heads):
-                head_name = f"head_{i}"
                 start_idx = i * self.r
                 end_idx = (i + 1) * self.r
                 
+                # Get parameters using flat names
+                B_param = getattr(self, f'lora_B_{i}')
+                A_param = getattr(self, f'lora_A_{i}')
+                R_param = getattr(self, f'lora_R_{i}')
+                
                 # Assign orthogonal column blocks to B_i
-                self.ravan_B[head_name].data.copy_(
-                    q_b[:, start_idx:end_idx]
-                )
+                B_param.data.copy_(q_b[:, start_idx:end_idx])
                 
                 # Assign orthogonal row blocks to A_i  
-                self.ravan_A[head_name].data.copy_(
-                    A_all_ortho[start_idx:end_idx, :]
-                )
+                A_param.data.copy_(A_all_ortho[start_idx:end_idx, :])
                 
-                # H matrices get identity + small noise initialization
-                self.ravan_H[head_name].data.copy_(  
-                    torch.eye(self.r) + 0.01 * torch.randn(self.r, self.r)
-                )
+                # R matrices get identity + small noise initialization
+                R_param.data.copy_(torch.eye(self.r) + 0.01 * torch.randn(self.r, self.r))
         
         print(f"✅ Gram-Schmidt initialization: {self.num_heads} heads with orthogonal subspaces")
     
@@ -215,14 +197,17 @@ class RavanLayer(nn.Module):
         """Initialize all heads with the same values."""
         B_shared = torch.randn(out_features, self.r) * self.b_var
         A_shared = torch.randn(self.r, in_features) * self.a_var
-        H_shared = torch.randn(self.r, self.r) * self.r_var  # Add H initialization
+        R_shared = torch.randn(self.r, self.r) * self.r_var  # Add R initialization
         
         with torch.no_grad():
             for i in range(self.num_heads):
-                head_name = f"head_{i}"
-                self.ravan_B[head_name].data.copy_(B_shared)
-                self.ravan_A[head_name].data.copy_(A_shared)
-                self.ravan_H[head_name].data.copy_(H_shared) 
+                B_param = getattr(self, f'lora_B_{i}')
+                A_param = getattr(self, f'lora_A_{i}')
+                R_param = getattr(self, f'lora_R_{i}')
+                
+                B_param.data.copy_(B_shared)
+                A_param.data.copy_(A_shared)
+                R_param.data.copy_(R_shared)
 
     def _shared_subspace_init(self, in_features, out_features):
         """Initialize heads in a shared subspace."""
@@ -231,17 +216,16 @@ class RavanLayer(nn.Module):
         
         with torch.no_grad():
             for i in range(self.num_heads):
-                head_name = f"head_{i}"
-                H_i = torch.eye(self.r) + 0.01 * torch.randn(self.r, self.r)
+                R_i = torch.eye(self.r) + 0.01 * torch.randn(self.r, self.r)
                 
-                self.ravan_B[head_name].data.copy_(
-                    (M @ H_i * self.b_var)
-                )
-                self.ravan_A[head_name].data.copy_(
-                    (H_i @ N * self.a_var)
-                )
-                # H gets the transformation matrix
-                self.ravan_H[head_name].data.copy_(H_i * self.r_var) 
+                B_param = getattr(self, f'lora_B_{i}')
+                A_param = getattr(self, f'lora_A_{i}')
+                R_param = getattr(self, f'lora_R_{i}')
+                
+                B_param.data.copy_((M @ R_i * self.b_var))
+                A_param.data.copy_((R_i @ N * self.a_var))
+                # R gets the transformation matrix
+                R_param.data.copy_(R_i * self.r_var)
     
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Forward pass through RAVAN layer."""
@@ -275,47 +259,27 @@ class RavanLayer(nn.Module):
         ravan_output = torch.zeros_like(result)
         
         for i in range(self.num_heads):
-            head_name = f"head_{i}"
-            A_i = self.ravan_A[head_name]
-            H_i = self.ravan_H[head_name]
-            B_i = self.ravan_B[head_name]
-            scaling_i = self.ravan_scaling[head_name]
+            # Get parameters using flat names
+            A_i = getattr(self, f'lora_A_{i}')
+            R_i = getattr(self, f'lora_R_{i}')
+            B_i = getattr(self, f'lora_B_{i}')
+            scaling_i = getattr(self, f'lora_scaling_{i}')
             
             # Ensure all tensors are on the same device as input
             if A_i.device != device:
                 A_i = A_i.to(device)
-            if H_i.device != device:
-                H_i = H_i.to(device)
+            if R_i.device != device:
+                R_i = R_i.to(device)
             if B_i.device != device:
                 B_i = B_i.to(device)
             if scaling_i.device != device:
                 scaling_i = scaling_i.to(device)
 
-            #print(f"Layer {layer_info} Head {i}: x.shape={x.shape}, A_i.shape={A_i.shape}, H_i.shape={H_i.shape}, B_i.shape={B_i.shape}")
-        
-            # This line is failing:
-            # update = F.linear(x, A_i)
-            # break  # Stop after first head to see the error clearly
-
-
-            #print(f"Head {i}: x.shape={x.shape}, A_i.shape={A_i.shape}, H_i.shape={H_i.shape}, B_i.shape={B_i.shape}")
-        
-            # Try the computation step by step
-            update = F.linear(x, A_i)
-            #print(f"After A_i: update.shape={update.shape}")
-            
-            update = F.linear(update, H_i)
-            #print(f"After H_i.T: update.shape={update.shape}")
-            
-            # This line is probably failing:
-            update = F.linear(update, B_i)
-            #print(f"After B_i.T: update.shape={update.shape}")
-            
-            # Compute B_i @ H_i @ A_i @ x with scaling
-            # update = F.linear(x, A_i)           # A_i @ x -> shape: (..., r)
-            # update = F.linear(update, H_i.T)    # H_i^T @ (A_i @ x) -> shape: (..., r)
-            # update = F.linear(update, B_i.T)    # B_i^T @ (H_i^T @ A_i @ x) -> shape: (..., out_features)
-            update = scaling_i * update    
+            # Compute B_i @ R_i @ A_i @ x with scaling
+            update = F.linear(x, A_i)      # A_i @ x -> shape: (..., r)
+            update = F.linear(update, R_i)  # R_i @ (A_i @ x) -> shape: (..., r)
+            update = F.linear(update, B_i)  # B_i @ (R_i @ A_i @ x) -> shape: (..., out_features)
+            update = scaling_i * update     # Apply the trainable scaling factor
             
             ravan_output = ravan_output + update
         
@@ -412,10 +376,6 @@ def get_gpt2_target_modules(model):
     return target_modules
 
 def apply_ravan_to_model(model, config: RavanConfig):
-    """
-    Convert a model to use RAVAN layers.
-    This replaces target modules with RAVAN layers.
-    """
     # Auto-detect target modules if not provided
     if not config.target_modules:
         config.target_modules = get_gpt2_target_modules(model)
@@ -423,7 +383,6 @@ def apply_ravan_to_model(model, config: RavanConfig):
             raise ValueError("No suitable target modules found for RAVAN adaptation")
     
     def _get_submodules(model, key):
-        """Helper function to get parent, target, and target_name from a dot-separated key."""
         parent = model
         target_name = key
         target = model
@@ -440,7 +399,6 @@ def apply_ravan_to_model(model, config: RavanConfig):
         return parent, target, target_name
     
     def _is_adaptable_layer(module):
-        """Check if a module is adaptable (Linear or Conv1D)."""
         return (isinstance(module, nn.Linear) or 
                 (hasattr(module, 'weight') and hasattr(module, 'bias') and 'Conv1D' in str(type(module))))
     
@@ -504,7 +462,6 @@ def create_ravan_config(
     init_scheme: str = "random_normal",
     target_modules: Optional[List[str]] = None
 ) -> RavanConfig:
-    """Create a RAVAN configuration object."""
     return RavanConfig(
         r=rank,
         lora_alpha=lora_alpha,
@@ -519,16 +476,15 @@ def create_ravan_config(
 
 
 def print_ravan_parameters(model):
-    """Print information about RAVAN parameters in the model."""
     total_params = 0
     trainable_params = 0
     ravan_params = 0
     trainable_ravan_params = 0
     
-    print("\n🔧 RAVAN Parameters Summary:")
-    print("-" * 70)
-    print(f"{'Parameter Name':<40} {'Shape':<15} {'Count':<10} {'Status'}")
-    print("-" * 70)
+    # print("\n🔧 RAVAN Parameters Summary:")
+    # print("-" * 70)
+    # print(f"{'Parameter Name':<40} {'Shape':<15} {'Count':<10} {'Status'}")
+    # print("-" * 70)
     
     ravan_found = False
     for name, param in model.named_parameters():
@@ -538,7 +494,7 @@ def print_ravan_parameters(model):
         if param.requires_grad:
             trainable_params += param_count
             
-        if any(ravan_component in name for ravan_component in ['ravan_A', 'ravan_H', 'ravan_B', 'ravan_scaling']):
+        if any(ravan_component in name for ravan_component in ['lora_A_', 'lora_R_', 'lora_B_', 'lora_scaling_']):
             ravan_found = True
             ravan_params += param_count
             status = "TRAINABLE" if param.requires_grad else "FROZEN"
@@ -560,18 +516,17 @@ def print_ravan_parameters(model):
 
 
 def validate_ravan_setup(model):
-    """Validate that RAVAN is properly set up on the model."""
     has_ravan_layers = False
     ravan_params_correct = True
     ravan_param_count = 0
     
     for name, param in model.named_parameters():
-        if any(ravan_component in name for ravan_component in ['ravan_A', 'ravan_H', 'ravan_B', 'ravan_scaling']):
+        if any(ravan_component in name for ravan_component in ['lora_A_', 'lora_R_', 'lora_B_', 'lora_scaling_']):
             has_ravan_layers = True
             ravan_param_count += 1
             
             # Only R and scaling parameters should be trainable in RAVAN
-            if ('ravan_H' in name or 'ravan_scaling' in name):
+            if ('lora_R_' in name or 'lora_scaling_' in name):
                 if not param.requires_grad:
                     print(f"❌ Error: RAVAN parameter {name} should be trainable but is not")
                     ravan_params_correct = False
@@ -592,136 +547,106 @@ def validate_ravan_setup(model):
         print("❌ Error: Some RAVAN parameters are not properly configured")
         return False
     
-    print(f"✅ RAVAN setup validation passed ({ravan_param_count} RAVAN parameters found)")
+    #print(f"✅ RAVAN setup validation passed ({ravan_param_count} RAVAN parameters found)")
     return True
 
 
 def get_ravan_state_dict(model):
-    """Extract RAVAN products (s_i * H_i) for exact aggregation."""
     ravan_state = {}
     
-    # Find all H parameters and compute their products with scaling factors
     for name, param in model.named_parameters():
-        if param.requires_grad and 'ravan_H' in name: 
-            # Find the corresponding scaling parameter
-            scaling_name = name.replace('ravan_H', 'ravan_scaling')
+        if param.requires_grad and 'lora_R_' in name: 
+            scaling_name = name.replace('lora_R_', 'lora_scaling_')
             scaling_param = None
             
-            # Search for the scaling parameter
             for s_name, s_param in model.named_parameters():
                 if s_name == scaling_name and s_param.requires_grad:
                     scaling_param = s_param
                     break
             
             if scaling_param is not None:
-                # CORRECT: Compute and send the product s_i * H_i
-                product = scaling_param.data * param.data  # s_i * H_i
+                product = scaling_param.data * param.data  
                 ravan_state[name] = product.detach().clone()
                 
-                #print(f"📤 Created product for {name} (scaling: {scaling_param.item():.4f})")
             else:
-                # Fallback: send H_i with implicit scaling of 1.0
-                print(f"⚠️  Warning: No scaling found for {name}, using H_i directly")
                 ravan_state[name] = param.data.detach().clone()
     
     if not ravan_state:
-        print("⚠️  Warning: No RAVAN H parameters found!")
-        # Debug: Print all parameter names to help diagnose
         print("Available parameters:")
         for name, param in model.named_parameters():
-            if param.requires_grad and 'ravan' in name:
+            if param.requires_grad and 'lora' in name:
                 print(f"  {name}: requires_grad={param.requires_grad}")
     else:
-        print(f"📤 Extracted {len(ravan_state)} RAVAN products (s_i * H_i) for exact aggregation")
+        print(f"📤 Extracted {len(ravan_state)} RAVAN products (s_i * R_i) for exact aggregation")
     
     return ravan_state
 
 def load_ravan_state_dict(model, ravan_state_dict):
-    """
-    Load aggregated RAVAN products back into model with proper device handling.
-    """
     if not ravan_state_dict:
         print_color("⚠️  Warning: Empty RAVAN state dict provided", "yellow")
         return
     
     loaded_count = 0
-    model_device = next(model.parameters()).device  # Get model's device
+    model_device = next(model.parameters()).device  
     
     for name, aggregated_product in ravan_state_dict.items():
-        if 'ravan_H' not in name:
+        if 'lora_R_' not in name:
             continue
             
-        # Find the H parameter and its corresponding scaling parameter
-        h_param = None
+        r_param = None
         scaling_param = None
         
         for param_name, param in model.named_parameters():
             if param_name == name:
-                h_param = param
-                scaling_name = name.replace('ravan_H', 'ravan_scaling')
+                r_param = param
+                scaling_name = name.replace('lora_R_', 'lora_scaling_')
                 for s_name, s_param in model.named_parameters():
                     if s_name == scaling_name:
                         scaling_param = s_param
                         break
                 break
         
-        if h_param is not None and scaling_param is not None:
+        if r_param is not None and scaling_param is not None:
             with torch.no_grad():
-                # Ensure aggregated product is on same device as model
                 if aggregated_product.device != model_device:
                     aggregated_product = aggregated_product.to(model_device)
                 
-                # Load averaged product into H and reset scaling to 1.0
-                h_param.copy_(aggregated_product)
+                r_param.copy_(aggregated_product)
                 scaling_param.fill_(1.0)
                 loaded_count += 1
-                
-                #print_color(f"  Loaded {name} and reset scaling to 1.0", "blue")
         else:
             print_color(f"⚠️  Warning: Could not find H or scaling parameter for {name}", "yellow")
     
     print_color(f"📥 Loaded {loaded_count} RAVAN products with scaling reset", "green")
 
-
+# Wrote this function because I was getting device issues.
 def ensure_everything_on_device(model, optimizer, device):
-    """
-    The ultimate device fix - ensures model, optimizer, and all state on correct device.
-    Call this after any parameter synchronization.
-    """
     print_color(f"🔧 ULTIMATE DEVICE FIX: Moving everything to {device}", "cyan")
     
-    # 1. Move model to device
     model = model.to(device)
     
-    # 2. Move all model parameters and gradients
     for param in model.parameters():
         if param.device != device:
             param.data = param.data.to(device)
         if param.grad is not None and param.grad.device != device:
             param.grad = param.grad.to(device)
     
-    # 3. Rebuild optimizer state on correct device
     if optimizer is not None:
-        # Save current state
         param_groups = optimizer.param_groups
         state_dict = optimizer.state_dict()
         
-        # Create new optimizer with same settings
         new_optimizer = type(optimizer)(
             model.parameters(),
             **{k: v for k, v in param_groups[0].items() if k != 'params'}
         )
         
-        # Load state and move to device
         try:
             new_optimizer.load_state_dict(state_dict)
-            # Force all state tensors to device
             for state in new_optimizer.state.values():
                 for k, v in state.items():
                     if isinstance(v, torch.Tensor):
                         state[k] = v.to(device)
         except:
-            # If loading fails, start fresh (not ideal but safe)
             print_color("⚠️  Optimizer state reset due to device mismatch", "yellow")
         
         return model, new_optimizer
@@ -729,13 +654,11 @@ def ensure_everything_on_device(model, optimizer, device):
     return model, optimizer
 
 def ensure_ravan_on_device(model, device):
-    """Ensure all RAVAN parameters are on the specified device."""
     moved_count = 0
     
     for name, param in model.named_parameters():
-        if any(ravan_component in name for ravan_component in ['ravan_A', 'ravan_H', 'ravan_B', 'ravan_scaling']):
+        if any(ravan_component in name for ravan_component in ['lora_A_', 'lora_R_', 'lora_B_', 'lora_scaling_']):
             if param.device != device:
-                # Move parameter data to correct device
                 param.data = param.data.to(device)
                 moved_count += 1
     
@@ -757,7 +680,6 @@ def print_color(text, color='yellow'):
     print(f"{colors.get(color, colors['yellow'])}{text}{colors['end']}")
 
 def debug_ravan_parameters(model):
-    """Debug function to print detailed information about RAVAN parameters."""
     print("\n" + "="*80)
     print("🔍 RAVAN PARAMETER DEBUG INFORMATION")
     print("="*80)
@@ -767,25 +689,19 @@ def debug_ravan_parameters(model):
     scaling_params = []
     
     for name, param in model.named_parameters():
-        if any(comp in name for comp in ['ravan_A', 'ravan_H', 'ravan_B', 'ravan_scaling']):
+        if any(comp in name for comp in ['lora_A_', 'lora_R_', 'lora_B_', 'lora_scaling_']):
             ravan_params.append((name, param))
-            if 'ravan_H' in name:
+            if 'lora_R_' in name:
                 h_params.append((name, param))
             elif 'ravan_scaling' in name:
                 scaling_params.append((name, param))
     
     if not ravan_params:
-        print("❌ NO RAVAN PARAMETERS FOUND!")
+        print("NO RAVAN PARAMETERS FOUND!")
         return
     
-    print(f"Found {len(ravan_params)} RAVAN parameters:")
-    print(f"  - {len(h_params)} H parameters (trainable core matrices)")
-    print(f"  - {len(scaling_params)} scaling parameters")
-    
-    # Show H and scaling pairs with their products
-    print("\n🔍 H-Scaling pairs and products:")
     for h_name, h_param in h_params:
-        scaling_name = h_name.replace('ravan_H', 'ravan_scaling')
+        scaling_name = h_name.replace('lora_R_', 'lora_scaling_')
         scaling_param = None
         
         for s_name, s_param in scaling_params:
@@ -795,23 +711,10 @@ def debug_ravan_parameters(model):
         
         if scaling_param is not None:
             product = scaling_param.data * h_param.data
-            print(f"  {h_name}:")
-            print(f"    H shape: {h_param.shape}, scaling: {scaling_param.item():.4f}")
-            print(f"    Product (s*H) shape: {product.shape}, norm: {product.norm().item():.4f}")
         else:
             print(f"  {h_name}: ⚠️  NO MATCHING SCALING PARAMETER")
 
 def apply_computational_heterogeneity(model, client_rank: int, total_clients: int, heterogeneity_type: str = "uniform"):
-    """
-    Apply computational heterogeneity by freezing heads based on client capacity.
-    
-    Args:
-        model: Model with RAVAN layers
-        client_rank: Client's rank (0 to total_clients-1)  
-        total_clients: Total number of clients
-        heterogeneity_type: "uniform", "bell_shaped", "skewed_right"
-    """
-    # Define capacity distributions (same as original paper)
     if heterogeneity_type == "uniform":
         capacities = [0.25, 0.5, 0.75, 1.0]
         proportions = [0.25, 0.25, 0.25, 0.25]

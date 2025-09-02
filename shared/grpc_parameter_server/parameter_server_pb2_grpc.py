@@ -79,6 +79,16 @@ class ParameterServerStub(object):
                 request_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
                 response_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
                 _registered_method=True)
+        self.ReceiveRavanState = channel.stream_unary(
+                '/parameter_server.ParameterServer/ReceiveRavanState',
+                request_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.RavanStateChunk.SerializeToString,
+                response_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
+                _registered_method=True)
+        self.SendRavanUpdate = channel.unary_stream(
+                '/parameter_server.ParameterServer/SendRavanUpdate',
+                request_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+                response_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.RavanUpdateResponse.FromString,
+                _registered_method=True)
 
 
 class ParameterServerServicer(object):
@@ -138,6 +148,19 @@ class ParameterServerServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def ReceiveRavanState(self, request_iterator, context):
+        """RAVAN-specific RPC methods
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def SendRavanUpdate(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_ParameterServerServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -185,6 +208,16 @@ def add_ParameterServerServicer_to_server(servicer, server):
                     servicer.NotifyInitialModelReceived,
                     request_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
                     response_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.SerializeToString,
+            ),
+            'ReceiveRavanState': grpc.stream_unary_rpc_method_handler(
+                    servicer.ReceiveRavanState,
+                    request_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.RavanStateChunk.FromString,
+                    response_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.SerializeToString,
+            ),
+            'SendRavanUpdate': grpc.unary_stream_rpc_method_handler(
+                    servicer.SendRavanUpdate,
+                    request_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
+                    response_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.RavanUpdateResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -430,6 +463,60 @@ class ParameterServer(object):
             '/parameter_server.ParameterServer/NotifyInitialModelReceived',
             shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
             shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ReceiveRavanState(request_iterator,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.stream_unary(
+            request_iterator,
+            target,
+            '/parameter_server.ParameterServer/ReceiveRavanState',
+            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.RavanStateChunk.SerializeToString,
+            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def SendRavanUpdate(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_stream(
+            request,
+            target,
+            '/parameter_server.ParameterServer/SendRavanUpdate',
+            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.RavanUpdateResponse.FromString,
             options,
             channel_credentials,
             insecure,

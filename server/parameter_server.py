@@ -28,8 +28,8 @@ def aggregate_ravan_states(ravan_states: list) -> Dict[str, torch.Tensor]:
         all_param_names.update(state.keys())
     
     for param_name in all_param_names:
-        if 'ravan_H' not in param_name:
-            continue  # Skip non-H parameters
+        if 'lora_R_' not in param_name:
+            continue  # Skip non-R parameters
             
         # Collect s_i * H_i products from all clients
         param_products = []
