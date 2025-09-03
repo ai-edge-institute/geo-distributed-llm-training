@@ -12,6 +12,7 @@ service ParameterServer {
   rpc NotifyParametersReceived (EmptyRequest) returns (EmptyResponse);
   rpc NotifyModelStateReceived (EmptyRequest) returns (EmptyResponse);
   rpc NotifyInitialModelReceived (EmptyRequest) returns (EmptyResponse);
+  rpc NegotiateInitialUpload (NegotiationRequest) returns (NegotiationResponse);
 }
 
 message ModelRequest {
@@ -40,4 +41,12 @@ message SyncStatusResponse {
 
 message ModelStateResponse {
   bytes state_chunk = 1;
+}
+
+message NegotiationRequest {
+  int32 worker_rank = 1;
+}
+
+message NegotiationResponse {
+  bool allowed = 1;
 }

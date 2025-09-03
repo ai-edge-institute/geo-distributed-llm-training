@@ -17,7 +17,7 @@ python -m server.parameter_server \
     --num_ps 2 \
     --ps_sync_interval 3 \
     --dist_master_addr localhost \
-    --dist_master_port 29500 \
+    --dist_master_port 39500 \
     --log_folder ps_logs_rank0
 
 echo "PS0 stopped." 

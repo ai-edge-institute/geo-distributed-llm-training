@@ -430,15 +430,15 @@ def main():
 
             print_color("Model successfully restored from parameter server state")
         else:
-            if args.rpc_worker_rank == 0:
-                # Worker 0 sends its model to the parameter server
+            # Attempt preflight negotiation; only worker 0 may upload and only to PS rank 0
+            if args.rpc_worker_rank == 0 and parameter_client.negotiate_initial_upload(args.rpc_worker_rank):
                 data_size = parameter_client.send_initial_model(model)
                 model_version = 0
                 print_color(
                     f"Sent initial model (version {model_version}, {data_size:.2f} MB) to the parameter server for worker {args.rpc_worker_rank}"
                 )
             else:
-                # Other workers receive the initial model from the parameter server
+                # Receive the initial model from the parameter server
                 model, model_version, data_size = parameter_client.get_initial_model()
                 print_color(
                     f"Received initial model (version {model_version}, {data_size:.2f} MB) from the parameter server for worker {args.rpc_worker_rank}"

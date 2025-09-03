@@ -87,6 +87,15 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         if self.enable_ps_allreduce:
             self.setup_pytorch_distributed()
 
+        # Adjust initial send counter for non-zero PS ranks: all workers need to receive
+        if self.enable_ps_allreduce and self.ps_rank != 0:
+            self.init_send_counter = num_workers
+
+        # For non-zero PS ranks, start a background listener to receive initial model from PS0
+        if self.enable_ps_allreduce and self.ps_rank != 0:
+            listener_thread = threading.Thread(target=self._receive_initial_model_from_ps0, daemon=True)
+            listener_thread.start()
+
     def setup_logger(self, log_folder):
         if not os.path.exists(log_folder):
             os.makedirs(log_folder)
@@ -185,6 +194,34 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         if self.enable_ps_allreduce and dist.is_initialized():
             dist.destroy_process_group()
             self.log_and_print(f"PS rank {self.ps_rank}: Cleaned up distributed process group")
+
+    def _receive_initial_model_from_ps0(self):
+        """Non-zero PS ranks wait for PS0 to broadcast the initial model, then initialize locally and switch to INIT_SENDING."""
+        try:
+            self.log_and_print(f"PS rank {self.ps_rank}: Waiting to receive initial model from PS0 ...")
+            obj_list = [None]
+            # Blocks until PS0 broadcasts the serialized initial model bytes
+            dist.broadcast_object_list(obj_list, src=0)
+            serialized_model = obj_list[0]
+            assert isinstance(serialized_model, (bytes, bytearray)), "Expected serialized model bytes from PS0"
+
+            buffer = io.BytesIO(serialized_model)
+            model = torch.load(buffer, map_location='cpu', weights_only=False)
+
+            with self.init_condition:
+                self.model = model
+                self.optimizer = torch.optim.SGD(self.model.parameters(), lr=1.0)
+                data_size = len(serialized_model)
+                self.total_data_received += data_size
+                self.log_data_size(data_size, DataCategory.RECEIVE)
+                self.latest_model_state = copy.deepcopy(self.model.state_dict())
+                self.latest_model_version += 1
+                self.phase = Phase.INIT_SENDING
+                self.log_and_print("Received initial model from PS0 via torch.distributed. Switching to INIT_SENDING phase.")
+                self.init_condition.notify_all()
+        except Exception as e:
+            # Log any exception to help diagnose startup issues
+            self.log_and_print(f"PS rank {self.ps_rank}: Error receiving initial model from PS0: {e}")
 
     def ReceiveGradients(self, request_iterator, context):
         start_time = time.time()  # Start timing the receive operation
@@ -331,6 +368,10 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         with self.init_condition:
             assert self.phase == Phase.INIT_RECEIVING, "Parameter Server is not in INIT_RECEIVING phase"
 
+            # Enforce single-PS origin: only PS rank 0 accepts initial model uploads from clients
+            assert self.enable_ps_allreduce and self.ps_rank != 0, "Only PS rank 0 accepts initial model. This PS will receive it via torch.distributed broadcast."
+
+
             start_time = time.time()
             buffer = io.BytesIO()
             for request in request_iterator:
@@ -348,6 +389,16 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             self.latest_model_state = copy.deepcopy(self.model.state_dict())
             self.latest_model_version += 1
             self.log_and_print("Received initial model and initialized optimizer on Parameter Server")
+            
+            # If multi-PS, broadcast the serialized initial model to other PS ranks using torch.distributed
+            if self.enable_ps_allreduce and self.ps_rank == 0 and self.num_ps > 1:
+                try:
+                    serialized_model_bytes = buffer.getvalue()
+                    self.log_and_print(f"PS rank 0: Broadcasting initial model ({len(serialized_model_bytes)/(1024*1024):.2f} MB) to other PS ranks ...")
+                    dist.broadcast_object_list([serialized_model_bytes], src=0)
+                    self.log_and_print("PS rank 0: Broadcast of initial model to other PS ranks completed.")
+                except Exception as e:
+                    self.log_and_print(f"PS rank 0: Failed to broadcast initial model to other PS ranks: {e}")
             
             if self.batch_update_size == 1:
                 self.phase = Phase.RECEIVING
@@ -422,6 +473,11 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             current_time = time.time()
             should_sync = (current_time - self.last_sync_time) >= self.sync_interval
         return parameter_server_pb2.SyncStatusResponse(should_sync=should_sync)
+
+    def NegotiateInitialUpload(self, request, context):
+        # Only allow initial model upload from worker 0 to PS rank 0
+        allowed = (self.ps_rank == 0) and (request.worker_rank == 0)
+        return parameter_server_pb2.NegotiationResponse(allowed=allowed)
 
 def parse_arguments():
     parser = argparse.ArgumentParser(description="Parameter Server")
