@@ -10,7 +10,7 @@ num_epochs: 5  # Number of epochs to train
 
 # Evaluation Configuration
 eval_batch_size: 32  # Batch size for evaluation
-eval_interval: 500  # Interval for evaluation during training
+eval_interval: 200  # Interval for evaluation during training
 eval_iters: -1  # Number of iterations for evaluation; -1 means evaluate all
 
 # Synchronization Configuration

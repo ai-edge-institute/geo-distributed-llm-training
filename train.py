@@ -30,6 +30,7 @@ import io
 from influxdb_client import InfluxDBClient, Point, WritePrecision
 from influxdb_client.client.write_api import SYNCHRONOUS
 import pynvml
+# import evaluate # HuggingFace
 
 class TextDataset(Dataset):
     def __init__(self, file_path, block_size):
@@ -129,6 +130,90 @@ def estimate_loss(model, eval_iters, config, val_dataloader):
 
     return val_loss
 
+@torch.no_grad()
+def evaluate_val_loss_and_metrics(model, config, val_loader):
+    model_was_training = model.training
+    model.eval()
+
+    device = config['device']
+    device_type = 'cuda' if 'cuda' in device else 'cpu'
+    eval_iters = len(val_loader) if config['eval_iters'] == -1 else config['eval_iters']
+
+    loss_sum = 0.0
+    step_count = 0
+
+    do_qa = (config.get('task') == 'question_answering')
+    em_count = 0.0
+    f1_sum = 0.0
+    n_total = 0
+
+    pbar = tqdm(range(eval_iters), colour="green", desc="Validation (loss + metrics)")
+    for batch_idx, batch in enumerate(val_loader):
+        if batch_idx >= eval_iters:
+            break
+
+        if config['task'] == "text_generation":
+            X, Y = batch
+            if device_type == 'cuda':
+                X, Y = X.to(device, non_blocking=True), Y.to(device, non_blocking=True)
+            else:
+                X, Y = X.to(device), Y.to(device)
+            logits, loss = model(X, Y)
+
+        elif config['task'] == "question_answering":
+            if device_type == 'cuda':
+                batch = {k: v.to(device, non_blocking=True) for k, v in batch.items()}
+            else:
+                batch = {k: v.to(device) for k, v in batch.items()}
+
+            outputs = model(**batch)
+            loss = outputs.loss
+
+            start_logits = outputs.start_logits
+            end_logits = outputs.end_logits
+
+            pred_s_raw = start_logits.argmax(dim=-1)
+            pred_e_raw = end_logits.argmax(dim=-1)
+            s = torch.minimum(pred_s_raw, pred_e_raw)
+            e = torch.maximum(pred_s_raw, pred_e_raw)
+
+            gold_s = batch["start_positions"]
+            gold_e = batch["end_positions"]
+
+            em = ((s == gold_s) & (e == gold_e)).float()
+
+            overlap = (torch.minimum(e, gold_e) - torch.maximum(s, gold_s) + 1).clamp(min=0)
+            pred_len = (e - s + 1).clamp(min=1)
+            gold_len = (gold_e - gold_s + 1).clamp(min=1)
+            prec = overlap / pred_len
+            rec = overlap / gold_len
+            f1 = (2 * prec * rec) / (prec + rec).clamp(min=1e-8)
+
+            em_count += em.sum().item()
+            f1_sum += f1.sum().item()
+            n_total += s.size(0)
+
+        else:
+            raise ValueError("Unknown task")
+
+        loss_sum += float(loss.item())
+        step_count += 1
+        pbar.update(1)
+
+    pbar.close()
+    val_loss = loss_sum / max(step_count, 1)
+
+    if model_was_training:
+        model.train()
+
+    if do_qa:
+        return val_loss, {
+            "exact_match": 100.0 * em_count / max(n_total, 1),
+            "f1": 100.0 * f1_sum / max(n_total, 1),
+        }
+    else:
+        return val_loss, None
+
 # learning rate decay scheduler (cosine with warmup), based on nanoGPT
 def get_lr(iter_num, warmup_iters, learning_rate, lr_decay_iters, min_lr):
     # 1) linear warmup for warmup_iters steps
@@ -188,15 +273,18 @@ class GrafanaStats:
     """
     def __init__(self):
         # secrets
-        self.url = "http://64.227.16.211:8086"
+        # self.url = "http://64.227.16.211:8086" # william's server
+        self.url = "http://3.22.68.40:8086" # AWS's grafana server
         self.org = "aiedge"
         self.bucket = "e2e3a_hybrid_lora"
         self.token = "e2e3a_token"
         # InfluxDB client and write API
-        self.client = InfluxDBClient(url="http://64.227.16.211:8086", token=self.token)
+        self.client = InfluxDBClient(url=self.url, token=self.token)
         self.write_api = self.client.write_api(write_options=SYNCHRONOUS)
         # other stats variable
         self.loss_val = -1.0
+        self.f1_val = -1.0
+        self.em_val = -1.0
         self.loss_train = -1.0
         self.curr_epoch = 0
         self.curr_clientID = -1
@@ -222,6 +310,22 @@ class GrafanaStats:
             .tag("type", "loss_val")
             .tag("client", f"Worker {self.curr_clientID}")
             .field("value", self.loss_val)
+            .field("epoch", self.curr_epoch)
+            .time(_ts, WritePrecision.NS)
+        )
+        points.append(
+            Point("pretraining")
+            .tag("type", "f1_val")
+            .tag("client", f"Worker {self.curr_clientID}")
+            .field("value", self.f1_val)
+            .field("epoch", self.curr_epoch)
+            .time(_ts, WritePrecision.NS)
+        )
+        points.append(
+            Point("pretraining")
+            .tag("type", "em_val")
+            .tag("client", f"Worker {self.curr_clientID}")
+            .field("value", self.em_val)
             .field("epoch", self.curr_epoch)
             .time(_ts, WritePrecision.NS)
         )
@@ -621,6 +725,7 @@ def main():
                 # Fetch the updated parameters
                 updated_params_buffer = io.BytesIO()
                 for response in ps_stub.SendUpdatedParameters(parameter_server_pb2.EmptyRequest()):
+                    # TODO: start calc after 1st chunk
                     _chunk_size = len(response.parameter_chunk)
                     gStats.tot_data_received += _chunk_size
                     updated_params_buffer.write(response.parameter_chunk)
@@ -680,9 +785,10 @@ def main():
                 
                 
             # evaluate the loss on train/val sets and write checkpoints
-            if iter_num % len(train_loader) == 0:
-                val_loss = estimate_loss(model, config['eval_iters'], config, val_loader)
-                gStats.loss_val = float(val_loss)
+            if iter_num % config['eval_interval'] == 0:
+                val_loss, qa_metrics = evaluate_val_loss_and_metrics(model, config, val_loader)
+                gStats.loss_val = val_loss
+
                 print(
                     f"epoch {epoch:05d} "
                     f"| step {iter_num:010d} "
@@ -693,6 +799,14 @@ def main():
                     f"| step {iter_num:010d} "
                     f"| val loss {val_loss:.4f}"
                 )
+
+                if qa_metrics is not None:
+                    em = qa_metrics.get("exact_match", 0.0)
+                    f1 = qa_metrics.get("f1", 0.0)
+                    gStats.em_val = em
+                    gStats.f1_val = f1
+                    print(f"           | EM {em:.2f} | F1 {f1:.2f}")
+                    logger.info(f"EM {em:.2f} | F1 {f1:.2f}")
                 
                 is_best = val_loss < best_val_loss
                 if is_best or config['always_save_checkpoint']:
@@ -709,7 +823,7 @@ def main():
 
                         print(f"saving checkpoint to {config['out_dir']}")
                         curr_epoch = (
-                            f"{iter_num}-{epoch}-{round(val_loss.item(), 4)}.pt"
+                            f"{iter_num}-{epoch}-{round(val_loss, 4)}.pt"
                         )
                         checkpoint_manager.save_checkpoint(checkpoint, curr_epoch)
 
