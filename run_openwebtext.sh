@@ -1,4 +1,5 @@
 #!/bin/bash
+export CUDA_VISIBLE_DEVICES=1
 echo "Number of Processors: $1"
 echo "Parameter Server IP: $2"
 # echo "Telemetry Collection Endpoint: $3"
