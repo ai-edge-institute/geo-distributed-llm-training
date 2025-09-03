@@ -7,6 +7,7 @@ import logging
 import copy
 
 import torch
+import torch.distributed as dist
 
 import grpc
 from concurrent import futures
@@ -24,13 +25,20 @@ class Phase(Enum):
     INIT_SENDING = auto()
     RECEIVING = auto()
     SENDING = auto()
+    ALLREDUCE_SYNC = auto()
 
 class DataCategory(Enum):
     SEND = auto()
     RECEIVE = auto()
 
 class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
-    def __init__(self, num_workers, sync_interval, log_folder, use_low_precision=False):
+    def __init__(self, num_workers, sync_interval, log_folder, use_low_precision=False,
+                 # New parameters for PyTorch distributed all-reduce
+                 ps_rank=0,  # Rank of this PS in distributed group (0, 1, 2, ...)
+                 num_ps=1,   # Total number of PSs in the system
+                 ps_sync_interval=1,  # Sync every N client-PS rounds
+                 master_addr='localhost',  # Master node for distributed setup
+                 master_port=29500):  # Port for distributed communication
         self.lock = threading.Lock()
         self.init_condition = threading.Condition(self.lock)
         self.grad_condition = threading.Condition(self.lock)
@@ -57,12 +65,36 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         self.latest_model_state = None
         self.latest_model_version = -1
 
+        # Distributed PS parameters
+        self.ps_rank = ps_rank
+        self.num_ps = num_ps
+        self.ps_sync_interval = ps_sync_interval
+        self.master_addr = master_addr
+        self.master_port = master_port
+        self.enable_ps_allreduce = (num_ps >= 2)  # Auto-enable if multiple PSs
+        self.client_ps_round_counter = 0  # Count client-PS sync rounds
+
         # Set up logging
         self.setup_logger(log_folder)
         self.log_and_print(f"Parameter Server initialized with {num_workers} workers and {sync_interval}s sync interval")
+        if self.enable_ps_allreduce:
+            self.log_and_print(f"Multi-PS setup: rank {ps_rank}/{num_ps}, sync interval: {ps_sync_interval}")
 
         self.use_low_precision = use_low_precision
         self.dtype = torch.bfloat16 if use_low_precision else torch.float32
+
+        # Initialize PyTorch distributed if multiple PSs
+        if self.enable_ps_allreduce:
+            self.setup_pytorch_distributed()
+
+        # Adjust initial send counter for non-zero PS ranks: all workers need to receive
+        if self.enable_ps_allreduce and self.ps_rank != 0:
+            self.init_send_counter = num_workers
+
+        # For non-zero PS ranks, start a background listener to receive initial model from PS0
+        if self.enable_ps_allreduce and self.ps_rank != 0:
+            listener_thread = threading.Thread(target=self._receive_initial_model_from_ps0, daemon=True)
+            listener_thread.start()
 
     def setup_logger(self, log_folder):
         if not os.path.exists(log_folder):
@@ -114,6 +146,82 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         else:
             assert direction == DataCategory.SEND, "Invalid data category"
             self.log_and_print(f"Sent {size_str} of data. Total data sent: {total_size_str}")
+
+    def setup_pytorch_distributed(self):
+        """Initialize PyTorch distributed process group for PS all-reduce"""
+        # Set environment variables for distributed setup
+        os.environ['MASTER_ADDR'] = self.master_addr
+        os.environ['MASTER_PORT'] = str(self.master_port)
+        os.environ['WORLD_SIZE'] = str(self.num_ps)
+        os.environ['RANK'] = str(self.ps_rank)
+        
+        # Initialize process group with Gloo backend (CPU communication)
+        dist.init_process_group(
+            backend='gloo',  # CPU backend
+            rank=self.ps_rank,
+            world_size=self.num_ps
+        )
+        
+        self.log_and_print(f"PS rank {self.ps_rank} initialized distributed group (world_size={self.num_ps})")
+
+    def perform_model_allreduce(self):
+        """Perform all-reduce on model parameters using PyTorch distributed"""
+        # Note: phase already set to ALLREDUCE_SYNC by caller
+        torch.distributed.barrier() # Block until all PSs are ready
+        self.log_and_print(f"PS rank {self.ps_rank}: Starting model parameter all-reduce (round {self.client_ps_round_counter})")
+        
+        # Get current model parameters
+        model_params = []
+        for param in self.model.parameters():
+            # Ensure CPU tensor for Gloo backend
+            param_cpu = param.data.cpu()
+            model_params.append(param_cpu)
+        
+        # Perform all-reduce on each model parameter
+        for i, param_tensor in enumerate(model_params):
+            # All-reduce with SUM operation, then manually average
+            dist.all_reduce(param_tensor, op=dist.ReduceOp.SUM)
+            # Divide by number of PSs to get average
+            param_tensor /= self.num_ps
+        self.log_and_print(f"PS rank {self.ps_rank}: All-reduced model parameters")
+        
+        # Update model with all-reduced parameters
+        for param, avg_param in zip(self.model.parameters(), model_params):
+            param.data.copy_(avg_param.to(param.device))
+
+    def cleanup_distributed(self):
+        """Cleanup distributed process group"""
+        if self.enable_ps_allreduce and dist.is_initialized():
+            dist.destroy_process_group()
+            self.log_and_print(f"PS rank {self.ps_rank}: Cleaned up distributed process group")
+
+    def _receive_initial_model_from_ps0(self):
+        """Non-zero PS ranks wait for PS0 to broadcast the initial model, then initialize locally and switch to INIT_SENDING."""
+        try:
+            self.log_and_print(f"PS rank {self.ps_rank}: Waiting to receive initial model from PS0 ...")
+            obj_list = [None]
+            # Blocks until PS0 broadcasts the serialized initial model bytes
+            dist.broadcast_object_list(obj_list, src=0)
+            serialized_model = obj_list[0]
+            assert isinstance(serialized_model, (bytes, bytearray)), "Expected serialized model bytes from PS0"
+
+            buffer = io.BytesIO(serialized_model)
+            model = torch.load(buffer, map_location='cpu', weights_only=False)
+
+            with self.init_condition:
+                self.model = model
+                self.optimizer = torch.optim.SGD(self.model.parameters(), lr=1.0)
+                data_size = len(serialized_model)
+                self.total_data_received += data_size
+                self.log_data_size(data_size, DataCategory.RECEIVE)
+                self.latest_model_state = copy.deepcopy(self.model.state_dict())
+                self.latest_model_version += 1
+                self.phase = Phase.INIT_SENDING
+                self.log_and_print("Received initial model from PS0 via torch.distributed. Switching to INIT_SENDING phase.")
+                self.init_condition.notify_all()
+        except Exception as e:
+            # Log any exception to help diagnose startup issues
+            self.log_and_print(f"PS rank {self.ps_rank}: Error receiving initial model from PS0: {e}")
 
     def ReceiveGradients(self, request_iterator, context):
         start_time = time.time()  # Start timing the receive operation
@@ -170,9 +278,26 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
                 # Step the optimizer
                 self.optimizer.step()
                 self.optimizer.zero_grad()
-
-                self.phase = Phase.SENDING
                 self.log_and_print(f"All gradients received and applied. Total big steps: {self.total_big_steps}. Switching to SENDING phase.")
+                
+                # Increment round counter after local model update
+                self.client_ps_round_counter += 1
+                
+                # Check if it's time for PS-to-PS sync
+                if (self.enable_ps_allreduce and 
+                    self.client_ps_round_counter % self.ps_sync_interval == 0):
+                    # Phase transition: RECEIVING → ALLREDUCE_SYNC → SENDING
+                    self.phase = Phase.ALLREDUCE_SYNC
+                    self.log_and_print(f"Round {self.client_ps_round_counter}: triggering PS all-reduce sync.")
+                    all_reduce_start_time = time.time()
+                    self.perform_model_allreduce()
+                    all_reduce_end_time = time.time()
+                    self.phase = Phase.SENDING
+                    self.log_and_print(f"PS all-reduce sync complete. Time taken: {all_reduce_end_time - all_reduce_start_time:.2f} seconds. Switching to SENDING phase.")
+                else:
+                    # Normal path: RECEIVING → SENDING
+                    self.phase = Phase.SENDING
+                    self.log_and_print(f"Round {self.client_ps_round_counter}: local update only. Switching to SENDING phase.")
 
                 self.latest_model_state = copy.deepcopy(self.model.state_dict())
                 self.latest_model_version += 1
@@ -245,6 +370,10 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         with self.init_condition:
             assert self.phase == Phase.INIT_RECEIVING, "Parameter Server is not in INIT_RECEIVING phase"
 
+            # Enforce single-PS origin: only PS rank 0 accepts initial model uploads from clients
+            assert self.enable_ps_allreduce and self.ps_rank == 0, "Only PS rank 0 accepts initial model. This PS will receive it via torch.distributed broadcast."
+
+
             start_time = time.time()
             buffer = io.BytesIO()
             for request in request_iterator:
@@ -262,6 +391,16 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             self.latest_model_state = copy.deepcopy(self.model.state_dict())
             self.latest_model_version += 1
             self.log_and_print("Received initial model and initialized optimizer on Parameter Server")
+            
+            # If multi-PS, broadcast the serialized initial model to other PS ranks using torch.distributed
+            if self.enable_ps_allreduce and self.ps_rank == 0 and self.num_ps > 1:
+                try:
+                    serialized_model_bytes = buffer.getvalue()
+                    self.log_and_print(f"PS rank 0: Broadcasting initial model ({len(serialized_model_bytes)/(1024*1024):.2f} MB) to other PS ranks ...")
+                    dist.broadcast_object_list([serialized_model_bytes], src=0)
+                    self.log_and_print("PS rank 0: Broadcast of initial model to other PS ranks completed.")
+                except Exception as e:
+                    self.log_and_print(f"PS rank 0: Failed to broadcast initial model to other PS ranks: {e}")
             
             if self.batch_update_size == 1:
                 self.phase = Phase.RECEIVING
@@ -337,6 +476,11 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             should_sync = (current_time - self.last_sync_time) >= self.sync_interval
         return parameter_server_pb2.SyncStatusResponse(should_sync=should_sync)
 
+    def NegotiateInitialUpload(self, request, context):
+        # Only allow initial model upload from worker 0 to PS rank 0
+        allowed = (self.ps_rank == 0) and (request.worker_rank == 0)
+        return parameter_server_pb2.NegotiationResponse(allowed=allowed)
+
 def parse_arguments():
     parser = argparse.ArgumentParser(description="Parameter Server")
     parser.add_argument('--rpc_master_port', type=int, default=4242, help='Port of the RPC master node (the parameter server).')
@@ -344,22 +488,36 @@ def parse_arguments():
     parser.add_argument('--sync_interval', type=int, default=60, help='Synchronization interval in seconds.')
     parser.add_argument('--log_folder', type=str, default='ps_logs', help='Folder to store log files.')
     parser.add_argument('--use_low_precision', action='store_true', help='Use low precision (BF16) for gradient and parameter communication.')
+    # New distributed PS arguments
+    parser.add_argument('--ps_rank', type=int, default=0, help='Rank of this PS in distributed group (0, 1, 2, ...)')
+    parser.add_argument('--num_ps', type=int, default=1, help='Total number of PSs in the system')
+    parser.add_argument('--ps_sync_interval', type=int, default=1, help='Perform PS all-reduce every N client-PS rounds')
+    parser.add_argument('--dist_master_addr', type=str, default='localhost', help='Master address for PyTorch distributed')
+    parser.add_argument('--dist_master_port', type=int, default=29500, help='Master port for PyTorch distributed')
     args = parser.parse_args()
     return args
 
-def serve(rpc_master_port, rpc_num_workers, sync_interval, log_folder, use_low_precision):
+def serve(rpc_master_port, rpc_num_workers, sync_interval, log_folder, use_low_precision,
+          ps_rank=0, num_ps=1, ps_sync_interval=1, master_addr='localhost', master_port=29500):
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=rpc_num_workers))
-    parameter_server = ParameterServer(rpc_num_workers, sync_interval, log_folder, use_low_precision)
+    parameter_server = ParameterServer(rpc_num_workers, sync_interval, log_folder, use_low_precision,
+                                       ps_rank, num_ps, ps_sync_interval, master_addr, master_port)
     parameter_server_pb2_grpc.add_ParameterServerServicer_to_server(parameter_server, server)
     server.add_insecure_port(f'[::]:{rpc_master_port}')
     parameter_server.log_and_print(f"Parameter server starting on [::]:{rpc_master_port}")
-    server.start()
-    server.wait_for_termination()
+    
+    # Set up cleanup handler for distributed
+    try:
+        server.start()
+        server.wait_for_termination()
+    finally:
+        parameter_server.cleanup_distributed()
 
 def main():
     args = parse_arguments()
     args.log_folder = args.log_folder + "-" + str(args.rpc_master_port)
-    serve(args.rpc_master_port, args.rpc_num_workers, args.sync_interval, args.log_folder, args.use_low_precision)
+    serve(args.rpc_master_port, args.rpc_num_workers, args.sync_interval, args.log_folder, args.use_low_precision,
+          args.ps_rank, args.num_ps, args.ps_sync_interval, args.dist_master_addr, args.dist_master_port)
 
 if __name__ == "__main__":
     main()

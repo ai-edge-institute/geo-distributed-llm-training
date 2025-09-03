@@ -208,6 +208,19 @@ class ParameterClient:
                 print(f"Attempt {attempt + 1} failed. Retrying...")
                 time.sleep(5)  # Wait for 5 second before retrying
 
+    def negotiate_initial_upload(self, worker_rank: int) -> bool:
+        for attempt in range(MAX_RETRY_ATTEMPTS):
+            try:
+                response = self.stub.NegotiateInitialUpload(
+                    parameter_server_pb2.NegotiationRequest(worker_rank=worker_rank)
+                )
+                return response.allowed
+            except grpc.RpcError as e:
+                if attempt == MAX_RETRY_ATTEMPTS - 1:
+                    raise Exception(f"Failed to negotiate initial upload after {MAX_RETRY_ATTEMPTS} attempts: {e}")
+                print(f"Attempt {attempt + 1} failed. Retrying...")
+                time.sleep(5)
+
     def send_initial_model(self, model):
         buffer = io.BytesIO()
         torch.save(model, buffer)
