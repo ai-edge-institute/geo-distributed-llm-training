@@ -369,7 +369,7 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             assert self.phase == Phase.INIT_RECEIVING, "Parameter Server is not in INIT_RECEIVING phase"
 
             # Enforce single-PS origin: only PS rank 0 accepts initial model uploads from clients
-            assert self.enable_ps_allreduce and self.ps_rank != 0, "Only PS rank 0 accepts initial model. This PS will receive it via torch.distributed broadcast."
+            assert self.enable_ps_allreduce and self.ps_rank == 0, "Only PS rank 0 accepts initial model. This PS will receive it via torch.distributed broadcast."
 
 
             start_time = time.time()
