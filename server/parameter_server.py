@@ -289,9 +289,11 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
                     # Phase transition: RECEIVING → ALLREDUCE_SYNC → SENDING
                     self.phase = Phase.ALLREDUCE_SYNC
                     self.log_and_print(f"Round {self.client_ps_round_counter}: triggering PS all-reduce sync.")
+                    all_reduce_start_time = time.time()
                     self.perform_model_allreduce()
+                    all_reduce_end_time = time.time()
                     self.phase = Phase.SENDING
-                    self.log_and_print(f"PS all-reduce sync complete. Switching to SENDING phase.")
+                    self.log_and_print(f"PS all-reduce sync complete.Time taken: {all_reduce_end_time - all_reduce_start_time:.2f} seconds. Switching to SENDING phase.")
                 else:
                     # Normal path: RECEIVING → SENDING
                     self.phase = Phase.SENDING
