@@ -30,6 +30,9 @@ from client.utils.training_utils import (
     print_layer_params,
     configure_optimizers,
     seed_everything,
+    calculate_adaptation_parameters,
+    calculate_test_accuracy, 
+    log_epoch_metrics
 )
 
 from client.utils.IterableTextDataset import IterableTextDataset
@@ -544,7 +547,7 @@ def sync_optimizer_with_model_parameters(optimizer, model, target_device):
                         if value.device != target_device:
                             param_state[key] = value.to(target_device)
                             moved_tensors += 1
-                            print_color(f"    Moved {key} from {value.device} to {target_device}", "blue")
+                            #print_color(f"    Moved {key} from {value.device} to {target_device}", "blue")
     
     # 3. Double-check for any remaining mismatches
     device_issues = 0
@@ -673,21 +676,17 @@ def main():
     model, checkpoint = initialize_model(
         config.init_from, config.model, device, training_task=config.task
     )
-        
-    #############################################################################    
-    # Adaptive Method Selection - Support both LoRA and RAVAN
-    #############################################################################
 
-    # Get adaptation method from environment variable or default to LoRA
+    raw_model = model.module if dist_training else model
+        
     adaptation_method = os.getenv('ADAPTATION_METHOD', 'lora').lower()
     print_color(f"Using adaptation method: {adaptation_method}", "yellow")
     
     # Set up the adaptation method
     model = setup_adaptation_method(model, adaptation_method, device, config)
 
-    #############################################################################
+    param_info = calculate_adaptation_parameters(model, adaptation_method)
 
-    # Synchronize initial model parameters on the master process
     if master_process:
         if args.restore_from_failure:
             latest_state, model_version, data_size = (
@@ -777,8 +776,6 @@ def main():
     iter_num = 0
     best_val_loss = 1e9
     big_steps_since_last_sync = 0
-    
-    raw_model = model.module if dist_training else model
 
     # Calculate gradient accumulation steps
     assert (
@@ -874,18 +871,19 @@ def main():
                 val_loss = estimate_loss(
                     model, config.eval_iters, config, val_loader, dist_training
                 )
+                test_accuracy_info = calculate_test_accuracy(model, val_loader, config, device)
+                
                 if master_process:
-                    print(
-                        f"epoch {epoch:05d} "
-                        f"| step {iter_num:010d} "
-                        f"| val loss {val_loss:.4f}"
+                    # Get current training loss safely
+                    current_train_loss = lossf if 'lossf' in locals() else 0.0
+                    log_epoch_metrics(
+                        epoch, 
+                        current_train_loss, 
+                        val_loss, 
+                        test_accuracy_info['test_accuracy'], 
+                        param_info, 
+                        None    
                     )
-                    logger.info(
-                        f"epoch {epoch:05d} "
-                        f"| step {iter_num:010d} "
-                        f"| val loss {val_loss:.4f}"
-                    )
-                    training_metrics.current_validation_loss.set(val_loss)
 
                 is_best = val_loss < best_val_loss
                 if is_best or config.always_save_checkpoint:
@@ -915,7 +913,7 @@ def main():
                                 curr_epoch = f"{iter_num}-{epoch}-{round(val_loss.item(), 4)}.pt"
                         else:
                             checkpoint = {
-                                "model": raw_model.state_dict(),
+                                "model": (model.module if dist_training else model).state_dict(),
                                 "optimizer": local_optimizer.state_dict(),
                                 "model_args": config.model.model_dump(),
                                 "iter_num": iter_num,
@@ -1052,18 +1050,19 @@ def main():
                 else:
                     lossf = loss
 
-                print(
-                    f"epoch {epoch:05d} "
-                    f"| step {iter_num:010d} "
-                    f"| loss {lossf:.4f} "
-                    f"| time {dt * 1000:.2f}ms "
-                )
-                logger.info(
-                    f"epoch {epoch:05d} "
-                    f"| step {iter_num:010d} "
-                    f"| loss {lossf:.4f} "
-                    f"| time {dt * 1000:.2f}ms "
-                )
+                if iter_num % 50 == 0:
+                    print(
+                        f"epoch {epoch:05d} "
+                        f"| step {iter_num:010d} "
+                        f"| loss {lossf:.4f} "
+                        f"| time {dt * 1000:.2f}ms "
+                    )
+                    logger.info(
+                        f"epoch {epoch:05d} "
+                        f"| step {iter_num:010d} "
+                        f"| loss {lossf:.4f} "
+                        f"| time {dt * 1000:.2f}ms "
+                    )
                 if master_process:
                     training_metrics.current_training_loss.set(lossf)
             

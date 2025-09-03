@@ -662,8 +662,8 @@ def ensure_ravan_on_device(model, device):
                 param.data = param.data.to(device)
                 moved_count += 1
     
-    if moved_count > 0:
-        print(f"📱 Moved {moved_count} RAVAN parameters to {device}")
+    # if moved_count > 0:
+    #     print(f"📱 Moved {moved_count} RAVAN parameters to {device}")
 
 def print_color(text, color='yellow'):
     """Print colored text for better visibility."""

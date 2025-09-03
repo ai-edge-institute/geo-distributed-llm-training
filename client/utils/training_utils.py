@@ -221,3 +221,104 @@ def initialize_training(backend):
     torch.cuda.set_device(device)
 
     return dist_rank, dist_local_rank, dist_world_size, device
+
+def calculate_adaptation_parameters(model, adaptation_method):
+    """Calculate trainable parameter counts for computational cost metric"""
+    total_params = 0
+    trainable_params = 0
+    adaptation_params = 0
+    
+    for name, param in model.named_parameters():
+        param_count = param.numel()
+        total_params += param_count
+        
+        if param.requires_grad:
+            trainable_params += param_count
+            
+            # Count adaptation-specific parameters
+            if adaptation_method == 'lora':
+                if any(lora_key in name for lora_key in ['lora_A', 'lora_B']):
+                    adaptation_params += param_count
+            elif adaptation_method == 'ravan':
+                if any(ravan_key in name for ravan_key in ['lora_A_', 'lora_R_', 'lora_B_', 'lora_scaling_']):
+                    adaptation_params += param_count
+    
+    return {
+        'total_parameters': total_params,
+        'trainable_parameters': trainable_params,
+        'adaptation_parameters': adaptation_params,
+        'adaptation_ratio': adaptation_params / total_params if total_params > 0 else 0.0
+    }
+
+
+def calculate_test_accuracy(model, test_dataloader, config, device):
+    """Calculate testing accuracy based on task type"""
+    model.eval()
+    total_samples = 0
+    correct_predictions = 0
+    total_loss = 0.0
+    
+    device_type = "cuda" if "cuda" in device else "cpu"
+    
+    with torch.no_grad():
+        for batch in test_dataloader:
+            if config.task == FineTuningTask.TEXT_GENERATION:
+                X, Y = batch
+                if device_type == "cuda":
+                    X, Y = X.to(device, non_blocking=True), Y.to(device, non_blocking=True)
+                else:
+                    X, Y = X.to(device), Y.to(device)
+                
+                logits, loss = model(X, Y)
+                
+                # Next-token prediction accuracy
+                predictions = torch.argmax(logits, dim=-1)
+                mask = (Y != -100)  # Ignore padding tokens
+                correct_predictions += (predictions == Y)[mask].sum().item()
+                total_samples += mask.sum().item()
+                
+            elif config.task == FineTuningTask.QUESTION_ANSWERING:
+                if device_type == 'cuda':
+                    batch = {k: v.to(device, non_blocking=True) for k, v in batch.items()}
+                else:
+                    batch = {k: v.to(device) for k, v in batch.items()}
+                
+                outputs = model(**batch)
+                loss = outputs.loss
+                
+                # Exact match accuracy for QA
+                start_logits = outputs.start_logits
+                end_logits = outputs.end_logits
+                
+                start_predictions = torch.argmax(start_logits, dim=-1)
+                end_predictions = torch.argmax(end_logits, dim=-1)
+                
+                start_correct = (start_predictions == batch['start_positions'])
+                end_correct = (end_predictions == batch['end_positions'])
+                exact_match = (start_correct & end_correct)
+                
+                correct_predictions += exact_match.sum().item()
+                total_samples += batch['input_ids'].size(0)
+            
+            total_loss += loss.item()
+    
+    accuracy = correct_predictions / total_samples if total_samples > 0 else 0.0
+    avg_loss = total_loss / len(test_dataloader) if len(test_dataloader) > 0 else 0.0
+    
+    model.train()
+    
+    return {
+        'test_accuracy': accuracy,
+        'test_loss': avg_loss,
+        'total_samples': total_samples
+    }
+
+
+def log_epoch_metrics(epoch, train_loss, val_loss, test_accuracy, param_info, logger):
+    print(
+        f"EPOCH {epoch:03d} | "
+        f"Train: {train_loss:.4f} | "
+        f"Val: {val_loss:.4f} | "
+        f"Test Acc: {test_accuracy:.4f} | "
+        f"Params: {param_info['trainable_parameters']:,}"
+    )

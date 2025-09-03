@@ -84,6 +84,12 @@ run_single_gpu_training_with_progress() {
   
   echo "=== Running $method training with live progress ==="
   
+  # Quick GPU check before training
+  echo "🔍 Pre-training GPU check:"
+  nvidia-smi --query-gpu=index,name,memory.used,memory.total --format=csv,noheader,nounits | head -1 | while read -r gpu_info; do
+    echo "   GPU $gpu_info"
+  done
+  
   # Start parameter server
   cleanup_processes
   echo "Starting parameter server..."
@@ -103,7 +109,7 @@ run_single_gpu_training_with_progress() {
     return 1
   fi
   
-  echo "✓ Parameter server started (PID: $PS_PID)"
+  echo "✅ Parameter server started (PID: $PS_PID)"
   echo ""
   
   # Start single worker with live output
@@ -132,7 +138,7 @@ run_single_gpu_training_with_progress() {
   
   TRAINING_PID=$!
   
-  echo "✓ Training started (PID: $TRAINING_PID)"
+  echo "✅ Training started (PID: $TRAINING_PID)"
   echo "════════════════════════════════════════════════════════════════════"
   echo "🔴 LIVE TRAINING OUTPUT ($method)"
   echo "════════════════════════════════════════════════════════════════════"
@@ -145,6 +151,12 @@ run_single_gpu_training_with_progress() {
   echo "════════════════════════════════════════════════════════════════════"
   echo "🏁 TRAINING COMPLETED ($method)"
   echo "════════════════════════════════════════════════════════════════════"
+  
+  # Post-training GPU check
+  echo "📊 Post-training GPU status:"
+  nvidia-smi --query-gpu=index,name,memory.used,memory.total --format=csv,noheader,nounits | head -1 | while read -r gpu_info; do
+    echo "   GPU $gpu_info"
+  done
   
   # Cleanup parameter server
   echo "Shutting down parameter server..."
@@ -160,7 +172,7 @@ run_single_gpu_training_with_progress() {
     echo "📊 Training Summary for $method:"
     echo "────────────────────────────────"
     
-    # Show training losses
+    # Show training progress (step-by-step losses)
     if grep -q "epoch.*step.*loss" "$worker_log"; then
       echo "📈 Training progress (sample):"
       grep "epoch.*step.*loss" "$worker_log" | head -5
@@ -168,11 +180,11 @@ run_single_gpu_training_with_progress() {
       grep "epoch.*step.*loss" "$worker_log" | tail -5
     fi
     
-    # Show validation losses
-    if grep -q "val loss" "$worker_log"; then
+    # Show epoch metrics (new format)
+    if grep -q "EPOCH.*Train:.*Val:.*Test Acc:" "$worker_log"; then
       echo ""
-      echo "🎯 Validation losses:"
-      grep "val loss" "$worker_log"
+      echo "🎯 Epoch Metrics:"
+      grep "EPOCH.*Train:.*Val:.*Test Acc:" "$worker_log"
     fi
     
     return 0
@@ -218,6 +230,7 @@ echo "You'll see step-by-step training output including:"
 echo "  • Epoch and step numbers"
 echo "  • Training losses in real-time"
 echo "  • Validation losses"
+echo "  • Test accuracy metrics"
 echo "  • Parameter synchronization messages"
 echo ""
 
@@ -259,19 +272,19 @@ if [[ "$RAVAN_SUCCESS" = true && "$LORA_SUCCESS" = true ]]; then
   echo "════════════════════════════════════════════════════════════════════"
   
   echo ""
-  echo "🔵 RAVAN Final Validation Losses:"
-  if grep -q "val loss" "$BASE_RESULTS/ravan/training.log"; then
-    grep "val loss" "$BASE_RESULTS/ravan/training.log" | sed 's/^/   /'
+  echo "🔵 RAVAN Epoch Metrics:"
+  if grep -q "EPOCH.*Train:.*Val:.*Test Acc:" "$BASE_RESULTS/ravan/training.log"; then
+    grep "EPOCH.*Train:.*Val:.*Test Acc:" "$BASE_RESULTS/ravan/training.log" | sed 's/^/   /'
   else
-    echo "   No validation losses found"
+    echo "   No epoch metrics found"
   fi
   
   echo ""
-  echo "🟠 LoRA Final Validation Losses:"
-  if grep -q "val loss" "$BASE_RESULTS/lora/training.log"; then
-    grep "val loss" "$BASE_RESULTS/lora/training.log" | sed 's/^/   /'
+  echo "🟠 LoRA Epoch Metrics:"
+  if grep -q "EPOCH.*Train:.*Val:.*Test Acc:" "$BASE_RESULTS/lora/training.log"; then
+    grep "EPOCH.*Train:.*Val:.*Test Acc:" "$BASE_RESULTS/lora/training.log" | sed 's/^/   /'
   else
-    echo "   No validation losses found"
+    echo "   No epoch metrics found"
   fi
   
   echo ""
@@ -280,14 +293,29 @@ if [[ "$RAVAN_SUCCESS" = true && "$LORA_SUCCESS" = true ]]; then
   echo "   LoRA total steps:  $(grep -c "epoch.*step.*loss" "$BASE_RESULTS/lora/training.log" 2>/dev/null || echo "0")"
   
   echo ""
-  echo "🎯 Best validation loss comparison:"
-  ravan_best=$(grep "val loss" "$BASE_RESULTS/ravan/training.log" 2>/dev/null | awk '{print $NF}' | sort -n | head -1 || echo "N/A")
-  lora_best=$(grep "val loss" "$BASE_RESULTS/lora/training.log" 2>/dev/null | awk '{print $NF}' | sort -n | head -1 || echo "N/A")
+  echo "🎯 Best Validation Loss Comparison:"
+  ravan_best=$(grep "EPOCH.*Val:" "$BASE_RESULTS/ravan/training.log" 2>/dev/null | sed 's/.*Val: \([0-9.]*\).*/\1/' | sort -n | head -1 || echo "N/A")
+  lora_best=$(grep "EPOCH.*Val:" "$BASE_RESULTS/lora/training.log" 2>/dev/null | sed 's/.*Val: \([0-9.]*\).*/\1/' | sort -n | head -1 || echo "N/A")
   echo "   RAVAN best: $ravan_best"
   echo "   LoRA best:  $lora_best"
   
   echo ""
+  echo "🎯 Final Test Accuracy Comparison:"
+  ravan_acc=$(grep "EPOCH.*Test Acc:" "$BASE_RESULTS/ravan/training.log" 2>/dev/null | sed 's/.*Test Acc: \([0-9.]*\).*/\1/' | tail -1 || echo "N/A")
+  lora_acc=$(grep "EPOCH.*Test Acc:" "$BASE_RESULTS/lora/training.log" 2>/dev/null | sed 's/.*Test Acc: \([0-9.]*\).*/\1/' | tail -1 || echo "N/A")
+  echo "   RAVAN final accuracy: $ravan_acc"
+  echo "   LoRA final accuracy:  $lora_acc"
+
+  echo ""
+  echo "📊 Parameter Count Comparison:"
+  ravan_params=$(grep "EPOCH.*Params:" "$BASE_RESULTS/ravan/training.log" 2>/dev/null | sed 's/.*Params: \([0-9,]*\).*/\1/' | tail -1 || echo "N/A")
+  lora_params=$(grep "EPOCH.*Params:" "$BASE_RESULTS/lora/training.log" 2>/dev/null | sed 's/.*Params: \([0-9,]*\).*/\1/' | tail -1 || echo "N/A")
+  echo "   RAVAN trainable params: $ravan_params"
+  echo "   LoRA trainable params:  $lora_params"
+
+  echo ""
   echo "✅ Both methods completed successfully!"
+  echo "📊 Complete logs available in: $BASE_RESULTS"
   exit 0
 else
   echo ""
