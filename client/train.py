@@ -303,6 +303,9 @@ class ProgramArguments(BaseSettings):
     rpc_worker_rank: int = Field(..., description="Global RPC worker rank relative to the rpc parameter server. All FSDP workers share the same rpc worker rank. The rank should be an integer between 0 and num_workers-1.")
     restore_from_failure: bool = Field(default=False, description="Attempt to restore the model from the latest state on the parameter server.")
     use_low_precision: bool = Field(default=False, description="Use low precision (BF16) for gradient and parameter communication.")
+    payload_compression: str = Field(default='on', description="Turn payload compression on/off.")
+    quantization_mode: str = Field(default='minmax_uint16', description="Use minmax_uint8 or minmax_uint16.")
+    huffman_coding: str = Field(default='off', description="Turn huffman coding on/off.")
     save_on_sync: bool = Field(default=False, description="Save a checkpoint at every global synchronization.")
     disable_opentele: bool = Field(default=False, description="Disable OpenTelemetry instrumentation.")
     sync_mode: str = Field("async", description="Synchronization mode: 'async' (time-based) or 'sync' (step-based)")
@@ -384,6 +387,9 @@ def main():
         args.rpc_master_port,
         args.rpc_worker_rank,
         use_low_precision=args.use_low_precision,
+        payload_compression=args.payload_compression,
+        quantization_mode=args.quantization_mode,
+        huffman_coding=args.huffman_coding
     )
     parameter_client.connect(disable_opentele=args.disable_opentele)
 

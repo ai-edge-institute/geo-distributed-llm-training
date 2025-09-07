@@ -19,6 +19,14 @@ from shared.config import GRPC_CHUNK_SIZE
 
 from enum import Enum, auto
 
+# for compression
+# from network_compression.quantization import dequantization_parameter_server, quantization_parameter_server
+# from network_compression.huffman_coding import skew_factor, build_huffman_tree, generate_codes, huffman_encode, huffman_decode, deserialize_tree, serialize_tree
+from network_compression.compression import decompression_parameter_server, compression_parameter_server, skew_factor
+import numpy as np
+# from bitarray import bitarray
+import time
+import pickle
 
 class Phase(Enum):
     INIT_RECEIVING = auto()
@@ -32,7 +40,10 @@ class DataCategory(Enum):
     RECEIVE = auto()
 
 class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
-    def __init__(self, num_workers, sync_interval, log_folder, use_low_precision=False,
+    def __init__(self, num_workers, sync_interval, log_folder, use_low_precision=False, 
+                 payload_compression='on',
+                 quantization_mode='minmax_uint16',
+                 huffman_coding='off',
                  # New parameters for PyTorch distributed all-reduce
                  ps_rank=0,  # Rank of this PS in distributed group (0, 1, 2, ...)
                  num_ps=1,   # Total number of PSs in the system
@@ -82,6 +93,11 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
 
         self.use_low_precision = use_low_precision
         self.dtype = torch.bfloat16 if use_low_precision else torch.float32
+
+        # Compression
+        self.payload_compression = payload_compression
+        self.quantization_mode = quantization_mode
+        self.huffman_coding = huffman_coding
 
         # Initialize PyTorch distributed if multiple PSs
         if self.enable_ps_allreduce:
@@ -231,11 +247,22 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         end_time = time.time()  # End timing the receive operation
         self.log_and_print(f"Time taken to receive gradients: {end_time - start_time:.2f} seconds")    
         
-        buffer.seek(0)
-        data = torch.load(buffer, weights_only=False)
-        grads = data['grads']
-        big_steps = data['big_steps']
-        worker_model_version = data['model_version']
+
+        if self.payload_compression == 'off':
+            buffer.seek(0)
+            data = torch.load(buffer, weights_only=False)
+            grads = data['grads']
+            big_steps = data['big_steps']
+            worker_model_version = data['model_version']
+        else:
+            # Decompression of compressed payload
+            buffer.seek(0)
+            data = np.load(buffer, allow_pickle=True)
+
+            big_steps = data['big_steps']
+            worker_model_version = data['model_version']
+
+            grads = decompression_parameter_server(self, data)
 
         with self.grad_condition:
             while self.phase != Phase.RECEIVING:
@@ -346,13 +373,70 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             while self.phase != Phase.SENDING:
                 self.grad_condition.wait()
 
-            buffer = io.BytesIO()
-            torch.save({
-                'model_state': {k: v.to(self.dtype) for k, v in self.model.state_dict().items()},
-                'version': self.latest_model_version
-            }, buffer)
-            serialized_state = buffer.getvalue()
-            data_size = buffer.getbuffer().nbytes
+            if self.payload_compression == 'off':
+                # Default
+                buffer = io.BytesIO()
+                torch.save({
+                    'model_state': {k: v.to(self.dtype) for k, v in self.model.state_dict().items()},
+                    'version': self.latest_model_version
+                }, buffer)
+                serialized_state = buffer.getvalue()
+                data_size = buffer.getbuffer().nbytes
+
+            else:
+                # Payload without compression for metrics
+                buffer0 = io.BytesIO()
+                torch.save({
+                    'model_state': {k: v.to(self.dtype) for k, v in self.model.state_dict().items()},
+                    'version': self.latest_model_version
+                }, buffer0)
+
+                # Payload Compression
+                buffer = io.BytesIO()
+
+                print("\nCompression Metrics")
+                print("===================")
+                encoded, left, right, freq, symbol, quantized_vector, tensor_shapes, min_val, max_val = compression_parameter_server(self)
+
+                if self.huffman_coding == 'on':
+                    np.savez(
+                                buffer,
+                                encoded_payload=np.frombuffer(encoded.tobytes(), dtype=np.uint8),
+                                encoded_length=len(encoded),
+                                left=left, right=right, freq=freq, symbol=symbol, root_idx=np.int32(0),
+                                # quantized_vector=np.asarray(quantized_vector),
+                                tensor_shapes=np.asarray(tensor_shapes, dtype=object),
+                                min_val=np.asarray(min_val),
+                                max_val=np.asarray(max_val),
+                                version=self.latest_model_version
+                            )   
+                else:
+                    np.savez(
+                                buffer,               
+                                quantized_vector=np.asarray(quantized_vector),
+                                tensor_shapes=np.asarray(tensor_shapes, dtype=object),
+                                min_val=np.asarray(min_val),
+                                max_val=np.asarray(max_val),
+                                version=self.latest_model_version
+                            )                           
+
+                serialized_state = buffer.getvalue()
+                data_size = buffer.getbuffer().nbytes
+
+                overhead_size_sum = np.asarray(tensor_shapes, dtype=object).nbytes + np.asarray(min_val).nbytes + np.asarray(max_val).nbytes
+
+                if self.huffman_coding == 'on':
+                    overhead_size_sum += left.nbytes + right.nbytes + freq.nbytes + symbol.nbytes
+                    print(f"Payload size from parameter server (Quantization + Huffman coding) : ", len(buffer.getvalue()) / 1024 / 1024, " MB")
+                    print(f"Percentage of overhead in payload (Quantization + Huffman coding)  : ", (overhead_size_sum / len(buffer.getvalue())) * 100, " %" )
+                    print(f"Compression Ratio (compressed / original) for Huffman              : ", len(buffer.getvalue()) / len(buffer0.getvalue()))        
+                    print(f"Skew factor is ", skew_factor(self.quantization_mode, quantized_vector))
+                else:
+                    print(f"Payload size from parameter server (Quantization) : ", len(buffer.getvalue()) / 1024 / 1024, " MB")
+                    print(f"Percentage of overhead in payload (Quantization)  : ", (overhead_size_sum / len(buffer.getvalue())) * 100, " %" )
+                    print(f"Compression Ratio (compressed/original)         : ", len(buffer.getvalue()) / len(buffer0.getvalue()))
+                print("\n")
+
 
         start_time = time.time()
         for i in range(0, len(serialized_state), self.chunk_size):
@@ -489,6 +573,9 @@ def parse_arguments():
     parser.add_argument('--sync_interval', type=int, default=60, help='Synchronization interval in seconds.')
     parser.add_argument('--log_folder', type=str, default='ps_logs', help='Folder to store log files.')
     parser.add_argument('--use_low_precision', action='store_true', help='Use low precision (BF16) for gradient and parameter communication.')
+    parser.add_argument('--payload_compression', default='on', help='Turn payload compression on/off.')
+    parser.add_argument('--quantization_mode', default='minmax_uint16', help='Use minmax_uint8 or minmax_uint16.')
+    parser.add_argument('--huffman_coding', default='minmax_uint16', help='Turn huffman coding on/off.')
     # New distributed PS arguments
     parser.add_argument('--ps_rank', type=int, default=0, help='Rank of this PS in distributed group (0, 1, 2, ...)')
     parser.add_argument('--num_ps', type=int, default=1, help='Total number of PSs in the system')
@@ -498,14 +585,23 @@ def parse_arguments():
     args = parser.parse_args()
     return args
 
-def serve(rpc_master_port, rpc_num_workers, sync_interval, log_folder, use_low_precision,
+def serve(rpc_master_port, rpc_num_workers, sync_interval, log_folder, use_low_precision, payload_compression, quantization_mode, huffman_coding,
           ps_rank=0, num_ps=1, ps_sync_interval=1, master_addr='localhost', master_port=29500):
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=rpc_num_workers))
-    parameter_server = ParameterServer(rpc_num_workers, sync_interval, log_folder, use_low_precision,
+    parameter_server = ParameterServer(rpc_num_workers, sync_interval, log_folder, use_low_precision, payload_compression, quantization_mode, huffman_coding,
                                        ps_rank, num_ps, ps_sync_interval, master_addr, master_port)
     parameter_server_pb2_grpc.add_ParameterServerServicer_to_server(parameter_server, server)
     server.add_insecure_port(f'[::]:{rpc_master_port}')
     parameter_server.log_and_print(f"Parameter server starting on [::]:{rpc_master_port}")
+
+    # Display payload_compression data
+    print("\n")
+    parameter_server.log_and_print(f"Payload Compression    : {payload_compression}")
+    if payload_compression == 'on':
+        parameter_server.log_and_print(f"Quantization Mode      : {quantization_mode}")
+        parameter_server.log_and_print(f"Huffman Coding         : {huffman_coding}")
+    print("\n")
+
     
     # Set up cleanup handler for distributed
     try:
@@ -517,7 +613,7 @@ def serve(rpc_master_port, rpc_num_workers, sync_interval, log_folder, use_low_p
 def main():
     args = parse_arguments()
     args.log_folder = args.log_folder + "-" + str(args.rpc_master_port)
-    serve(args.rpc_master_port, args.rpc_num_workers, args.sync_interval, args.log_folder, args.use_low_precision,
+    serve(args.rpc_master_port, args.rpc_num_workers, args.sync_interval, args.log_folder, args.use_low_precision, args.payload_compression, args.quantization_mode, args.huffman_coding,
           args.ps_rank, args.num_ps, args.ps_sync_interval, args.dist_master_addr, args.dist_master_port)
 
 if __name__ == "__main__":

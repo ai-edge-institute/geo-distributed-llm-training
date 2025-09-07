@@ -16,6 +16,9 @@ python -m client.train \
     --rpc_master_port 60002 \
     --rpc_worker_rank 0 \
     --disable_opentele \
-    --save_on_sync
+    --save_on_sync \
+    --payload_compression on \
+    --quantization_mode minmax_uint16 \
+    --huffman_coding off
 
 echo "Client 1 stopped." 

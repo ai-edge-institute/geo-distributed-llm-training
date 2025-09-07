@@ -18,6 +18,9 @@ python -m server.parameter_server \
     --ps_sync_interval 3 \
     --dist_master_addr localhost \
     --dist_master_port 39500 \
-    --log_folder ps_logs_rank1
+    --log_folder ps_logs_rank1 \
+    --payload_compression on \
+    --quantization_mode minmax_uint16 \
+    --huffman_coding off
 
 echo "PS1 stopped." 
