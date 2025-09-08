@@ -1,4 +1,4 @@
-batch_size: 1
+batch_size: 5
 dataset: openwebtext_llama
 
 log_dir: 'out_llama'
