@@ -404,16 +404,11 @@ def main():
 
     # Model initialization
     seed_everything(
-        RANDOM_SEED * args.rpc_worker_rank + dist_rank
+        RANDOM_SEED * args.rpc_worker_rank + dist_rank + int(time.time()) % (2**32 - 1)
     )  # Use different seeds for each worker
 
     # Initialize DataLoader
-    if args.restore_from_failure:
-        base_seed = (
-            RANDOM_SEED * args.rpc_worker_rank + dist_rank + int(time.time()) % (2**32 - 1)
-        )
-    else:
-        base_seed = RANDOM_SEED * args.rpc_worker_rank + dist_rank
+    base_seed = RANDOM_SEED * args.rpc_worker_rank + dist_rank + int(time.time()) % (2**32 - 1)
 
     train_loader, val_loader = init_dataloader(
         config, base_seed, args.rpc_worker_rank, logger
