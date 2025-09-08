@@ -22,12 +22,18 @@ class CheckpointManager:
             self.best_checkpoints.append(checkpoint_path)
             if len(self.best_checkpoints) > self.max_checkpoints:
                 oldest_checkpoint = self.best_checkpoints.pop(0)
-                os.remove(oldest_checkpoint)
+                try:
+                    os.remove(oldest_checkpoint)
+                except:
+                    print(f"Error removing oldest checkpoint: {oldest_checkpoint}. The checkpoint may already be removed.")
         else:
             self.recent_checkpoints.append(checkpoint_path)
             if len(self.recent_checkpoints) > self.max_checkpoints:
                 oldest_checkpoint = self.recent_checkpoints.pop(0)
-                os.remove(oldest_checkpoint)
+                try:
+                    os.remove(oldest_checkpoint)
+                except:
+                    print(f"Error removing oldest checkpoint: {oldest_checkpoint}. The checkpoint may already be removed.")
 
 
 #===============================================================================
