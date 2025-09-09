@@ -17,7 +17,7 @@ import numpy as np
 # Note: The DataLoader will use its own internal random seed
 RANDOM_SEED = 4096
 
-GRPC_CHUNK_SIZE = 64 * 1024  # 64 KiB, as suggested by https://github.com/grpc/grpc.github.io/issues/371
+GRPC_CHUNK_SIZE = 64 *16* 1024  # 64 KiB, as suggested by https://github.com/grpc/grpc.github.io/issues/371
 
 DEFAULT_CONFIG = {
         "model": "gpt2", # model name, used for logging & get model from HuggingFace

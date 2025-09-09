@@ -7,6 +7,8 @@ NUM_WORKERS    := 2
 CONDA_BASE := $(shell conda info --base)
 CONDA_SH   := $(CONDA_BASE)/etc/profile.d/conda.sh
 
+HL_SESSION_NAME   ?= ww_demo_hybrid_lora
+
 .PHONY: run_hybrid_lora_edge
 
 run_hybrid_lora_edge_rank_0:
@@ -33,3 +35,14 @@ run_hybrid_lora_edge_rank_1:
 
 run_hybrid_lora_ps_server:
 	python3 parameter_server.py --rpc_master_port ${RPC_MASTER_PORT} --rpc_num_workers ${NUM_WORKERS}
+
+tmux3_hybrid_lora:
+	- tmux has-session -t "$(HL_SESSION_NAME)" 2>/dev/null && tmux kill-session -t "$(HL_SESSION_NAME)" || true
+	tmux new-session -d -s "$(HL_SESSION_NAME)"
+	tmux split-window -h -t "$(HL_SESSION_NAME):0.0"
+	tmux split-window -h -t "$(HL_SESSION_NAME):0.0"
+	tmux select-layout -t "$(HL_SESSION_NAME):0" even-vertical  # equal widths
+	tmux send-keys -t "$(HL_SESSION_NAME):0.0" "bash -lc 'echo \"[Pane 0] ready\"; exec bash -i'" C-m
+	tmux send-keys -t "$(HL_SESSION_NAME):0.1" "bash -lc 'echo \"[Pane 1] ready\"; ssh E2E-PS || true; exec bash -i'" C-m
+	tmux send-keys -t "$(HL_SESSION_NAME):0.2" "bash -lc 'echo \"[Pane 2] ready\"; ssh E2E-India || true; exec bash -i'" C-m
+	tmux attach -t "$(HL_SESSION_NAME)"
