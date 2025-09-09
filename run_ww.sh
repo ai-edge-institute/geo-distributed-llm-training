@@ -15,8 +15,8 @@ CONDA_ENV_NAME="kevin_e2e"
 RPC_MASTER_PORT=4249
 ACTIVE_GPU=0
 NUM_WORKERS=2
-# PS_IP_ADDR="18.224.169.166"
-PS_IP_ADDR="localhost"
+PS_IP_ADDR="3.144.8.229"
+# PS_IP_ADDR="localhost"
 
 # kill existed sessions and start a new one
 tmux has-session -t $SESSION_NAME 2>/dev/null
@@ -28,8 +28,8 @@ tmux new-session -d -s $SESSION_NAME
 
 # pane 0: start the parameter server
 tmux send-keys -t "$SESSION_NAME:0.0" \
-  "bash -lc 'conda activate $CONDA_ENV_NAME && python3 parameter_server.py --rpc_master_port $RPC_MASTER_PORT --rpc_num_workers ${NUM_WORKERS}'" C-m
-  # "bash -lc 'conda activate $CONDA_ENV_NAME'" C-m
+  # "bash -lc 'conda activate $CONDA_ENV_NAME && python3 parameter_server.py --rpc_master_port $RPC_MASTER_PORT --rpc_num_workers ${NUM_WORKERS}'" C-m
+  "bash -lc 'conda activate $CONDA_ENV_NAME'" C-m
 
 # python3 parameter_server.py --rpc_master_port 4249 --rpc_num_workers 2
 
