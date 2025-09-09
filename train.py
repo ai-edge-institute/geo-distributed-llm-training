@@ -273,8 +273,8 @@ class GrafanaStats:
     """
     def __init__(self):
         # secrets
-        # self.url = "http://64.227.16.211:8086" # william's server
-        self.url = "http://3.22.68.40:8086" # AWS's grafana server
+        self.url = "http://64.227.16.211:8086" # william's server
+        # self.url = "http://3.22.68.40:8086" # AWS's grafana server
         self.org = "aiedge"
         self.bucket = "e2e3a_hybrid_lora"
         self.token = "e2e3a_token"
