@@ -284,14 +284,16 @@ def create_gpu_logger(config: TrainingConfig, dist_local_rank):
     logger.addHandler(file_handler)
     return logger
 
-def log_gpu_utilization(logger, otel_gauge, device_index):
+def log_gpu_utilization(logger, fstats: FluxdbExporter | None, device_index, interval_sec: float = 1.0):
     while True:
-        gpu_utilization = torch.cuda.utilization(device_index)
-        logger.info(f"{gpu_utilization}%")
-        if otel_gauge:
-            otel_gauge.set(gpu_utilization, {"gpu_id": device_index})
-        # print(f"GPU Utilization: {gpu_utilization}%")  # Add this line for debugging
-        time.sleep(1)
+        try:
+            gpu_utilization = torch.cuda.utilization(device_index)
+            logger.info(f"{gpu_utilization}%")
+            if fstats is not None:
+                fstats.report_gpu_utilization(gpu_utilization)
+        except Exception as e:
+            logger.info(f"gpu poll error: {e}")
+        time.sleep(interval_sec)
 
 class ProgramArguments(BaseSettings):
     config: str = Field(..., description="Path to the YAML configuration file.")
@@ -362,14 +364,11 @@ def main():
     
     # Start GPU utilization logging thread on each process
     if torch.cuda.is_available():
-        telemetry_gpu_metrics = None
-        if not args.disable_stats_upload:
-            telemetry_gpu_metrics = telemetry_exporter.gpu_metrics_factory()
         gpu_logger = create_gpu_logger(config, dist_rank)
         gpu_logging_thread = threading.Thread(
             target=log_gpu_utilization,
-            args=(gpu_logger, telemetry_gpu_metrics.utilization if telemetry_gpu_metrics else None, torch.cuda.current_device()),
-            daemon=True
+            args=(gpu_logger, fstats if not args.disable_stats_upload else None, torch.cuda.current_device()),
+            daemon=True,
         )
         gpu_logging_thread.start()
 
@@ -953,7 +952,7 @@ def main():
                 fstats.loss_train = lossf
                 fstats.mem_curr = allocated_memory
                 fstats.mem_peak = peak_allocated
-                fstats.update_gpu_stats()
+                # fstats.update_gpu_stats()
                 fstats.report()
 
             # Reset the max GPU memory usage

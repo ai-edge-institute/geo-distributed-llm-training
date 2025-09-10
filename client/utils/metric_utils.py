@@ -3,7 +3,6 @@ import time
 import math
 from typing import Optional
 
-import pynvml
 from influxdb_client import InfluxDBClient, Point, WritePrecision
 from influxdb_client.client.write_api import SYNCHRONOUS
 
@@ -70,12 +69,11 @@ class FluxdbExporter:
                     pass
         self.write_api.write(bucket=self.bucket, org=self.org, record=points)
     
-    def update_gpu_stats(self, gpu_index=1):
-        # TODO: read from config.device
-        pynvml.nvmlInit()
-        handle = pynvml.nvmlDeviceGetHandleByIndex(gpu_index)
-        util = pynvml.nvmlDeviceGetUtilizationRates(handle)
-        self.gpu_util = util.gpu
+    def report_gpu_utilization(self, value: int | float  | None) -> None:
+        if value is None:
+            return
+        p = self._base_point("gpu_util").field("value", float(value))
+        self._write_points([p])
 
     def report(self):
         points = []
