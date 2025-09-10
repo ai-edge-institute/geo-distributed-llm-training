@@ -12,4 +12,4 @@ echo "Running with $NUM_GPUS GPUs"
 
 # --disable_stats_upload 
 
-torchrun --standalone --nproc_per_node=$NUM_GPUS -m client.train --config "client/config/openwebtext_llama.yaml" --rpc_worker_rank "1" --rpc_master_addr=${RPC_MASTER_ADDR} --rpc_master_port=${RPC_MASTER_PORT}  --rpc_master_addr=$RPC_MASTER_ADDR 
+torchrun --standalone --nproc_per_node=$NUM_GPUS -m client.train --config "client/config/openwebtext_llama.yaml" --rpc_worker_rank "1" --rpc_master_addr=${RPC_MASTER_ADDR} --rpc_master_port=${RPC_MASTER_PORT}

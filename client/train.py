@@ -614,7 +614,7 @@ def main():
 
                     # current validation loss
                     if fstats:
-                        fstats.loss_eval = val_loss
+                        fstats.loss_eval = val_loss.item()
                         fstats.report()
 
                 is_best = val_loss < best_val_loss
@@ -958,6 +958,8 @@ def main():
                 fstats.loss_train = lossf
                 fstats.mem_curr = allocated_memory
                 fstats.mem_peak = peak_allocated
+                fstats.mem_resv = reserved_memory
+                fstats.mem_resv_max = max_reserved
                 # fstats.update_gpu_stats()
                 fstats.report()
 
