@@ -42,6 +42,8 @@ class FluxdbExporter:
         # metrics: system
         self.mem_curr = 0.0
         self.mem_peak = 0.0
+        self.mem_resv = 0.0
+        self.mem_resv_max = 0.0
         self.gpu_util = 0                   # GPU utilization
         
         # self.f1_val = -1.0
@@ -65,8 +67,8 @@ class FluxdbExporter:
             if self._should_print_logs:
                 try:
                     print("Writing:", p.to_line_protocol())
-                except Exception:
-                    pass
+                except Exception as e:
+                    print(f"Error while converting point to line protocol: {e}")
         self.write_api.write(bucket=self.bucket, org=self.org, record=points)
     
     def report_gpu_utilization(self, value: int | float  | None) -> None:
@@ -91,6 +93,8 @@ class FluxdbExporter:
 
         points.append(self._base_point("mem_curr").field("value", float(self.mem_curr)))
         points.append(self._base_point("mem_peak").field("value", float(self.mem_peak)))
+        points.append(self._base_point("mem_resv").field("value", float(self.mem_resv)))
+        points.append(self._base_point("mem_resv_max").field("value", float(self.mem_resv_max)))
         points.append(self._base_point("gpu_util").field("value", float(self.gpu_util))) # TODO thread?
 
         points.append(self._base_point("rtt_latest_ms").field("value", float(self.rtt_latest)))
