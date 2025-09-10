@@ -10,6 +10,7 @@ from typing import Dict, List, Optional
 
 import shared.grpc_parameter_server.parameter_server_pb2 as parameter_server_pb2
 import shared.grpc_parameter_server.parameter_server_pb2_grpc as parameter_server_pb2_grpc
+from google.protobuf import empty_pb2
 
 
 def aggregate_ravan_states(ravan_states: list) -> Dict[str, torch.Tensor]:
@@ -139,13 +140,13 @@ class RavanParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
                 if len(self.accumulated_gradients) >= self.rpc_num_workers:
                     self._aggregate_gradients()
             
-            return parameter_server_pb2.Empty()
+            return empty_pb2.Empty()
             
         except Exception as e:
             self.logger.error(f"Error receiving gradients: {e}")
             context.set_code(grpc.StatusCode.INTERNAL)
             context.set_details(str(e))
-            return parameter_server_pb2.Empty()
+            return empty_pb2.Empty()
     
     def SendUpdatedParameters(self, request, context):
         try:
@@ -224,13 +225,13 @@ class RavanParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
                 if len(self.accumulated_ravan_states) >= self.rpc_num_workers:
                     self._aggregate_ravan_states()
             
-            return parameter_server_pb2.Empty()
+            return empty_pb2.Empty()
             
         except Exception as e:
             self.logger.error(f"Error receiving RAVAN state: {e}")
             context.set_code(grpc.StatusCode.INTERNAL)
             context.set_details(str(e))
-            return parameter_server_pb2.Empty()
+            return empty_pb2.Empty()
     
     def SendRavanUpdate(self, request, context):
         """Send aggregated RAVAN state to clients."""
@@ -330,13 +331,13 @@ class RavanParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
                     f"{len(self.global_model_state)} parameters"
                 )
             
-            return parameter_server_pb2.Empty()
+            return empty_pb2.Empty()
             
         except Exception as e:
             self.logger.error(f"Error receiving initial model: {e}")
             context.set_code(grpc.StatusCode.INTERNAL)
             context.set_details(str(e))
-            return parameter_server_pb2.Empty()
+            return empty_pb2.Empty()
     
     def SendInitialModel(self, request, context):
         """Send initial moel to clients."""
@@ -384,15 +385,15 @@ class RavanParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
     
     def NotifyParametersReceived(self, request, context):
         """Acknowledge that parameters were received by client."""
-        return parameter_server_pb2.Empty()
+        return empty_pb2.Empty()
     
     def NotifyInitialModelReceived(self, request, context):
         """Acknowledge that initial model was received by client."""
-        return parameter_server_pb2.Empty()
+        return empty_pb2.Empty()
     
     def NotifyModelStateReceived(self, request, context):
         """Acknowledge that model state was received by client."""
-        return parameter_server_pb2.Empty()
+        return empty_pb2.Empty()
     
     def get_statistics(self):
         """Get server statistics."""

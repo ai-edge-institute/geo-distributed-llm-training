@@ -36,3 +36,11 @@ env/
 bin/
 Scripts/
 venv*/
+*.log
+*.pyc
+client/data/*
+data/*
+out*
+results/*
+*.pth
+*.bin

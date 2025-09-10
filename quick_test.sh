@@ -94,7 +94,7 @@ run_single_gpu_training_with_progress() {
   cleanup_processes
   echo "Starting parameter server..."
   python server/parameter_server.py \
-    --rpc_master_port 4242 \
+    --rpc_master_port 4642 \
     --rpc_num_workers "$NUM_WORKERS" \
     --sync_interval "$SYNC_INTERVAL" \
     --log_folder "$ps_logs_dir" \
@@ -129,7 +129,7 @@ run_single_gpu_training_with_progress() {
   python -m client.train \
     --config "$CONFIG_FILE" \
     --rpc_master_addr localhost \
-    --rpc_master_port 4242 \
+    --rpc_master_port 4642 \
     --rpc_num_workers "$NUM_WORKERS" \
     --rpc_worker_rank 0 \
     --use_low_precision \
