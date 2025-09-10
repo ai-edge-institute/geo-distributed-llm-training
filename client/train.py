@@ -59,11 +59,10 @@ from client.utils.training_utils import get_lr, setup_distributed_training
 from peft import LoraConfig, get_peft_model
 
 from client.utils.config import TrainingConfig, FineTuningTask, RANDOM_SEED
-from client.utils.metric_utils import TelemetryExporter
+from client.utils.metric_utils import FluxdbExporter
 
 from pydantic import Field
 from pydantic_settings import BaseSettings
-from opentelemetry import trace
 
 
 def init_dataloader(config: TrainingConfig, base_seed, rpc_worker_rank, rpc_num_workers, logger, dataloader_workers=8):
@@ -306,12 +305,16 @@ def create_gpu_logger(config: TrainingConfig, dist_local_rank):
     return logger
 
 
-def log_gpu_utilization(logger, otel_gauge, device_index):
+def log_gpu_utilization(logger, fstats: FluxdbExporter | None, device_index, interval_sec: float = 1.0):
     while True:
-        gpu_utilization = torch.cuda.utilization(device_index)
-        logger.info(f"{gpu_utilization}%")
-        otel_gauge.set(gpu_utilization, {"gpu_id": device_index})
-        time.sleep(1)
+        try:
+            gpu_utilization = torch.cuda.utilization(device_index)
+            logger.info(f"{gpu_utilization}%")
+            if fstats is not None:
+                fstats.report_gpu_utilization(gpu_utilization)
+        except Exception as e:
+            logger.info(f"gpu poll error: {e}")
+        time.sleep(interval_sec)
 
 
 class ProgramArguments(BaseSettings):
@@ -619,23 +622,22 @@ def main():
     logger = create_logger(config, dist_local_rank)
 
     # Initialize metrics collection
-    telemetry_exporter = TelemetryExporter()
+    fstats: FluxdbExporter | None = None
     if master_process:
-        training_metrics = telemetry_exporter.training_metrics_factory()
-
-    # Access tracer
-    tracer = trace.get_tracer("training_client")
+        fstats = FluxdbExporter()
+        fstats.this_client_id = args.rpc_worker_rank
+        fstats.epoch_tot = config.num_epochs
     
     # Start GPU utilization logging thread on each process
     if torch.cuda.is_available():
-        gpu_metrics = telemetry_exporter.gpu_metrics_factory()
         gpu_logger = create_gpu_logger(config, dist_rank)
         gpu_logging_thread = threading.Thread(
             target=log_gpu_utilization,
-            args=(gpu_logger, gpu_metrics.utilization, torch.cuda.current_device()),
-            daemon=True
+            args=(gpu_logger, fstats if master_process else None, torch.cuda.current_device()),
+            daemon=True,
         )
         gpu_logging_thread.start()
+
 
     # Initialize parameter client
     parameter_client = ParameterClient(
@@ -816,13 +818,15 @@ def main():
     
     # Main training loop
     for epoch in range(config.num_epochs):
-        if master_process:
-            training_metrics.epoch.add(1)
-            training_metrics.steps_per_epoch.set(len(train_loader))
+        if master_process and fstats:
+            fstats.epoch_curr = epoch
+            fstats.step_tot = int(len(train_loader))
 
         logger.info(f"epoch {epoch:05d} | num_steps_per_epoch {len(train_loader)}")
         
         for batch in train_loader:
+            if master_process and fstats:
+                fstats.step_curr = iter_num
             if iter_num == 0:
                 very_first_iter_start_time_ms = (time.time() - t0) * 1000
                 print_color(
@@ -863,14 +867,17 @@ def main():
             for param_group in local_optimizer.param_groups:
                 param_group["lr"] = lr
 
-            if master_process:
-                training_metrics.current_learning_rate.set(lr)
+            if master_process and fstats:
+                fstats.lr_curr = lr
 
             # Evaluate loss and save checkpoints
             if (iter_num + 1) % config.eval_interval == 0:
                 val_loss = estimate_loss(
                     model, config.eval_iters, config, val_loader, dist_training
                 )
+                if fstats:
+                    fstats.loss_eval = val_loss.item()
+                    fstats.report()
                 test_accuracy_info = calculate_test_accuracy(model, val_loader, config, device)
                 
                 if master_process:
@@ -1063,14 +1070,19 @@ def main():
                         f"| loss {lossf:.4f} "
                         f"| time {dt * 1000:.2f}ms "
                     )
-                if master_process:
-                    training_metrics.current_training_loss.set(lossf)
+                if fstats:
+                    fstats.loss_train = lossf
+                    fstats.time_train_ms = dt * 1000
+                    fstats.report()
+
             
             iter_num += 1
 
     # Clean up
     if master_process:
         parameter_client.close()
+    if master_process and fstats:
+        fstats.close()
 
     # Sleep to ensure all metrics are exported
     time.sleep(5)
