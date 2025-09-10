@@ -7,13 +7,15 @@
 #   - to disable visualization, add option --disable_stats_upload
 #####################################################################
 
+############################## Configs ##############################
+
 .SHELLFLAGS := -eu -o pipefail -c
 SHELL := bash
 .DEFAULT_GOAL := help
 
 # Local configs - please modify!
 LOCAL_CONDA_ENV="kevin_pretrain"
-LOCAL_CUDA_ID="0"
+LOCAL_CUDA_ID="0" # only affects OSU
 
 # Default configs
 PPORT    ?= 4262
@@ -24,6 +26,21 @@ RPC_MASTER_ADDR="3.14.15.139"
 
 # Other configs - mainly for testing purposes
 TEST_TMUX_SESSION="ww_pretraining"
+
+############################# Utilities #############################
+
+define REQUIRE_TMUX
+	@if [ -z "$${TMUX-}" ]; then \
+		echo "WARNING: $(1)"; \
+		read -p "Continue anyway? (y/N): " ans; \
+		if [ "$$ans" != "y" ]; then \
+			echo "Aborting."; \
+			exit 1; \
+		fi; \
+	fi
+endef
+
+############################# Commands ##############################
 
 .PHONY: help start_ps start_client_osu test_local_pipeline_begin test_local_pipeline_end
 
@@ -44,6 +61,7 @@ help:
 	@echo "  PSYNC=<int>             (PS sync interval, sec)  default: $(PSYNC)"
 	@echo "  LOCAL_CONDA_ENV=<name>  (conda env name)         default: $(LOCAL_CONDA_ENV)"
 	@echo "  LOCAL_CUDA_ID=<ids>     (CUDA_VISIBLE_DEVICES)   default: $(LOCAL_CUDA_ID)"
+	@echo "      Note: variable LOCAL_CUDA_ID only affects OSU."
 	@echo "  RPC_MASTER_ADDR=<host>  (RPC master addr)        default: $(RPC_MASTER_ADDR)"
 	@echo "  E2E3A_INFLUX_URL=<url>  (Influx endpoint)        default: $(E2E3A_INFLUX_URL)"
 	@echo "  TEST_TMUX_SESSION=<nm>  (tmux session name)      default: $(TEST_TMUX_SESSION)"
@@ -54,27 +72,34 @@ help:
 	@echo "  make start_client_utaustin PPORT=4262 LOCAL_CONDA_ENV=e2e RPC_MASTER_ADDR=3.14.15.139 E2E3A_INFLUX_URL=http://18.191.139.121:8086"
 
 start_ps:
+	$(call REQUIRE_TMUX,You are not inside a tmux session.)
 	@echo "--------------------------------------------------"
 	@echo "[Demo] Starting parameter server with config:"
 	@echo "  PPORT     = $(PPORT)"
 	@echo "  PWORKERS  = $(PWORKERS)"
 	@echo "  PSYNC     = $(PSYNC) [Unit: seconds]"
 	@echo "--------------------------------------------------"
-	bash -lc 'conda activate $(LOCAL_CONDA_ENV) && \
-	python -m server.parameter_server \
-		--rpc_master_port $(PPORT) \
-		--rpc_num_workers $(PWORKERS) \
-		--sync_interval $(PSYNC)'
+	bash -lc '\
+		eval "$$(conda shell.bash hook)" && \
+		conda activate $(LOCAL_CONDA_ENV) && \
+		python -m server.parameter_server \
+			--rpc_master_port $(PPORT) \
+			--rpc_num_workers $(PWORKERS) \
+			--sync_interval $(PSYNC)'
 
 start_client_osu:
+	$(call REQUIRE_TMUX,You are not inside a tmux session.)
 	@echo "--------------------------------------------------"
 	@echo "[Demo] Starting client from OSU with config:"
-	@echo "  PPORT     		  = $(PPORT)"
+	@echo "  PPORT            = $(PPORT)"
 	@echo "  LOCAL_CONDA_ENV  = $(LOCAL_CONDA_ENV)"
 	@echo "  LOCAL_CUDA_ID    = $(LOCAL_CUDA_ID)"
 	@echo "--------------------------------------------------"
 	bash -lc '\
-		if [[ -n "$(LOCAL_CONDA_ENV)" ]]; then conda activate "$(LOCAL_CONDA_ENV)"; fi && \
+		if [[ -n "$(LOCAL_CONDA_ENV)" ]]; then \
+			eval "$$(conda shell.bash hook)"; \
+			conda activate "$(LOCAL_CONDA_ENV)"; \
+		fi && \
 		export NUM_GPUS=1 \
 		       RPC_MASTER_ADDR="$(RPC_MASTER_ADDR)" \
 		       CUDA_VISIBLE_DEVICES="$(LOCAL_CUDA_ID)" \
@@ -93,13 +118,17 @@ start_client_osu:
 	'
 
 start_client_utaustin:
+	$(call REQUIRE_TMUX,You are not inside a tmux session.)
 	@echo "--------------------------------------------------"
 	@echo "[Demo] Starting client from UT-Austin with config:"
-	@echo "  PPORT     		  = $(PPORT)"
+	@echo "  PPORT            = $(PPORT)"
 	@echo "  LOCAL_CONDA_ENV  = $(LOCAL_CONDA_ENV)"
 	@echo "--------------------------------------------------"
 	bash -lc '\
-		if [[ -n "$(LOCAL_CONDA_ENV)" ]]; then conda activate "$(LOCAL_CONDA_ENV)"; fi && \
+		if [[ -n "$(LOCAL_CONDA_ENV)" ]]; then \
+			eval "$$(conda shell.bash hook)"; \
+			conda activate "$(LOCAL_CONDA_ENV)"; \
+		fi && \
 		export NUM_GPUS=4 \
 		       RPC_MASTER_ADDR="$(RPC_MASTER_ADDR)" \
 		       RPC_MASTER_PORT="$(PPORT)" \
@@ -127,7 +156,7 @@ test_local_pipeline_begin:
 		echo "Killing existing tmux session: $(TEST_TMUX_SESSION)"; \
 		tmux kill-session -t "$(TEST_TMUX_SESSION)"; \
 	} || true
-	@tmux new-session -d -s "$(TEST_TMUX_SESSION)"
+	tmux new-session -d -s "$(TEST_TMUX_SESSION)"
 
 	# pane 0: start the parameter server
 	@tmux send-keys -t "$(TEST_TMUX_SESSION):0.0" \
@@ -149,4 +178,4 @@ test_local_pipeline_begin:
 	@tmux attach -t "$(TEST_TMUX_SESSION)"
 
 test_local_pipeline_end:
-	@tmux kill-session -t "$(TEST_TMUX_SESSION)"
+	tmux kill-session -t "$(TEST_TMUX_SESSION)"
