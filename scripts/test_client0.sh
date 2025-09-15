@@ -15,7 +15,7 @@ python -m client.train \
     --rpc_master_addr localhost \
     --rpc_master_port 60001 \
     --rpc_worker_rank 0 \
-    # --disable_stats_upload \
     --save_on_sync
+    # --disable_stats_upload \
 
 echo "Client 0 stopped." 

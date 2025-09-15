@@ -204,26 +204,26 @@ test_local_pipeline_mps_begin:
 
 	# pane 0
 	@tmux send-keys -t "$(TEST_TMUX_SESSION):0.0" \
-	  "bash -lc 'conda activate $(LOCAL_CONDA_ENV) && \
+	  "bash -lc 'conda init && conda activate $(LOCAL_CONDA_ENV) && \
 	  bash scripts/test_ps0.sh; \
 	  echo; echo \"[pane0 exited] Press Enter to close.\"; exec bash -i'" C-m
 
 	# pane 1
 	@tmux send-keys -t "$(TEST_TMUX_SESSION):0.1" \
-	  "bash -lc 'conda activate $(LOCAL_CONDA_ENV) && \
+	  "bash -lc 'conda init && conda activate $(LOCAL_CONDA_ENV) && \
 	  bash scripts/test_ps1.sh \
 	  echo; echo \"[pane1 exited] Press Enter to close.\"; exec bash -i'" C-m
 
 	# pane 2
 	@tmux send-keys -t "$(TEST_TMUX_SESSION):0.2" \
-	  "bash -lc 'conda activate $(LOCAL_CONDA_ENV) && \
+	  "bash -lc 'conda init && conda activate $(LOCAL_CONDA_ENV) && \
 	  sleep 5 && \
 	  bash scripts/test_client0.sh; \
 	  echo; echo \"[pane2 exited] Press Enter to close.\"; exec bash -i'" C-m
 
 	# pane 3
 	@tmux send-keys -t "$(TEST_TMUX_SESSION):0.3" \
-	  "bash -lc 'conda activate $(LOCAL_CONDA_ENV) && \
+	  "bash -lc 'conda init && conda activate $(LOCAL_CONDA_ENV) && \
 	  sleep 5 && \
 	  bash scripts/test_client1.sh; \
 	  echo; echo \"[pane3 exited] Press Enter to close.\"; exec bash -i'" C-m
