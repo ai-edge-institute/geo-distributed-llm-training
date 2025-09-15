@@ -706,7 +706,16 @@ def main():
                     # normalize the gradient under the hood
                     loss.backward()
             else:
-                _, loss = model(X, Y)
+                if config.model.name == ModelTypeEnum.gpt2:
+                    _, loss = model(X, Y)
+                elif config.model.name == ModelTypeEnum.llama_1b or config.model.name == ModelTypeEnum.llama_8b:
+                    # For Hugging Face's CausalLM, clone the input IDs to labels as the model internally handles the shift by one operation.
+                    Y = X.clone()
+                    output = model(input_ids=X, labels=Y)
+                    loss = output.loss
+                else:
+                    raise ValueError(f"Unknown model type: {config.model.name}")
+                # _, loss = model(X, Y)
                 loss.backward()
             if (iter_num + 1) % config.gradient_accumulation_steps == 0:
                 big_steps_since_last_sync += 1

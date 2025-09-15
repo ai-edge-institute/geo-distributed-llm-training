@@ -179,3 +179,53 @@ test_local_pipeline_begin:
 
 test_local_pipeline_end:
 	tmux kill-session -t "$(TEST_TMUX_SESSION)"
+
+test_local_pipeline_mps_begin:
+	@echo "--------------------------------------------------"
+	@echo "[Test] config:"
+	@echo "  TEST_TMUX_SESSION = $(TEST_TMUX_SESSION)"
+	@echo "  LOCAL_CONDA_ENV   = $(LOCAL_CONDA_ENV)"
+	@echo "  LOCAL_CUDA_ID     = $(LOCAL_CUDA_ID)"
+	@echo "--------------------------------------------------"
+	@echo "Starting local tmux session: $(TEST_TMUX_SESSION)"
+	@tmux has-session -t $(TEST_TMUX_SESSION) 2>/dev/null && { \
+		echo "Killing existing tmux session: $(TEST_TMUX_SESSION)"; \
+		tmux kill-session -t "$(TEST_TMUX_SESSION)"; \
+	} || true
+	tmux new-session -d -s "$(TEST_TMUX_SESSION)"
+		@tmux split-window -h  -t "$(TEST_TMUX_SESSION):0.0"
+	
+	@tmux split-window -v  -t "$(TEST_TMUX_SESSION):0.0"
+	@tmux split-window -v  -t "$(TEST_TMUX_SESSION):0.1"
+	@tmux select-layout -t "$(TEST_TMUX_SESSION)" tiled
+
+	# (optional) remain-on-exit so panes stay open after completion
+	@tmux set -t "$(TEST_TMUX_SESSION)" remain-on-exit on
+
+	# pane 0
+	@tmux send-keys -t "$(TEST_TMUX_SESSION):0.0" \
+	  "bash -lc 'conda activate $(LOCAL_CONDA_ENV) && \
+	  bash scripts/test_ps0.sh; \
+	  echo; echo \"[pane0 exited] Press Enter to close.\"; exec bash -i'" C-m
+
+	# pane 1
+	@tmux send-keys -t "$(TEST_TMUX_SESSION):0.1" \
+	  "bash -lc 'conda activate $(LOCAL_CONDA_ENV) && \
+	  bash scripts/test_ps1.sh \
+	  echo; echo \"[pane1 exited] Press Enter to close.\"; exec bash -i'" C-m
+
+	# pane 2
+	@tmux send-keys -t "$(TEST_TMUX_SESSION):0.2" \
+	  "bash -lc 'conda activate $(LOCAL_CONDA_ENV) && \
+	  sleep 5 && \
+	  bash scripts/test_client0.sh; \
+	  echo; echo \"[pane2 exited] Press Enter to close.\"; exec bash -i'" C-m
+
+	# pane 3
+	@tmux send-keys -t "$(TEST_TMUX_SESSION):0.3" \
+	  "bash -lc 'conda activate $(LOCAL_CONDA_ENV) && \
+	  sleep 5 && \
+	  bash scripts/test_client1.sh; \
+	  echo; echo \"[pane3 exited] Press Enter to close.\"; exec bash -i'" C-m
+
+	@tmux attach -t "$(TEST_TMUX_SESSION)"

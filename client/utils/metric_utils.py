@@ -50,7 +50,8 @@ class FluxdbExporter:
         # self.em_val = -1.0
     
     def _is_finite(self, x: Optional[float]) -> bool:
-        return (x is not None) and isinstance(x, (int, float)) and math.isfinite(float(x))
+        # return (x is not None) and isinstance(x, (int, float)) and math.isfinite(float(x))
+        return (x is not None) and math.isfinite(float(x))
 
     def _base_point(self, metric_type: str) -> Point:
         # prepopulate a Point with standard tags/fields
