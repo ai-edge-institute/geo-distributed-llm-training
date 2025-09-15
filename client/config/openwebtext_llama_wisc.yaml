@@ -1,0 +1,12 @@
+batch_size: 1
+dataset: openwebtext_llama
+
+log_dir: '/data/rsharma228/Decentralized-LLM-Pretraining/client/data/checkpoints'
+max_checkpoints: 5
+max_sync_checkpoints: 2000
+eval_interval: 2000
+
+model:
+  name: llama_1b
+  out_dir: '/data/rsharma228/Decentralized-LLM-Pretraining/client/data/checkpoints'
+  block_size: 1024

@@ -1,9 +1,9 @@
-batch_size: 1 # 8
+batch_size: 8
 dataset: openwebtext_llama
 
 log_dir: 'out_llama'
 max_checkpoints: 5
-max_sync_checkpoints: 1000
+max_sync_checkpoints: 2000
 eval_interval: 2000
 
 model:
