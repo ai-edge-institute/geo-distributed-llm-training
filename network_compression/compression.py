@@ -23,6 +23,8 @@ def compression_worker(self, grads_payload):
     quantized_vector, tensor_shapes, min_val, max_val = quantization_worker(self.quantization_mode, grads_payload)
     end_time = time.time()
     print(f"Quantization time (worker): {end_time - start_time:.8f} seconds") 
+    comp_time_quant = end_time - start_time
+    comp_time_encode = -1.0
 
     if self.huffman_coding == 'on':
         start_time = time.time()
@@ -33,6 +35,7 @@ def compression_worker(self, grads_payload):
         left, right, freq, symbol = serialize_tree(tree)
         end_time = time.time()
         print(f"Huffman encoding time (worker): {end_time - start_time:.8f} seconds")
+        comp_time_encode = end_time - start_time
     else:
         encoded = None
         left = None
@@ -40,7 +43,7 @@ def compression_worker(self, grads_payload):
         freq = None
         symbol= None
 
-    return encoded, left, right, freq, symbol, quantized_vector, tensor_shapes, min_val, max_val
+    return encoded, left, right, freq, symbol, quantized_vector, tensor_shapes, min_val, max_val, comp_time_quant, comp_time_encode
 
 def decompression_parameter_server(self, data):
     print("\nDecompression Metrics")

@@ -3,7 +3,7 @@
 # Start Client 0 connecting to PS0
 # Client 0 -> PS0 (port 60001)
 
-export CUDA_VISIBLE_DEVICES=1
+export CUDA_VISIBLE_DEVICES=0
 
 echo "Starting Client 0..."
 echo "Client 0 -> PS0 (localhost:60001)"

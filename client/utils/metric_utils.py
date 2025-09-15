@@ -45,6 +45,18 @@ class FluxdbExporter:
         self.mem_resv = 0.0
         self.mem_resv_max = 0.0
         self.gpu_util = 0                   # GPU utilization
+
+        # metrics: contribution
+        self.big_steps_latest = 0
+        self.big_steps_all = 0
+
+        # metrics: compression
+        self.comp_time_quant = -1.0
+        self.comp_time_encode = -1.0
+        self.comp_payload_sz = -1.0
+        self.comp_overhead_pct = -1.0
+        self.comp_ratio = -1.0
+        self.skew_factor = -1.0
         
         # self.f1_val = -1.0
         # self.em_val = -1.0
@@ -52,6 +64,8 @@ class FluxdbExporter:
     def _is_finite(self, x: Optional[float]) -> bool:
         # return (x is not None) and isinstance(x, (int, float)) and math.isfinite(float(x))
         return (x is not None) and math.isfinite(float(x))
+    def _is_positive(self, x: Optional[float]) -> bool:
+        return (x is not None) and (float(x)>=0)
 
     def _base_point(self, metric_type: str) -> Point:
         # prepopulate a Point with standard tags/fields
@@ -96,7 +110,16 @@ class FluxdbExporter:
         points.append(self._base_point("mem_peak").field("value", float(self.mem_peak)))
         points.append(self._base_point("mem_resv").field("value", float(self.mem_resv)))
         points.append(self._base_point("mem_resv_max").field("value", float(self.mem_resv_max)))
-        points.append(self._base_point("gpu_util").field("value", float(self.gpu_util))) # TODO thread?
+        points.append(self._base_point("gpu_util").field("value", float(self.gpu_util)))
+        points.append(self._base_point("big_steps_latest").field("value", float(self.big_steps_latest)))
+        points.append(self._base_point("big_steps_all").field("value", float(self.big_steps_all)))
+
+        points.append(self._base_point("comp_time_quant").field("value", float(self.comp_time_quant)))
+        points.append(self._base_point("comp_time_encode").field("value", float(self.comp_time_encode)))
+        points.append(self._base_point("comp_payload_sz").field("value", float(self.comp_payload_sz)))
+        points.append(self._base_point("comp_overhead_pct").field("value", float(self.comp_overhead_pct)))
+        points.append(self._base_point("comp_ratio").field("value", float(self.comp_ratio)))
+        points.append(self._base_point("skew_factor").field("value", float(self.skew_factor)))
 
         points.append(self._base_point("rtt_latest_ms").field("value", float(self.rtt_latest)))
         if self.rtt_counter > 0:

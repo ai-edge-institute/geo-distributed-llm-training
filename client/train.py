@@ -784,13 +784,20 @@ def main():
                         ]
 
                         round_trip_start_time = time.time()
-                        data_sent = parameter_client.send_gradients(
+                        data_sent, comp_metrics = parameter_client.send_gradients(
                             grads, big_steps_since_last_sync, model_version
                         )
                         logger.info(
                             f"Sent gradients to parameter server. Data sent: {data_sent:.2f} MB. "
                             f"Total data sent: {parameter_client.total_data_sent:.2f} MB"
                         )
+                        if fstats:
+                            fstats.comp_time_quant = comp_metrics['comp_time_quant']
+                            fstats.comp_time_encode = comp_metrics['comp_time_encode']
+                            fstats.comp_payload_sz = comp_metrics['comp_payload_sz']
+                            fstats.comp_overhead_pct = comp_metrics['comp_overhead_pct']
+                            fstats.comp_ratio = comp_metrics['comp_ratio']
+                            fstats.skew_factor = comp_metrics['skew_factor']
 
                         updated_params, new_version, data_received = (
                             parameter_client.get_updated_parameters()
@@ -861,6 +868,9 @@ def main():
                         logger.info(
                             f"Time taken to load model parameters: {model_loading_time:.2f} seconds"
                         )
+                    if master_process and fstats:
+                        fstats.big_steps_latest = big_steps_since_last_sync
+                        fstats.big_steps_all += big_steps_since_last_sync
                     big_steps_since_last_sync = 0
 
                     # Increment sync round count and exit if reached max

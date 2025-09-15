@@ -60,6 +60,8 @@ class ParameterClient:
         self.channel.close()
 
     def send_gradients(self, grads, big_steps, model_version):
+        comp_metrics = {}
+        comp_metrics['skew_factor'] = -1.0
         if self.tracer:
             with self.tracer.start_as_current_span("serialize_local_model_to_buffer"):
                 if self.payload_compression == 'off':
@@ -84,7 +86,9 @@ class ParameterClient:
 
                     print("\nCompression Metrics")
                     print("===================")
-                    encoded, left, right, freq, symbol, quantized_vector, tensor_shapes, min_val, max_val = compression_worker(self, grads_payload)
+                    encoded, left, right, freq, symbol, quantized_vector, tensor_shapes, min_val, max_val, comp_time_quant, comp_time_encode = compression_worker(self, grads_payload)
+                    comp_metrics['comp_time_quant'] = comp_time_quant
+                    comp_metrics['comp_time_encode'] = comp_time_encode
 
                     if self.huffman_coding == 'on':
                         np.savez(
@@ -120,10 +124,18 @@ class ParameterClient:
                         print(f"Percentage of overhead in payload (Quantization + Huffman coding)  : ", (overhead_size_sum / len(buffer.getvalue())) * 100, " %" )
                         print(f"Compression Ratio (compressed / original) for Huffman              : ", len(buffer.getvalue()) / len(buffer0.getvalue()))        
                         print(f"Skew factor is ", skew_factor(self.quantization_mode, quantized_vector))
+                        comp_metrics['comp_payload_sz'] = len(buffer.getvalue()) / 1024 / 1024
+                        comp_metrics['comp_overhead_pct'] = (overhead_size_sum / len(buffer.getvalue())) * 100
+                        comp_metrics['comp_ratio'] = len(buffer.getvalue()) / len(buffer0.getvalue())
+                        comp_metrics['skew_factor'] = skew_factor(self.quantization_mode, quantized_vector)
+
                     else:
                         print(f"Payload size from worker (Quantization)           : ", len(buffer.getvalue()) / 1024 / 1024, " MB")
                         print(f"Percentage of overhead in payload (Quantization)  : ", (overhead_size_sum / len(buffer.getvalue())) * 100, " %" )
                         print(f"Compression Ratio (compressed/original)           : ", len(buffer.getvalue()) / len(buffer0.getvalue()))
+                        comp_metrics['comp_payload_sz'] = len(buffer.getvalue()) / 1024 / 1024
+                        comp_metrics['comp_overhead_pct'] = (overhead_size_sum / len(buffer.getvalue())) * 100
+                        comp_metrics['comp_ratio'] = len(buffer.getvalue()) / len(buffer0.getvalue())
                     print("\n")
 
         else:
@@ -149,7 +161,9 @@ class ParameterClient:
 
                 print("\nCompression Metrics")
                 print("===================")
-                encoded, left, right, freq, symbol, quantized_vector, tensor_shapes, min_val, max_val = compression_worker(self, grads_payload)
+                encoded, left, right, freq, symbol, quantized_vector, tensor_shapes, min_val, max_val, comp_time_quant, comp_time_encode = compression_worker(self, grads_payload)
+                comp_metrics['comp_time_quant'] = comp_time_quant
+                comp_metrics['comp_time_encode'] = comp_time_encode
 
                 if self.huffman_coding == 'on':
                     np.savez(
@@ -184,10 +198,17 @@ class ParameterClient:
                     print(f"Percentage of overhead in payload (Quantization + Huffman coding)  : ", (overhead_size_sum / len(buffer.getvalue())) * 100, " %" )
                     print(f"Compression Ratio (compressed / original) for Huffman              : ", len(buffer.getvalue()) / len(buffer0.getvalue()))        
                     print(f"Skew factor is ", skew_factor(self.quantization_mode, quantized_vector))
+                    comp_metrics['comp_payload_sz'] = len(buffer.getvalue()) / 1024 / 1024
+                    comp_metrics['comp_overhead_pct'] = (overhead_size_sum / len(buffer.getvalue())) * 100
+                    comp_metrics['comp_ratio'] = len(buffer.getvalue()) / len(buffer0.getvalue())
+                    comp_metrics['skew_factor'] = skew_factor(self.quantization_mode, quantized_vector)
                 else:
                     print(f"Payload size from worker (Quantization)           : ", len(buffer.getvalue()) / 1024 / 1024, " MB")
                     print(f"Percentage of overhead in payload (Quantization)  : ", (overhead_size_sum / len(buffer.getvalue())) * 100, " %" )
                     print(f"Compression Ratio (compressed/original)           : ", len(buffer.getvalue()) / len(buffer0.getvalue()))
+                    comp_metrics['comp_payload_sz'] = len(buffer.getvalue()) / 1024 / 1024
+                    comp_metrics['comp_overhead_pct'] = (overhead_size_sum / len(buffer.getvalue())) * 100
+                    comp_metrics['comp_ratio'] = len(buffer.getvalue()) / len(buffer0.getvalue())
                 print("\n")
 
         def grad_generator():
@@ -219,7 +240,7 @@ class ParameterClient:
         data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
         self.total_data_sent += data_size
         
-        return data_size
+        return data_size, comp_metrics
 
     def get_updated_parameters(self):
         for attempt in range(MAX_RETRY_ATTEMPTS):
