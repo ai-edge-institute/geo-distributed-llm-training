@@ -15,6 +15,7 @@ echo "Starting Client 0 (PS0 - port $PS_CLIENT_COMMUNICATION_PORT)..."
 torchrun --standalone --nproc_per_node=$NUM_GPUS -m client.train \
     --config client/config/openwebtext_llama.yaml \
     --rpc_worker_rank 0 \
+    --stats_upload_rank 0 \
     --rpc_master_addr 18.216.218.107 \
     --rpc_master_port $PS_CLIENT_COMMUNICATION_PORT \
     --payload_compression on \
