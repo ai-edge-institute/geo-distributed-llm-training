@@ -1,7 +1,7 @@
 #!/bin/bash
 
 export PS_CLIENT_COMMUNICATION_PORT=4262
-export NUM_WORKERS=2
+export NUM_WORKERS=1
 export PS_SYNC_INTERVAL=1
 
 echo "Starting Parameter Server 0..."
