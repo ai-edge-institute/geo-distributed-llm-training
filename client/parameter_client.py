@@ -80,7 +80,7 @@ class ParameterClient:
     def send_gradients(self, grads, big_steps, model_version):
         if self.tracer:
             with self.tracer.start_as_current_span("serialize_local_model_to_buffer"):
-                if self.payload_compression == 'off':
+                if not self.payload_compression:
                     buffer = io.BytesIO()
                     torch.save({
                         'grads': [g.to(self.dtype) for g in grads],
@@ -104,7 +104,7 @@ class ParameterClient:
                     print("===================")
                     encoded, left, right, freq, symbol, quantized_vector, tensor_shapes, min_val, max_val = compression_worker(self, grads_payload)
 
-                    if self.huffman_coding == 'on':
+                    if self.huffman_coding:
                         np.savez(
                                     buffer,
                                     encoded_payload=np.frombuffer(encoded.tobytes(), dtype=np.uint8),
@@ -132,7 +132,7 @@ class ParameterClient:
                     overhead_size_sum = np.asarray(tensor_shapes, dtype=object).nbytes + np.asarray(min_val).nbytes + np.asarray(max_val).nbytes
 
                     print("\n")
-                    if self.huffman_coding == 'on':
+                    if self.huffman_coding:
                         overhead_size_sum += left.nbytes + right.nbytes + freq.nbytes + symbol.nbytes
                         print(f"Payload size from worker (Quantization + Huffman coding)           : ", len(buffer.getvalue()) / 1024 / 1024, " MB")
                         print(f"Percentage of overhead in payload (Quantization + Huffman coding)  : ", (overhead_size_sum / len(buffer.getvalue())) * 100, " %" )
@@ -145,7 +145,7 @@ class ParameterClient:
                     print("\n")
 
         else:
-            if self.payload_compression == 'off':
+            if not self.payload_compression:
                 buffer = io.BytesIO()
                 torch.save({
                     'grads': [g.to(self.dtype) for g in grads],
@@ -169,7 +169,7 @@ class ParameterClient:
                 print("===================")
                 encoded, left, right, freq, symbol, quantized_vector, tensor_shapes, min_val, max_val = compression_worker(self, grads_payload)
 
-                if self.huffman_coding == 'on':
+                if self.huffman_coding:
                     np.savez(
                                 buffer,
                                 encoded_payload=np.frombuffer(encoded.tobytes(), dtype=np.uint8),
@@ -196,7 +196,7 @@ class ParameterClient:
 
                 overhead_size_sum = np.asarray(tensor_shapes, dtype=object).nbytes + np.asarray(min_val).nbytes + np.asarray(max_val).nbytes
 
-                if self.huffman_coding == 'on':
+                if self.huffman_coding:
                     overhead_size_sum += left.nbytes + right.nbytes + freq.nbytes + symbol.nbytes
                     print(f"Payload size from worker (Quantization + Huffman coding)           : ", len(buffer.getvalue()) / 1024 / 1024, " MB")
                     print(f"Percentage of overhead in payload (Quantization + Huffman coding)  : ", (overhead_size_sum / len(buffer.getvalue())) * 100, " %" )
@@ -255,7 +255,7 @@ class ParameterClient:
                     with self.tracer.start_as_current_span("deserialize_buffer_to_local_model"):
                         buffer.seek(0)
 
-                        if self.payload_compression == 'off':
+                        if not self.payload_compression:
                             data = torch.load(buffer, weights_only=False)
                         
                             data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
@@ -295,7 +295,7 @@ class ParameterClient:
                     
                     buffer.seek(0)
 
-                    if self.payload_compression == 'off':
+                    if not self.payload_compression:
                         data = torch.load(buffer, weights_only=False)
             
                         data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB

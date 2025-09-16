@@ -248,7 +248,7 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         self.log_and_print(f"Time taken to receive gradients: {end_time - start_time:.2f} seconds")    
         
 
-        if self.payload_compression == 'off':
+        if not self.payload_compression:
             buffer.seek(0)
             data = torch.load(buffer, weights_only=False)
             grads = data['grads']
@@ -373,7 +373,7 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             while self.phase != Phase.SENDING:
                 self.grad_condition.wait()
 
-            if self.payload_compression == 'off':
+            if not self.payload_compression:
                 # Default
                 buffer = io.BytesIO()
                 torch.save({
@@ -398,7 +398,7 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
                 print("===================")
                 encoded, left, right, freq, symbol, quantized_vector, tensor_shapes, min_val, max_val = compression_parameter_server(self)
 
-                if self.huffman_coding == 'on':
+                if self.huffman_coding:
                     np.savez(
                                 buffer,
                                 encoded_payload=np.frombuffer(encoded.tobytes(), dtype=np.uint8),
@@ -425,7 +425,7 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
 
                 overhead_size_sum = np.asarray(tensor_shapes, dtype=object).nbytes + np.asarray(min_val).nbytes + np.asarray(max_val).nbytes
 
-                if self.huffman_coding == 'on':
+                if self.huffman_coding:
                     overhead_size_sum += left.nbytes + right.nbytes + freq.nbytes + symbol.nbytes
                     print(f"Payload size from parameter server (Quantization + Huffman coding) : ", len(buffer.getvalue()) / 1024 / 1024, " MB")
                     print(f"Percentage of overhead in payload (Quantization + Huffman coding)  : ", (overhead_size_sum / len(buffer.getvalue())) * 100, " %" )
@@ -573,9 +573,9 @@ def parse_arguments():
     parser.add_argument('--sync_interval', type=int, default=60, help='Synchronization interval in seconds.')
     parser.add_argument('--log_folder', type=str, default='ps_logs', help='Folder to store log files.')
     parser.add_argument('--use_low_precision', action='store_true', help='Use low precision (BF16) for gradient and parameter communication.')
-    parser.add_argument('--payload_compression', default='on', help='Turn payload compression on/off.')
+    parser.add_argument('--payload_compression', action='store_true', help='Use payload compression.')
     parser.add_argument('--quantization_mode', default='minmax_uint16', help='Use minmax_uint8 or minmax_uint16.')
-    parser.add_argument('--huffman_coding', default='minmax_uint16', help='Turn huffman coding on/off.')
+    parser.add_argument('--huffman_coding', action='store_true', help='Use huffman coding.')
     # New distributed PS arguments
     parser.add_argument('--ps_rank', type=int, default=0, help='Rank of this PS in distributed group (0, 1, 2, ...)')
     parser.add_argument('--num_ps', type=int, default=1, help='Total number of PSs in the system')
@@ -597,7 +597,7 @@ def serve(rpc_master_port, rpc_num_workers, sync_interval, log_folder, use_low_p
     # Display payload_compression data
     print("\n")
     parameter_server.log_and_print(f"Payload Compression    : {payload_compression}")
-    if payload_compression == 'on':
+    if payload_compression:
         parameter_server.log_and_print(f"Quantization Mode      : {quantization_mode}")
         parameter_server.log_and_print(f"Huffman Coding         : {huffman_coding}")
     print("\n")

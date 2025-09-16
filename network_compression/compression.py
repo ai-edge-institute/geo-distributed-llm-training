@@ -20,11 +20,11 @@ def skew_factor(quantization_mode, array):
 
 def compression_worker(self, grads_payload):
     start_time = time.time()
-    quantized_vector, tensor_shapes, min_val, max_val = quantization_worker(self.quantization_mode, grads_payload)
+    quantized_vector, tensor_shapes, min_val, max_val = quantization_worker(self, grads_payload)
     end_time = time.time()
     print(f"Quantization time (worker): {end_time - start_time:.8f} seconds") 
 
-    if self.huffman_coding == 'on':
+    if self.huffman_coding:
         start_time = time.time()
         tree = build_huffman_tree(quantized_vector.flatten())
         codebook = generate_codes(tree)
@@ -46,7 +46,7 @@ def decompression_parameter_server(self, data):
     print("\nDecompression Metrics")
     print("=====================")
 
-    if self.huffman_coding == 'on':
+    if self.huffman_coding:
         encoded = data['encoded_payload']
         encoded_length = int(data['encoded_length'])
 
@@ -90,7 +90,7 @@ def compression_parameter_server(self):
     end_time = time.time()
     print(f"Quantization time (parameter server): {end_time - start_time:.8f} seconds")
 
-    if self.huffman_coding == 'on':
+    if self.huffman_coding:
         start_time = time.time()
         tree = build_huffman_tree(quantized_vector.flatten())
         codebook = generate_codes(tree)
@@ -113,7 +113,7 @@ def decompression_worker(self, data):
     print("\nDecompression Metrics")
     print("=====================")
 
-    if self.huffman_coding == 'on':
+    if self.huffman_coding:
         encoded = data['encoded_payload']
         encoded_length = int(data['encoded_length'])
 
@@ -143,7 +143,7 @@ def decompression_worker(self, data):
     elif self.quantization_mode == "minmax_uint16":
         quantized_vector = np.array(quantized_vector, dtype=np.uint16)
 
-    dequantized_payload = dequantization_worker(self.quantization_mode, data, quantized_vector)
+    dequantized_payload = dequantization_worker(self, data, quantized_vector)
     end_time = time.time()
     print(f"Dequantization time (worker): {end_time - start_time:.8f} seconds")
     print("")

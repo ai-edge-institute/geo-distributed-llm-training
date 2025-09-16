@@ -19,8 +19,8 @@ python -m server.parameter_server \
     --dist_master_addr localhost \
     --dist_master_port 39500 \
     --log_folder ps_logs_rank0 \
-    --payload_compression on \
+    --payload_compression \
     --quantization_mode minmax_uint16 \
-    --huffman_coding off
+    # --huffman_coding
 
 echo "PS0 stopped." 

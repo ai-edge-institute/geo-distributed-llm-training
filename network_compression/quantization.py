@@ -6,10 +6,47 @@ from collections import Counter, defaultdict
 import heapq
 from bitarray import bitarray
 
-# import matplotlib.pyplot as plt
-# import matplotlib.cm as cm
+import matplotlib.pyplot as plt
+import matplotlib.cm as cm
+import io
 
 from collections import OrderedDict
+
+sync_interval = 0
+
+def quantized_vector_analysis(self, vector, sender_loc):
+    global sync_interval
+
+    if self.quantization_mode == "minmax_uint8":
+        counts = np.bincount(vector, minlength=256)
+        plt.figure(figsize=(12, 6))
+        plt.bar(range(256), counts, width=1.0, color='skyblue', edgecolor='black')
+
+        plt.xlabel("Quantized value (0–255)")
+        plt.ylabel("Frequency")
+        plt.title("Quantization Distribution")
+        plt.grid(axis='y', linestyle='--', alpha=0.7)
+
+        file_name = "qvec_distribution_uint8_" + sender_loc + "_" + str(sync_interval) + ".png"
+        plt.savefig(file_name, dpi=1500, bbox_inches='tight')
+
+        plt.show()    
+    else:
+        counts = np.bincount(vector, minlength=65536)
+        plt.figure(figsize=(12, 6))
+        plt.bar(range(65536), counts, width=1.0, color='skyblue', edgecolor='black')
+
+        plt.xlabel("Quantized value (0–65535)")
+        plt.ylabel("Frequency")
+        plt.title("Quantization Distribution")
+        plt.grid(axis='y', linestyle='--', alpha=0.7)
+
+        file_name = "qvec_distribution_uint16_" + sender_loc + "_" + str(sync_interval) + ".png"
+        plt.savefig(file_name, dpi=1500, bbox_inches='tight')
+
+        plt.show()           
+
+    sync_interval += 1
 
 def quantize_minmax_uint8(vector, tensor_datatype):
     vector = np.asarray(vector, dtype=tensor_datatype)
@@ -40,11 +77,11 @@ def dequantize_minmax_uint16(quantized, min_val, max_val, tensor_datatype):
     dequantized = quantized.astype(tensor_datatype) * scale + min_val
     return dequantized
 
-def quantization_worker(quantization_mode, tensor_list):
+def quantization_worker(self, tensor_list):
 
-    if quantization_mode == "minmax_uint8":
+    if self.quantization_mode == "minmax_uint8":
         quantization_datatype = np.uint8
-    elif quantization_mode == "minmax_uint16":
+    elif self.quantization_mode == "minmax_uint16":
         quantization_datatype = np.uint16
 
     concatenated_tensor_list = np.array([], dtype=np.float32)
@@ -54,7 +91,7 @@ def quantization_worker(quantization_mode, tensor_list):
         tensor_shapes.append(np.array(tensor.shape))
         concatenated_tensor_list = np.concatenate((concatenated_tensor_list, tensor.flatten()))
 
-    if quantization_mode == "minmax_uint8":
+    if self.quantization_mode == "minmax_uint8":
         qvec, min_val, max_val = quantize_minmax_uint8(concatenated_tensor_list, concatenated_tensor_list.dtype)
     else:
         qvec, min_val, max_val = quantize_minmax_uint16(concatenated_tensor_list, concatenated_tensor_list.dtype)   
@@ -74,28 +111,18 @@ def dequantization_parameter_server(self, data, quantized_vector):
 
     gradients_reconstructed = []
     global_index = 0
-    for i, arr in enumerate(tensor_shapes):
-        if len(arr) > 1:
-            outer_tensor_list = []
-            for i in range(arr[0]):
-                start_index = global_index
-                end_index = global_index + arr[-1]
 
-                sub_tensor = torch.from_numpy(reconstructed[start_index:end_index].copy())
 
-                outer_tensor_list.append(sub_tensor)
+    for shape in tensor_shapes:
+        numel = np.prod(shape)
+        start_index = global_index
+        end_index = global_index + numel
 
-                global_index += arr[-1]
-            outer_tensor = torch.stack(outer_tensor_list)
-            gradients_reconstructed.append(outer_tensor)
-        else:
-            start_index = global_index
-            end_index = global_index + arr[-1]
+        flat_slice = reconstructed[start_index:end_index]
+        tensor = torch.from_numpy(flat_slice.copy()).view(tuple(shape))
 
-            sub_tensor = torch.from_numpy(reconstructed[start_index:end_index].copy())
-
-            global_index += arr[-1]
-            gradients_reconstructed.append(sub_tensor)
+        gradients_reconstructed.append(tensor)
+        global_index += numel
     
     return gradients_reconstructed
 
@@ -140,15 +167,15 @@ def quantization_parameter_server(self, ordered_dict):
     
     return qvec, tensor_shapes, min_val, max_val
 
-def dequantization_worker(quantization_mode, data, quantized_vector):
+def dequantization_worker(self, data, quantized_vector):
 
     tensor_shapes     = data['tensor_shapes'].tolist()  
     min_val           = float(data['min_val'])
     max_val           = float(data['max_val'])   
 
-    if quantization_mode == "minmax_uint8":
+    if self.quantization_mode == "minmax_uint8":
         reconstructed_qvec = dequantize_minmax_uint8(quantized_vector, min_val, max_val, np.float32)
-    elif quantization_mode == "minmax_uint16":
+    elif self.quantization_mode == "minmax_uint16":
         reconstructed_qvec = dequantize_minmax_uint16(quantized_vector, min_val, max_val, np.float32)
 
     reconstructed = reconstruct_state_dict(reconstructed_qvec, tensor_shapes)
