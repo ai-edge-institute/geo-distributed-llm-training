@@ -1,5 +1,6 @@
 batch_size: 8
 dataset: openwebtext_llama
+init_from: resume
 
 log_dir: 'out_llama'
 max_checkpoints: 5

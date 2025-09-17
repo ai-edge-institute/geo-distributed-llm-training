@@ -21,7 +21,7 @@ LOCAL_CUDA_ID="0" # only affects OSU
 PPORT    ?= 4262
 PWORKERS ?= 2
 PSYNC    ?= 1200
-E2E3A_INFLUX_URL="http://18.191.139.121:8086"
+E2E3A_INFLUX_URL="http://18.191.233.196:8086"
 RPC_MASTER_ADDR="3.14.15.139"
 
 # Other configs - mainly for testing purposes
@@ -71,7 +71,7 @@ help:
 	@echo "  make start_client_osu PPORT=4262 LOCAL_CONDA_ENV=kevin_pretrain LOCAL_CUDA_ID=0 RPC_MASTER_ADDR=3.14.15.139 E2E3A_INFLUX_URL=http://18.191.139.121:8086"
 	@echo "  make start_client_utaustin PPORT=4262 LOCAL_CONDA_ENV=e2e RPC_MASTER_ADDR=3.14.15.139 E2E3A_INFLUX_URL=http://18.191.139.121:8086"
 
-start_ps:
+start_ps_old:
 	$(call REQUIRE_TMUX,You are not inside a tmux session.)
 	@echo "--------------------------------------------------"
 	@echo "[Demo] Starting parameter server with config:"
@@ -86,6 +86,56 @@ start_ps:
 			--rpc_master_port $(PPORT) \
 			--rpc_num_workers $(PWORKERS) \
 			--sync_interval $(PSYNC)'
+
+start_ps_0:
+	$(call REQUIRE_TMUX,You are not inside a tmux session.)
+	@echo "--------------------------------------------------"
+	@echo "[Demo] Starting parameter server rank 0 with config:"
+	@echo "  PPORT     = $(PPORT)"
+	@echo "  PWORKERS  = $(PWORKERS)"
+	@echo "  PSYNC     = $(PSYNC) [Unit: seconds]"
+	@echo "--------------------------------------------------"
+	bash -lc '\
+		eval "$$(conda shell.bash hook)" && \
+		conda activate $(LOCAL_CONDA_ENV) && \
+		python -m server.parameter_server \
+			--rpc_master_port 60001 \
+			--rpc_num_workers 1 \
+			--sync_interval 1200 \
+			--ps_rank 0 \
+			--num_ps 2 \
+			--ps_sync_interval 3 \
+			--dist_master_addr localhost \
+			--dist_master_port 39500 \
+			--log_folder ps_logs_rank0 \
+			--payload_compression on \
+			--quantization_mode minmax_uint16 \
+			--huffman_coding off
+
+start_ps_1:
+	$(call REQUIRE_TMUX,You are not inside a tmux session.)
+	@echo "--------------------------------------------------"
+	@echo "[Demo] Starting parameter server rank 1 with config:"
+	@echo "  PPORT     = $(PPORT)"
+	@echo "  PWORKERS  = $(PWORKERS)"
+	@echo "  PSYNC     = $(PSYNC) [Unit: seconds]"
+	@echo "--------------------------------------------------"
+	bash -lc '\
+		eval "$$(conda shell.bash hook)" && \
+		conda activate $(LOCAL_CONDA_ENV) && \
+		python -m server.parameter_server \
+			--rpc_master_port 60002 \
+			--rpc_num_workers 1 \
+			--sync_interval 1200 \
+			--ps_rank 1 \
+			--num_ps 2 \
+			--ps_sync_interval 3 \
+			--dist_master_addr localhost \
+			--dist_master_port 39500 \
+			--log_folder ps_logs_rank1 \
+			--payload_compression on \
+			--quantization_mode minmax_uint16 \
+			--huffman_coding off
 
 start_client_osu:
 	$(call REQUIRE_TMUX,You are not inside a tmux session.)
@@ -229,3 +279,20 @@ test_local_pipeline_mps_begin:
 	  echo; echo \"[pane3 exited] Press Enter to close.\"; exec bash -i'" C-m
 
 	@tmux attach -t "$(TEST_TMUX_SESSION)"
+
+test_local_inference:
+	CUDA_VISIBLE_DEVICES=1 python -m client.sample_llama \
+	  --checkpoint "out_llama/best-21999-0-3.0014.pt" \
+	  --prompt "Once upon a time"
+
+locate_best_ckpt:
+	@best_file=$$(ls out_llama/best-*.pt 2>/dev/null \
+	  | awk -F'-' '{sub(/\.pt$$/,"",$$NF); printf "%s\t%s\n", $$0, $$NF}' \
+	  | sort -k2,2g \
+	  | head -n1 \
+	  | cut -f1); \
+	if [ -n "$$best_file" ]; then \
+	  echo "$$best_file"; \
+	else \
+	  echo "No best-* files found." >&2; exit 1; \
+	fi
