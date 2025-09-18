@@ -16,7 +16,7 @@ SHELL := bash
 CONDA_ENV_NAME 	:= kevin_pretrain
 ACTIVE_GPU     	:= 3
 PS_IP_ADDR     	:= 3.19.31.88
-RPC_MASTER_PORT := 4246
+RPC_MASTER_PORT := 4262
 NUM_WORKERS    	:= 2
 
 CONDA_BASE := $(shell conda info --base)
@@ -39,18 +39,16 @@ endef
 
 ############################# Commands ##############################
 
-.PHONY: run_hybrid_lora_edge
+.PHONY: help start_client_osu start_client_iit start_ps
 
 help:
 	@echo "Common operations for hybrid-lora demo"
 	@echo "--------------------------------------"
 	@echo "Targets:"
-	@echo "  help                      - Show this help message"
-	@echo "  start_ps                  - Start the parameter server"
-	@echo "  start_client_osu          - Start a client (OSU site settings)"
-	@echo "  start_client_utaustin     - Start a client (UT-Austin site settings)"
-	@echo "  test_local_pipeline_begin - Launch tmux: PS + client + nvitop, then attach"
-	@echo "  test_local_pipeline_end   - Kill the tmux session for testing"
+	@echo "  help                      	- Show this help message"
+	@echo "  start_ps                  	- Start the parameter server"
+	@echo "  start_client_osu          	- Start a client (OSU site settings)"
+	@echo "  start_client_iit     		- Start a client (IIT site settings)"
 
 start_client_osu:
 	. $(CONDA_SH) && conda activate $(CONDA_ENV_NAME) && \
@@ -67,7 +65,7 @@ start_client_osu:
 	  --config config/question_answering.yaml
 
 start_client_iit:
-	. $(CONDA_SH) && conda activate $(CONDA_ENV_NAME) && \
+	. $(CONDA_SH) && conda activate e2e && \
 	export OMP_NUM_THREADS=4 && \
 	export E2E3A_INFLUX_URL="http://18.191.233.196:8086" && \
 	export E2E3A_INFLUX_ORG="aiedge" && \
