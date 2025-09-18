@@ -1,0 +1,15 @@
+#!/bin/bash
+
+export CUDA_VISIBLE_DEVICES=0
+export OMP_NUM_THREADS=4
+export E2E3A_INFLUX_URL="http://18.191.233.196:8086"
+export E2E3A_INFLUX_ORG="aiedge"
+export E2E3A_INFLUX_TOKEN="e2e3a_token"
+
+echo "Starting Client 0 at UT-Austin ..."
+python train.py --local_rank 0 \
+                --rpc_master_addr 3.19.31.88 \
+                --rpc_master_port 4246 \
+                --rpc_num_workers 4 \
+                --rpc_worker_rank 2 \
+                --config config/shakespear_char.yaml

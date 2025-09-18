@@ -273,11 +273,10 @@ class GrafanaStats:
     """
     def __init__(self):
         # secrets
-        # self.url = "http://64.227.16.211:8086" # william's server
-        self.url = "http://18.191.139.121:8086" # AWS's grafana server
-        self.org = "aiedge"
+        self.url = os.getenv("E2E3A_INFLUX_URL")
+        self.org = os.getenv("E2E3A_INFLUX_ORG")
         self.bucket = "e2e3a_hybrid_lora"
-        self.token = "e2e3a_token"
+        self.token = os.getenv("E2E3A_INFLUX_TOKEN")
         # InfluxDB client and write API
         self.client = InfluxDBClient(url=self.url, token=self.token)
         self.write_api = self.client.write_api(write_options=SYNCHRONOUS)

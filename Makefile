@@ -1,19 +1,63 @@
-CONDA_ENV_NAME := kevin_e2e
-ACTIVE_GPU     := 0
-PS_IP_ADDR     := 3.144.8.229
-RPC_MASTER_PORT := 4249
-NUM_WORKERS    := 2
+############################### Notes ###############################
+# This script wraps up common operations for pretraining demo.
+
+# 	- view all available commands: make help
+#   - before dataset prep.:
+#       export HF_HOME=/research/nfs_liu_1736/william/hf_cache
+#   - to disable visualization, add option --disable_stats_upload
+#####################################################################
+
+############################## Configs ##############################
+
+.SHELLFLAGS := -eu -o pipefail -c
+SHELL := bash
+.DEFAULT_GOAL := help
+
+CONDA_ENV_NAME 	:= kevin_pretrain
+ACTIVE_GPU     	:= 3
+PS_IP_ADDR     	:= 3.19.31.88
+RPC_MASTER_PORT := 4246
+NUM_WORKERS    	:= 2
 
 CONDA_BASE := $(shell conda info --base)
 CONDA_SH   := $(CONDA_BASE)/etc/profile.d/conda.sh
 
 HL_SESSION_NAME   ?= ww_demo_hybrid_lora
 
+############################# Utilities #############################
+
+define REQUIRE_TMUX
+	@if [ -z "$${TMUX-}" ]; then \
+		echo "WARNING: $(1)"; \
+		read -p "Continue anyway? (y/N): " ans; \
+		if [ "$$ans" != "y" ]; then \
+			echo "Aborting."; \
+			exit 1; \
+		fi; \
+	fi
+endef
+
+############################# Commands ##############################
+
 .PHONY: run_hybrid_lora_edge
 
-run_hybrid_lora_edge_rank_0:
+help:
+	@echo "Common operations for hybrid-lora demo"
+	@echo "--------------------------------------"
+	@echo "Targets:"
+	@echo "  help                      - Show this help message"
+	@echo "  start_ps                  - Start the parameter server"
+	@echo "  start_client_osu          - Start a client (OSU site settings)"
+	@echo "  start_client_utaustin     - Start a client (UT-Austin site settings)"
+	@echo "  test_local_pipeline_begin - Launch tmux: PS + client + nvitop, then attach"
+	@echo "  test_local_pipeline_end   - Kill the tmux session for testing"
+
+start_client_osu:
 	. $(CONDA_SH) && conda activate $(CONDA_ENV_NAME) && \
 	export OMP_NUM_THREADS=4 && \
+	export E2E3A_INFLUX_URL="http://18.191.233.196:8086" && \
+	export E2E3A_INFLUX_ORG="aiedge" && \
+	export E2E3A_INFLUX_TOKEN="e2e3a_token" && \
 	python train.py \
 	  --local_rank ${ACTIVE_GPU} \
 	  --rpc_master_addr ${PS_IP_ADDR} \
@@ -22,27 +66,21 @@ run_hybrid_lora_edge_rank_0:
 	  --rpc_worker_rank 0 \
 	  --config config/question_answering.yaml
 
-run_hybrid_lora_edge_rank_1:
+start_client_iit:
 	. $(CONDA_SH) && conda activate $(CONDA_ENV_NAME) && \
 	export OMP_NUM_THREADS=4 && \
+	export E2E3A_INFLUX_URL="http://18.191.233.196:8086" && \
+	export E2E3A_INFLUX_ORG="aiedge" && \
+	export E2E3A_INFLUX_TOKEN="e2e3a_token" && \
 	python train.py \
-	  --local_rank ${ACTIVE_GPU} \
+	  --local_rank 0 \
 	  --rpc_master_addr ${PS_IP_ADDR} \
 	  --rpc_master_port ${RPC_MASTER_PORT} \
 	  --rpc_num_workers ${NUM_WORKERS} \
 	  --rpc_worker_rank 1 \
 	  --config config/question_answering.yaml
 
-run_hybrid_lora_ps_server:
+start_ps:
+	$(call REQUIRE_TMUX,You are not inside a tmux session.)
 	python3 parameter_server.py --rpc_master_port ${RPC_MASTER_PORT} --rpc_num_workers ${NUM_WORKERS}
 
-tmux3_hybrid_lora:
-	- tmux has-session -t "$(HL_SESSION_NAME)" 2>/dev/null && tmux kill-session -t "$(HL_SESSION_NAME)" || true
-	tmux new-session -d -s "$(HL_SESSION_NAME)"
-	tmux split-window -h -t "$(HL_SESSION_NAME):0.0"
-	tmux split-window -h -t "$(HL_SESSION_NAME):0.0"
-	tmux select-layout -t "$(HL_SESSION_NAME):0" even-vertical  # equal widths
-	tmux send-keys -t "$(HL_SESSION_NAME):0.0" "bash -lc 'echo \"[Pane 0] ready\"; exec bash -i'" C-m
-	tmux send-keys -t "$(HL_SESSION_NAME):0.1" "bash -lc 'echo \"[Pane 1] ready\"; ssh E2E-PS || true; exec bash -i'" C-m
-	tmux send-keys -t "$(HL_SESSION_NAME):0.2" "bash -lc 'echo \"[Pane 2] ready\"; ssh E2E-India || true; exec bash -i'" C-m
-	tmux attach -t "$(HL_SESSION_NAME)"
