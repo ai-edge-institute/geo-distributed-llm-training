@@ -12,4 +12,4 @@ python train.py --local_rank 0 \
                 --rpc_master_port 4262 \
                 --rpc_num_workers 4 \
                 --rpc_worker_rank 1 \
-                --config config/shakespear_char.yaml
+                --config config/question_answering.yaml
