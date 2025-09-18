@@ -539,7 +539,7 @@ def main():
         model_buffer.seek(0)
         model = torch.load(model_buffer, weights_only=False)
         model = model.to(device)
-        fstats.data_sent_tot += len(model_buffer.getvalue())
+        fstats.data_received_tot += len(model_buffer.getvalue())
     fstats.report()
 
     print_color(f"Model initialized and synchronized for worker {rpc_worker_rank}")

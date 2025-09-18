@@ -17,7 +17,7 @@ CONDA_ENV_NAME 	:= kevin_pretrain
 ACTIVE_GPU     	:= 3
 PS_IP_ADDR     	:= 3.19.31.88
 RPC_MASTER_PORT := 4262
-NUM_WORKERS    	:= 2
+NUM_WORKERS    	:= 4
 
 CONDA_BASE := $(shell conda info --base)
 CONDA_SH   := $(CONDA_BASE)/etc/profile.d/conda.sh
