@@ -504,9 +504,17 @@ def main():
 
     else: 
         # Other workers receive the initial model from the parameter server
+        _cnt=0
+        _total_mb=0.0
+        print("Receiving initial model from parameter server...", flush=True)
         model_buffer = io.BytesIO()
         for response in ps_stub.SendInitialModel(parameter_server_pb2.EmptyRequest()):
+            _cnt += 1
             model_buffer.write(response.model_chunk)
+            _total_mb += len(response.model_chunk) / 1e6
+            if _cnt % 50 == 0:
+                print(f"  Received {_cnt} chunks ~{_total_mb:.2f} MB", flush=True)
+        print(f"Finished receiving model: total {_cnt} chunks", flush=True)
     
         model_buffer.seek(0)
         model = torch.load(model_buffer, weights_only=False)
