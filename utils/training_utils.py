@@ -23,7 +23,7 @@ DEFAULT_CONFIG = {
         "model": "gpt2", # model name, used for logging & get model from HuggingFace
         "task": "text_generation", # task name, currently supports "text_generation" and "question_answering"
         "out_dir": 'out',
-        "max_checkpoints": 10, # maximum number of checkpoints to save
+        "max_checkpoints": 1, # maximum number of checkpoints to save
         "eval_interval": 1000, 
         "log_interval": 1,
         "eval_iters": 200,   # number of iterations to evaluate for; -1 means all  
