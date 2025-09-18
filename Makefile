@@ -51,6 +51,7 @@ help:
 	@echo "  start_client_iit     		- Start a client (IIT site settings)"
 
 start_client_osu:
+	$(call REQUIRE_TMUX,You are not inside a tmux session.)
 	. $(CONDA_SH) && conda activate $(CONDA_ENV_NAME) && \
 	export OMP_NUM_THREADS=4 && \
 	export E2E3A_INFLUX_URL="http://18.191.233.196:8086" && \
@@ -65,6 +66,7 @@ start_client_osu:
 	  --config config/question_answering.yaml
 
 start_client_iit:
+	$(call REQUIRE_TMUX,You are not inside a tmux session.)
 	. $(CONDA_SH) && conda activate e2e && \
 	export OMP_NUM_THREADS=4 && \
 	export E2E3A_INFLUX_URL="http://18.191.233.196:8086" && \

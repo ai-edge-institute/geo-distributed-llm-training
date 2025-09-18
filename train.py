@@ -30,7 +30,9 @@ import io
 from influxdb_client import InfluxDBClient, Point, WritePrecision
 from influxdb_client.client.write_api import SYNCHRONOUS
 import pynvml
+import threading
 # import evaluate # HuggingFace
+from metric_util import FluxdbExporter
 
 class TextDataset(Dataset):
     def __init__(self, file_path, block_size):
@@ -259,130 +261,140 @@ def print_local_model_info(model):
         # print(f"{rank} - {name} - {param.grad}")
         print(f"{rank} - {name} - {param.data.shape}")
 
-def get_gpu_utilization(gpu_index=0):
-    pynvml.nvmlInit()
-    handle = pynvml.nvmlDeviceGetHandleByIndex(gpu_index)
-    util = pynvml.nvmlDeviceGetUtilizationRates(handle)
-    return util.gpu
+# def get_gpu_utilization(gpu_index=0):
+#     pynvml.nvmlInit()
+#     handle = pynvml.nvmlDeviceGetHandleByIndex(gpu_index)
+#     util = pynvml.nvmlDeviceGetUtilizationRates(handle)
+#     return util.gpu
 
-class GrafanaStats:
-    """
-    NOTE additional dependencies are required:
-    - pip install influxdb-client       # influxDB
-    - pip install nvidia-ml-py3         # GPU util
-    """
-    def __init__(self):
-        # secrets
-        self.url = os.getenv("E2E3A_INFLUX_URL")
-        self.org = os.getenv("E2E3A_INFLUX_ORG")
-        self.bucket = "e2e3a_hybrid_lora"
-        self.token = os.getenv("E2E3A_INFLUX_TOKEN")
-        # InfluxDB client and write API
-        self.client = InfluxDBClient(url=self.url, token=self.token)
-        self.write_api = self.client.write_api(write_options=SYNCHRONOUS)
-        # other stats variable
-        self.loss_val = -1.0
-        self.f1_val = -1.0
-        self.em_val = -1.0
-        self.loss_train = -1.0
-        self.curr_epoch = 0
-        self.curr_clientID = -1
-        self.tot_data_received = 0          # total data received
-        self.gpu_util = 0                   # GPU utilization
-        self.rtt_latest = 0.0               # Latest RTT
-        self.rtt_all = 0.0                  # Cumulative RTT
-        self.rtt_counter = 0                # 
+# class GrafanaStats:
+#     """
+#     NOTE additional dependencies are required:
+#     - pip install influxdb-client       # influxDB
+#     - pip install nvidia-ml-py3         # GPU util
+#     """
+#     def __init__(self):
+#         # secrets
+#         self.url = os.getenv("E2E3A_INFLUX_URL")
+#         self.org = os.getenv("E2E3A_INFLUX_ORG")
+#         self.bucket = "e2e3a_hybrid_lora"
+#         self.token = os.getenv("E2E3A_INFLUX_TOKEN")
+#         # InfluxDB client and write API
+#         self.client = InfluxDBClient(url=self.url, token=self.token)
+#         self.write_api = self.client.write_api(write_options=SYNCHRONOUS)
+#         # other stats variable
+#         self.loss_val = -1.0
+#         self.f1_val = -1.0
+#         self.em_val = -1.0
+#         self.loss_train = -1.0
+#         self.curr_epoch = 0
+#         self.curr_clientID = -1
+#         self.tot_data_received = 0          # total data received
+#         self.gpu_util = 0                   # GPU utilization
+#         self.rtt_latest = 0.0               # Latest RTT
+#         self.rtt_all = 0.0                  # Cumulative RTT
+#         self.rtt_counter = 0                # 
     
-    def report(self):
-        points = []
-        _ts = int(time.time_ns())
-        points.append(
-            Point("pretraining")
-            .tag("type", "loss_train")
-            .tag("client", f"Worker {self.curr_clientID}")
-            .field("value", self.loss_train)
-            .field("epoch", self.curr_epoch)
-            .time(_ts, WritePrecision.NS)
-        )
-        points.append(
-            Point("pretraining")
-            .tag("type", "loss_val")
-            .tag("client", f"Worker {self.curr_clientID}")
-            .field("value", self.loss_val)
-            .field("epoch", self.curr_epoch)
-            .time(_ts, WritePrecision.NS)
-        )
-        points.append(
-            Point("pretraining")
-            .tag("type", "f1_val")
-            .tag("client", f"Worker {self.curr_clientID}")
-            .field("value", self.f1_val)
-            .field("epoch", self.curr_epoch)
-            .time(_ts, WritePrecision.NS)
-        )
-        points.append(
-            Point("pretraining")
-            .tag("type", "em_val")
-            .tag("client", f"Worker {self.curr_clientID}")
-            .field("value", self.em_val)
-            .field("epoch", self.curr_epoch)
-            .time(_ts, WritePrecision.NS)
-        )
-        points.append(
-            Point("pretraining")
-            .tag("type", "bytes_received")
-            .tag("client", f"Worker {self.curr_clientID}")
-            .field("value", float(self.tot_data_received / (1024 ** 3)))
-            .field("epoch", self.curr_epoch)
-            .time(_ts, WritePrecision.NS)
-        )
-        points.append(
-            Point("pretraining")
-            .tag("type", "gpu_util")
-            .tag("client", f"Worker {self.curr_clientID}")
-            .field("value", float(self.gpu_util))
-            .field("epoch", self.curr_epoch)
-            .time(_ts, WritePrecision.NS)
-        )
-        points.append(
-            Point("pretraining")
-            .tag("type", "rtt_latest")
-            .tag("client", f"Worker {self.curr_clientID}")
-            .field("value", float(self.rtt_latest))
-            .field("epoch", self.curr_epoch)
-            .time(_ts, WritePrecision.NS)
-        )
-        _avg_value = 0
-        if self.rtt_counter != 0:
-            _avg_value = self.rtt_all / self.rtt_counter
-        points.append(
-            Point("pretraining")
-            .tag("type", "rtt_avg")
-            .tag("client", f"Worker {self.curr_clientID}")
-            .field("value", float(_avg_value))
-            .field("epoch", self.curr_epoch)
-            .time(_ts, WritePrecision.NS)
-        )
+#     def report(self):
+#         points = []
+#         _ts = int(time.time_ns())
+#         points.append(
+#             Point("pretraining")
+#             .tag("type", "loss_train")
+#             .tag("client", f"Worker {self.curr_clientID}")
+#             .field("value", self.loss_train)
+#             .field("epoch", self.curr_epoch)
+#             .time(_ts, WritePrecision.NS)
+#         )
+#         points.append(
+#             Point("pretraining")
+#             .tag("type", "loss_val")
+#             .tag("client", f"Worker {self.curr_clientID}")
+#             .field("value", self.loss_val)
+#             .field("epoch", self.curr_epoch)
+#             .time(_ts, WritePrecision.NS)
+#         )
+#         points.append(
+#             Point("pretraining")
+#             .tag("type", "f1_val")
+#             .tag("client", f"Worker {self.curr_clientID}")
+#             .field("value", self.f1_val)
+#             .field("epoch", self.curr_epoch)
+#             .time(_ts, WritePrecision.NS)
+#         )
+#         points.append(
+#             Point("pretraining")
+#             .tag("type", "em_val")
+#             .tag("client", f"Worker {self.curr_clientID}")
+#             .field("value", self.em_val)
+#             .field("epoch", self.curr_epoch)
+#             .time(_ts, WritePrecision.NS)
+#         )
+#         points.append(
+#             Point("pretraining")
+#             .tag("type", "bytes_received")
+#             .tag("client", f"Worker {self.curr_clientID}")
+#             .field("value", float(self.tot_data_received / (1024 ** 3)))
+#             .field("epoch", self.curr_epoch)
+#             .time(_ts, WritePrecision.NS)
+#         )
+#         points.append(
+#             Point("pretraining")
+#             .tag("type", "gpu_util")
+#             .tag("client", f"Worker {self.curr_clientID}")
+#             .field("value", float(self.gpu_util))
+#             .field("epoch", self.curr_epoch)
+#             .time(_ts, WritePrecision.NS)
+#         )
+#         points.append(
+#             Point("pretraining")
+#             .tag("type", "rtt_latest")
+#             .tag("client", f"Worker {self.curr_clientID}")
+#             .field("value", float(self.rtt_latest))
+#             .field("epoch", self.curr_epoch)
+#             .time(_ts, WritePrecision.NS)
+#         )
+#         _avg_value = 0
+#         if self.rtt_counter != 0:
+#             _avg_value = self.rtt_all / self.rtt_counter
+#         points.append(
+#             Point("pretraining")
+#             .tag("type", "rtt_avg")
+#             .tag("client", f"Worker {self.curr_clientID}")
+#             .field("value", float(_avg_value))
+#             .field("epoch", self.curr_epoch)
+#             .time(_ts, WritePrecision.NS)
+#         )
 
-        for p in points:
-            print("Writing:", p.to_line_protocol())
-        self.write_api.write(bucket=self.bucket, org=self.org, record=points)
+#         for p in points:
+#             print("Writing:", p.to_line_protocol())
+#         self.write_api.write(bucket=self.bucket, org=self.org, record=points)
     
-    def close(self):
-        # clean up grpc channel
-        self.client.close()
+#     def close(self):
+#         # clean up grpc channel
+#         self.client.close()
+
+def log_gpu_utilization(fstats: FluxdbExporter | None, device_index, interval_sec: float = 1.0):
+    while True:
+        try:
+            gpu_utilization = torch.cuda.utilization(device_index)
+            if fstats is not None:
+                fstats.report_gpu_utilization(gpu_utilization)
+        except Exception as e:
+            print(f"gpu poll error: {e}")
+        time.sleep(interval_sec)
 
 def main():
     args = parse_arguments()
     # visualization: init
-    gStats = GrafanaStats()
+    fstats: FluxdbExporter | None = None
+    fstats = FluxdbExporter()
 
     # Start with default config
     config = DEFAULT_CONFIG
     # Load and merge YAML configuration if provided
     yaml_config = load_yaml_config(args.config)
     config = update_default_configs(config, yaml_config)
-
 
     # Attempt to derive vocab_size from the dataset
     data_dir = os.path.join('data', config['dataset'])
@@ -402,7 +414,7 @@ def main():
     rpc_master_port = args.rpc_master_port
     rpc_num_workers = args.rpc_num_workers
     rpc_worker_rank = args.rpc_worker_rank
-    gStats.curr_clientID = rpc_worker_rank
+    fstats.this_client_id = rpc_worker_rank
     local_rank = args.local_rank
 
     # Initialize gRPC channel and stub for the parameter server
@@ -459,6 +471,14 @@ def main():
                     param.requires_grad = lora
                 else:
                     param.requires_grad = llm
+    
+    if torch.cuda.is_available():
+        gpu_logging_thread = threading.Thread(
+            target=log_gpu_utilization,
+            args=(fstats, torch.cuda.current_device()),
+            daemon=True,
+        )
+        gpu_logging_thread.start()
     
     # Wrap GPT model with PEFT
     model = get_peft_model(model, lora_config)
@@ -594,12 +614,15 @@ def main():
     
     print_color("starting training...", 'yellow')
     for epoch in range(config['num_epochs']):
-        gStats.curr_epoch = epoch
+        fstats.epoch_curr = epoch
+        fstats.epoch_tot = config['num_epochs']
+        fstats.step_tot = len(train_loader)
         logger.info(
             f"epoch {epoch:05d} "
             f"| num_steps_per_epoch {len(train_loader)} "
             )
         for batch_idx, batch in enumerate(train_loader):
+            fstats.step_curr = iter_num
             if iter_num == 0:
                 very_first_iter_start_time_ms = (time.time() - t0) * 1000
                 print_color(f"Time to start the very first iteration: {very_first_iter_start_time_ms:.2f}ms", 'yellow')
@@ -652,6 +675,7 @@ def main():
             lr = get_lr(iter_num, config['warmup_iters'], config['learning_rate'], config['lr_decay_iters'], config['min_lr']) if config['decay_lr'] else config['learning_rate']
             for param_group in local_optimizer.param_groups:
                 param_group['lr'] = lr
+            fstats.lr_curr = lr
                 
             
             #####################################################################################    
@@ -726,22 +750,28 @@ def main():
                     print("Update successful, start to fetch")
                 except Exception as e:
                     print(f"Error sending gradients: {e}")
-
-
-
+                fstats.data_sent_tot += model_size_bytes
+                fstats.report()
+                _idle_start = time.time()
+                _idle_end = None
                 # Fetch the updated parameters
                 updated_params_buffer = io.BytesIO()
                 for response in ps_stub.SendUpdatedParameters(parameter_server_pb2.EmptyRequest()):
-                    # TODO: start calc after 1st chunk
                     _chunk_size = len(response.parameter_chunk)
-                    gStats.tot_data_received += _chunk_size
+                    fstats.data_received_tot += _chunk_size
                     updated_params_buffer.write(response.parameter_chunk)
+                    if _idle_end is None:
+                        _idle_end = time.time()
                 
                 _sync_end = time.time()
-                gStats.rtt_counter += 1
-                gStats.rtt_latest = float(_sync_end - _sync_start)
-                gStats.rtt_all += gStats.rtt_latest
-
+                fstats.idle_latest = float(_idle_end - _idle_start)
+                fstats.idle_all += fstats.idle_latest
+                fstats.rtt_counter += 1
+                fstats.rtt_latest = float(_sync_end - _sync_start) - fstats.idle_latest
+                fstats.rtt_all += fstats.rtt_latest
+                
+                fstats.big_steps_latest = 0
+                fstats.report()
 
                 updated_params_buffer.seek(0)
                 updated_params = torch.load(updated_params_buffer, weights_only=False)
@@ -794,7 +824,7 @@ def main():
             # evaluate the loss on train/val sets and write checkpoints
             if iter_num % config['eval_interval'] == 0:
                 val_loss, qa_metrics = evaluate_val_loss_and_metrics(model, config, val_loader)
-                gStats.loss_val = val_loss
+                fstats.loss_eval = val_loss
 
                 print(
                     f"epoch {epoch:05d} "
@@ -810,11 +840,12 @@ def main():
                 if qa_metrics is not None:
                     em = qa_metrics.get("exact_match", 0.0)
                     f1 = qa_metrics.get("f1", 0.0)
-                    gStats.em_val = em
-                    gStats.f1_val = f1
-                    print(f"           | EM {em:.2f} | F1 {f1:.2f}")
+                    fstats.em_val = em
+                    fstats.f1_val = f1
+                    print(f"EM {em:.2f} | F1 {f1:.2f}")
                     logger.info(f"EM {em:.2f} | F1 {f1:.2f}")
-                
+                fstats.report()
+
                 is_best = val_loss < best_val_loss
                 if is_best or config['always_save_checkpoint']:
                     if iter_num > 0:
@@ -876,7 +907,7 @@ def main():
             if iter_num % config['log_interval'] == 0:
                 # get loss as float. note: this is a CPU-GPU sync point
                 lossf = loss.item()
-                gStats.loss_train = float(lossf)
+                fstats.loss_train = float(lossf)
                 print(
                     f"epoch {epoch:05d} "
                     f"| step {iter_num:010d} "
@@ -890,11 +921,13 @@ def main():
                     f"| time {dt * 1000:.2f}ms "
                 )
             iter_num += 1
+            fstats.big_steps_latest += 1
+            fstats.big_steps_all += 1
             dummy_iter_num += 1
 
             # visualization
-            gStats.gpu_util = get_gpu_utilization(local_rank)
-            gStats.report()
+            # gStats.gpu_util = get_gpu_utilization(local_rank)
+            fstats.report()
 
     gStats.close()
     # Clean up gRPC channel
