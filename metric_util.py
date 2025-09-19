@@ -4,7 +4,9 @@ import math
 from typing import Optional
 
 from influxdb_client import InfluxDBClient, Point, WritePrecision
-from influxdb_client.client.write_api import SYNCHRONOUS
+from influxdb_client.client.write_api import SYNCHRONOUS, ASYNCHRONOUS, WriteOptions
+from urllib3.exceptions import ReadTimeoutError
+import requests
 
 class FluxdbExporter:
     def __init__(self):
@@ -14,8 +16,27 @@ class FluxdbExporter:
         self.token = os.getenv("E2E3A_INFLUX_TOKEN")
         self.bucket = "e2e3a_hybrid_lora"
         # InfluxDB client and write API
-        self.client = InfluxDBClient(url=self.url, token=self.token)
-        self.write_api = self.client.write_api(write_options=SYNCHRONOUS)
+        self.client = InfluxDBClient(
+            url=self.url,
+            token=self.token,
+            org=self.org,
+            timeout=60_000,          # 60s read timeout; raise if needed
+            enable_gzip=True
+        )
+        # batched async writes with built-in retries (recommended)
+        self.write_api = self.client.write_api(
+            write_options=WriteOptions(
+                write_type=ASYNCHRONOUS,
+                batch_size=500,          # tune to your event rate
+                flush_interval=1_000,    # ms
+                jitter_interval=200,     # ms jitter to avoid thundering herd
+                retry_interval=5_000,    # ms base retry interval
+                max_retries=5,
+                max_retry_delay=30_000,  # ms
+                exponential_base=2
+            )
+        )
+        # self.write_api = self.client.write_api(write_options=SYNCHRONOUS)
         self._measurement = "hybrid_lora"
         self._client_tag_prefix = "Worker "
         self._should_print_logs = False # if enabled, print logs
@@ -78,7 +99,20 @@ class FluxdbExporter:
                     print("Writing:", p.to_line_protocol())
                 except Exception as e:
                     print(f"Error while converting point to line protocol: {e}")
-        self.write_api.write(bucket=self.bucket, org=self.org, record=points)
+        # self.write_api.write(bucket=self.bucket, org=self.org, record=points)
+        backoff = 1.0
+        for attempt in range(1, 4):  # up to 3 tries
+            try:
+                self.write_api.write(bucket=self.bucket, org=self.org, record=points)
+                return
+            except (requests.ReadTimeout, ReadTimeoutError) as e:
+                if self._should_print_logs:
+                    print(f"[influx] Read timeout on attempt {attempt}: {e}")
+            except Exception as e:
+                if self._should_print_logs:
+                    print(f"[influx] Write error on attempt {attempt}: {e}")
+            time.sleep(backoff)
+            backoff = min(backoff * 2.0, 8.0)
     
     def report_gpu_utilization(self, value: int | float  | None) -> None:
         if value is None:
@@ -130,6 +164,10 @@ class FluxdbExporter:
         self._write_points(points)
         
     def close(self):
+        try:
+            self.write_api.flush()
+        except Exception:
+            pass
         try:
             self.client.close()
         except Exception:
