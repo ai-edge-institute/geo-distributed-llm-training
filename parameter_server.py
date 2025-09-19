@@ -11,6 +11,7 @@ from concurrent import futures
 import grpc_parameter_server.parameter_server_pb2 as parameter_server_pb2
 import grpc_parameter_server.parameter_server_pb2_grpc as parameter_server_pb2_grpc
 import io
+from datetime import datetime
 
 from utils.utils import print_color
 from utils.training_utils import GRPC_CHUNK_SIZE
@@ -103,12 +104,13 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         
         _cnt = 0
         _total_mb=0.0
+        ts = datetime.now().strftime("%H-%M-%S")
         for i in range(0, len(serialized_state), self.chunk_size):
             chunk = serialized_state[i:i + self.chunk_size]
             _cnt += 1
             _total_mb += self.chunk_size / 1024 / 1024
             if _cnt % 50 == 0:
-                print(f"  Sent {_cnt} chunks ~{_total_mb:.2f} MB", flush=True)
+                print(f"  [{ts}] Sending {_cnt} chunks ~{_total_mb:.2f} MB", flush=True)
             yield parameter_server_pb2.ParameterResponse(parameter_chunk=chunk)
 
         with self.grad_condition:
