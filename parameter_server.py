@@ -104,7 +104,7 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         
         _cnt = 0
         _total_mb=0.0
-        ts = datetime.now().strftime("%H-%M-%S")
+        ts = datetime.now().strftime("%M-%S.%f")[:-3]
         for i in range(0, len(serialized_state), self.chunk_size):
             chunk = serialized_state[i:i + self.chunk_size]
             _cnt += 1
