@@ -753,7 +753,7 @@ def main():
                 except Exception as e:
                     print(f"Error sending gradients: {e}")
                 fstats.data_sent_tot += model_size_bytes
-                fstats.report()
+                # fstats.report()
                 _idle_start = time.time()
                 _idle_end = None
                 # Fetch the updated parameters
