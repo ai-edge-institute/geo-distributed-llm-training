@@ -183,7 +183,7 @@ def parse_arguments():
     return args
 
 def serve(rpc_master_port, rpc_num_workers):
-    server = grpc.server(futures.ThreadPoolExecutor(max_workers=rpc_num_workers))
+    server = grpc.server(futures.ThreadPoolExecutor(max_workers=100))
     parameter_server_pb2_grpc.add_ParameterServerServicer_to_server(
         ParameterServer(rpc_num_workers), server)
     server.add_insecure_port(f'[::]:{rpc_master_port}')
