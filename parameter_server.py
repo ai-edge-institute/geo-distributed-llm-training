@@ -100,9 +100,15 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             buffer = io.BytesIO()
             torch.save(self.model.state_dict(), buffer)
             serialized_state = buffer.getvalue()
-
+        
+        _cnt = 0
+        _total_mb=0.0
         for i in range(0, len(serialized_state), self.chunk_size):
             chunk = serialized_state[i:i + self.chunk_size]
+            _cnt += 1
+            _total_mb += self.chunk_size / 1024 / 1024
+            if _cnt % 50 == 0:
+                print(f"  Sent {_cnt} chunks ~{_total_mb:.2f} MB", flush=True)
             yield parameter_server_pb2.ParameterResponse(parameter_chunk=chunk)
 
         with self.grad_condition:
