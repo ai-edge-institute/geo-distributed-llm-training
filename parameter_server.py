@@ -94,9 +94,18 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         return parameter_server_pb2.EmptyResponse()
 
     def SendUpdatedParameters(self, request, context):
+        # Log entry of the RPC along with the caller's identity
+        try:
+            _peer = context.peer()
+        except Exception:
+            _peer = "<unknown>"
+        print(f"[PS] SendUpdatedParameters entry: peer={_peer}, phase={self.phase.name}, curr_update_size={self.curr_update_size}", flush=True)
+
         with self.grad_condition:
             while self.phase != Phase.SENDING:
                 self.grad_condition.wait()
+            # We are about to start streaming parameters to this peer
+            print(f"[PS] SendUpdatedParameters start streaming: peer={_peer}", flush=True)
 
             buffer = io.BytesIO()
             torch.save(self.model.state_dict(), buffer)
@@ -116,6 +125,7 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         with self.grad_condition:
             self.curr_update_size -= 1
             print(f"Sent updated parameters. Remaining updates: {self.curr_update_size}")
+            print(f"[PS] SendUpdatedParameters completed: peer={_peer}, remaining={self.curr_update_size}", flush=True)
 
             if self.curr_update_size == 0:
                 self.accumulated_grads = None
