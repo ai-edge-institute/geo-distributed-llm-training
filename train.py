@@ -824,7 +824,7 @@ def main():
                 
                 
             # evaluate the loss on train/val sets and write checkpoints
-            if iter_num % config['eval_interval'] == 0:
+            if iter_num % config['eval_interval'] == 0 and rpc_worker_rank != 1:
                 val_loss, qa_metrics = evaluate_val_loss_and_metrics(model, config, val_loader)
                 fstats.loss_eval = val_loss
 
@@ -928,10 +928,10 @@ def main():
             dummy_iter_num += 1
 
             # visualization
-            # gStats.gpu_util = get_gpu_utilization(local_rank)
+            # fstats.gpu_util = get_gpu_utilization(local_rank)
             fstats.report()
 
-    gStats.close()
+    fstats.close()
     # Clean up gRPC channel
     channel.close()
 
