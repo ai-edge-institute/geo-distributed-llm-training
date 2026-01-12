@@ -9,8 +9,6 @@ import shared.grpc_parameter_server.parameter_server_pb2 as parameter_server_pb2
 import shared.grpc_parameter_server.parameter_server_pb2_grpc as parameter_server_pb2_grpc
 import io
 
-from opentelemetry import metrics, trace
-
 class ParameterClient:
     def __init__(self, grpc_address, grpc_port, global_rank, use_low_precision=False):
         self.grpc_address = grpc_address
@@ -23,27 +21,9 @@ class ParameterClient:
 
         self.total_data_sent = 0
         self.total_data_received = 0
-        self.telemetry_data_sent_counter = None
-        self.telemetry_data_received_counter = None
         self.tracer = None
 
-    def connect(self, disable_opentele=False):
-        if not disable_opentele:
-            meter = metrics.get_meter(f"client.parameter_client.{self.global_rank}")
-            self.tracer = trace.get_tracer("training_client")
-
-            self.telemetry_data_sent_counter = meter.create_counter(
-                "data_sent_bytes",
-                "MB",
-                description="Total bytes of data sent",
-            )
-
-            self.telemetry_data_received_counter = meter.create_counter(
-                "data_received_bytes",
-                "MB",
-                description="Total bytes of data received",
-            )
-
+    def connect(self):
         max_retries = 5
         retry_delay = 10
 
@@ -113,10 +93,6 @@ class ParameterClient:
         data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
         self.total_data_sent += data_size
 
-        # Increment the data sent metric
-        if self.telemetry_data_sent_counter:
-            self.telemetry_data_sent_counter.add(data_size)
-        
         return data_size
 
     def get_updated_parameters(self):
@@ -135,10 +111,6 @@ class ParameterClient:
                         data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
                         self.total_data_received += data_size
 
-                        # Increment the data received metric
-                        if self.telemetry_data_received_counter:
-                            self.telemetry_data_received_counter.add(data_size)
-                        
                         # Notify the server that parameters were received successfully
                         self.stub.NotifyParametersReceived(parameter_server_pb2.EmptyRequest())
                         
@@ -194,10 +166,6 @@ class ParameterClient:
                 data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
                 self.total_data_received += data_size
 
-                # Increment the data received metric
-                if self.telemetry_data_received_counter:
-                    self.telemetry_data_received_counter.add(data_size)
-                
                 # Notify the server that the model state was received successfully
                 self.stub.NotifyModelStateReceived(parameter_server_pb2.EmptyRequest())
                 
@@ -243,10 +211,6 @@ class ParameterClient:
         data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
         self.total_data_sent += data_size
 
-        # Increment the data received metric
-        if self.telemetry_data_sent_counter:
-            self.telemetry_data_sent_counter.add(data_size)
-        
         return data_size
 
     def get_initial_model(self):
@@ -264,10 +228,6 @@ class ParameterClient:
                 data_size = model_buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
                 self.total_data_received += data_size
 
-                # Increment the data received metric
-                if self.telemetry_data_received_counter:
-                    self.telemetry_data_received_counter.add(data_size)
-                
                 # Notify the server that the initial model was received successfully
                 self.stub.NotifyInitialModelReceived(parameter_server_pb2.EmptyRequest())
                 
