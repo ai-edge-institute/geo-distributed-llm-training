@@ -54,13 +54,10 @@ from client.utils.training_utils import get_lr, setup_distributed_training
 
 from client.utils.config import TrainingConfig, RANDOM_SEED, ModelTypeEnum
 
-from client.utils.metric_utils import TelemetryExporter
+from client.utils.metric_utils import FluxdbExporter
 
 from pydantic import Field
 from pydantic_settings import BaseSettings
-
-from opentelemetry import trace
-
 
 def init_dataloader(config, base_seed, rpc_worker_rank, logger, dataloader_workers=8):
     # TODO: We can make this more general by allowing different process with diff. batch sizes
@@ -286,14 +283,16 @@ def create_gpu_logger(config: TrainingConfig, dist_local_rank):
     logger.addHandler(file_handler)
     return logger
 
-def log_gpu_utilization(logger, otel_gauge, device_index):
+def log_gpu_utilization(logger, fstats: FluxdbExporter | None, device_index, interval_sec: float = 1.0):
     while True:
-        gpu_utilization = torch.cuda.utilization(device_index)
-        logger.info(f"{gpu_utilization}%")
-        if otel_gauge:
-            otel_gauge.set(gpu_utilization, {"gpu_id": device_index})
-        # print(f"GPU Utilization: {gpu_utilization}%")  # Add this line for debugging
-        time.sleep(1)
+        try:
+            gpu_utilization = torch.cuda.utilization(device_index)
+            logger.info(f"{gpu_utilization}%")
+            if fstats is not None:
+                fstats.report_gpu_utilization(gpu_utilization)
+        except Exception as e:
+            logger.info(f"gpu poll error: {e}")
+        time.sleep(interval_sec)
 
 class ProgramArguments(BaseSettings):
     config: str = Field(..., description="Path to the YAML configuration file.")
@@ -304,7 +303,8 @@ class ProgramArguments(BaseSettings):
     restore_from_failure: bool = Field(default=False, description="Attempt to restore the model from the latest state on the parameter server.")
     use_low_precision: bool = Field(default=False, description="Use low precision (BF16) for gradient and parameter communication.")
     save_on_sync: bool = Field(default=False, description="Save a checkpoint at every global synchronization.")
-    disable_opentele: bool = Field(default=False, description="Disable OpenTelemetry instrumentation.")
+    disable_opentele: bool = Field(default=True, action="store_false", description="Deprecated. This argument is retained for backward compatibility only and currently has no effect. Metrics reporting is disabled by default. To enable it, use `enable_stats_upload` instead.")
+    enable_stats_upload: bool = Field(default=False, action="store_true", description="Enable metrics reporting to the visualization server.")
     sync_mode: str = Field("async", description="Synchronization mode: 'async' (time-based) or 'sync' (step-based)")
     sync_interval: int = Field(60, description="Synchronization interval only applicable to 'sync' mode: big steps for 'sync'")
     max_sync_rounds: int = Field(-1, description="Maximum number of synchronization rounds before termination (-1 for unlimited)")
@@ -356,26 +356,22 @@ def main():
     logger = create_logger(config, dist_local_rank)
 
     # Initialize metrics collection
-    telemetry_exporter = None
-    telemetry_training_metrics = None
-    tracer = None
-    if not args.disable_opentele:
-        telemetry_exporter = TelemetryExporter()
-        if master_process:
-            telemetry_training_metrics = telemetry_exporter.training_metrics_factory()
-        # Access tracer
-        tracer = trace.get_tracer("training_client")
+    if args.disable_opentele:
+        logger.warning("`disable_opentele` is deprecated. This argument is retained for backward compatibility only and currently has no effect. Metrics reporting is disabled by default. To enable it, use `enable_stats_upload` instead.")
+
+    fstats: FluxdbExporter | None = None
+    if args.enable_stats_upload:
+        fstats = FluxdbExporter()
+        fstats.this_client_id = args.rpc_worker_rank
+        fstats.epoch_tot = config.num_epochs
     
     # Start GPU utilization logging thread on each process
     if torch.cuda.is_available():
-        telemetry_gpu_metrics = None
-        if not args.disable_opentele:
-            telemetry_gpu_metrics = telemetry_exporter.gpu_metrics_factory()
         gpu_logger = create_gpu_logger(config, dist_rank)
         gpu_logging_thread = threading.Thread(
             target=log_gpu_utilization,
-            args=(gpu_logger, telemetry_gpu_metrics.utilization if telemetry_gpu_metrics else None, torch.cuda.current_device()),
-            daemon=True
+            args=(gpu_logger, fstats if args.enable_stats_upload else None, torch.cuda.current_device()),
+            daemon=True,
         )
         gpu_logging_thread.start()
 
@@ -385,7 +381,7 @@ def main():
         args.rpc_worker_rank,
         use_low_precision=args.use_low_precision,
     )
-    parameter_client.connect(disable_opentele=args.disable_opentele)
+    parameter_client.connect()
 
     if args.use_low_precision:
         print_color(
@@ -550,12 +546,14 @@ def main():
         if args.max_sync_rounds >= 0 and sync_round_count >= args.max_sync_rounds:
             break
 
-        if master_process and telemetry_training_metrics:
-            telemetry_training_metrics.epoch.add(1)
-            telemetry_training_metrics.steps_per_epoch.set(len(train_loader))
+        if master_process and fstats:
+            fstats.epoch_curr = epoch
+            fstats.step_tot = int(len(train_loader)/config.batch_size)
 
         logger.info(f"epoch {epoch:05d} " f"| num_steps_per_epoch {len(train_loader)} ")
         for (X, Y) in train_loader:
+            if master_process and fstats:
+                fstats.step_curr = iter_num
             if iter_num == 0:
                 very_first_iter_start_time_ms = (time.time() - t0) * 1000
                 print_color(
@@ -591,8 +589,8 @@ def main():
             for param_group in local_optimizer.param_groups:
                 param_group["lr"] = lr
 
-            if master_process and telemetry_training_metrics:
-                telemetry_training_metrics.current_learning_rate.set(lr)
+            if master_process and fstats:
+                fstats.lr_curr = lr
 
             # evaluate the loss on train/val sets and write checkpoints
             if (iter_num + 1) % config.eval_interval == 0:
@@ -612,8 +610,9 @@ def main():
                     )
 
                     # current validation loss
-                    if telemetry_training_metrics:
-                        telemetry_training_metrics.current_validation_loss.set(val_loss)
+                    if fstats:
+                        fstats.loss_eval = val_loss.item()
+                        fstats.report()
 
                 is_best = val_loss < best_val_loss
                 if is_best or config.always_save_checkpoint:
@@ -773,45 +772,29 @@ def main():
                         ]
 
                         round_trip_start_time = time.time()
-                        if tracer:
-                            with tracer.start_as_current_span("round_trip_communication"):
-                                with tracer.start_as_current_span("send_local_model_to_parameter_server"):
-                                    data_sent = parameter_client.send_gradients(
-                                        grads, big_steps_since_last_sync, model_version
-                                    )
-                                logger.info(
-                                    f"Sent gradients to parameter server. Data sent: {data_sent:.2f} MB. "
-                                    f"Total data sent: {parameter_client.total_data_sent:.2f} MB"
-                                )
-
-                                with tracer.start_as_current_span("receive_global_model_from_parameter_server"):
-                                    updated_params, new_version, data_received = (
-                                        parameter_client.get_updated_parameters()
-                                    )
-                                logger.info(
-                                    f"Received updated parameters from parameter server. Data received: {data_received:.2f} MB. "
-                                    f"Total data received: {parameter_client.total_data_received:.2f} MB"
-                                )
-                        else:
-                            data_sent = parameter_client.send_gradients(
-                                grads, big_steps_since_last_sync, model_version
-                            )
-                            logger.info(
-                                f"Sent gradients to parameter server. Data sent: {data_sent:.2f} MB. "
-                                f"Total data sent: {parameter_client.total_data_sent:.2f} MB"
-                            )
-
-                            updated_params, new_version, data_received = (
-                                parameter_client.get_updated_parameters()
-                            )
-                            logger.info(
-                                f"Received updated parameters from parameter server. Data received: {data_received:.2f} MB. "
-                                f"Total data received: {parameter_client.total_data_received:.2f} MB"
-                            )
+                        data_sent = parameter_client.send_gradients(
+                            grads, big_steps_since_last_sync, model_version
+                        )
+                        logger.info(
+                            f"Sent gradients to parameter server. Data sent: {data_sent:.2f} MB. "
+                            f"Total data sent: {parameter_client.total_data_sent:.2f} MB"
+                        )
+                        updated_params, new_version, data_received = (
+                            parameter_client.get_updated_parameters()
+                        )
+                        logger.info(
+                            f"Received updated parameters from parameter server. Data received: {data_received:.2f} MB. "
+                            f"Total data received: {parameter_client.total_data_received:.2f} MB"
+                        )
                         round_trip_duration = int((time.time() - round_trip_start_time) *1000)
-                        if telemetry_training_metrics:
-                            telemetry_training_metrics.round_trip_time.record(round_trip_duration)
-
+                        if fstats:
+                            fstats.rtt_latest = round_trip_duration
+                            fstats.rtt_all += fstats.rtt_latest
+                            fstats.rtt_counter += 1
+                            fstats.data_received_tot = parameter_client.total_data_received
+                            fstats.data_sent_tot = parameter_client.total_data_sent
+                            fstats.report()
+                    
                     if dist_training:
                         # Perform in-place update of FSDP model parameters using DCP approach
                         start_time = time.time()
@@ -937,11 +920,6 @@ def main():
                     f"| peak allocated memory {peak_allocated:.2f} MB"
                     f"| max reserved memory {max_reserved:.2f} MB"
                 )
-                if master_process and telemetry_training_metrics:
-                    telemetry_training_metrics.current_training_loss.set(lossf)
-
-                # Reset the max GPU memory usage
-                torch.cuda.reset_peak_memory_stats()
             elif (iter_num + 1) % config.log_interval == 0:
                 if dist_training:
                     # get loss as float. note: this is a CPU-GPU sync point
@@ -967,17 +945,27 @@ def main():
                     f"| peak allocated memory {peak_allocated:.2f} MB"
                     f"| max reserved memory {max_reserved:.2f} MB"
                 )
-                if master_process and telemetry_training_metrics:
-                    telemetry_training_metrics.current_training_loss.set(lossf)
 
-                # Reset the max GPU memory usage
-                torch.cuda.reset_peak_memory_stats()
+            if master_process and fstats:
+                fstats.loss_train = lossf
+                fstats.mem_curr = allocated_memory
+                fstats.mem_peak = peak_allocated
+                fstats.mem_resv = reserved_memory
+                fstats.mem_resv_max = max_reserved
+                fstats.report()
+
+            # Reset the max GPU memory usage
+            torch.cuda.reset_peak_memory_stats()
 
             iter_num += 1
 
     # Clean up gRPC client
     if master_process:
         parameter_client.close()
+    
+    # Close FluxDB client
+    if master_process and fstats:
+        fstats.close()
 
     # Sleep to make sure all metrics are exported and GPU logging thread has time to finish.
     time.sleep(5)
