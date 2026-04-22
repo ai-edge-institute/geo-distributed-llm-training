@@ -194,5 +194,10 @@ gen-py/
 # generated figures
 *.png
 *.pdf
-# Claude 
+
+# NFS tmp files: created when a process holds an open fd on a file
+# that's been deleted or renamed. They vanish on their own once the fd closes.
+.nfs*
+
+# Claude
 CLAUDE.md

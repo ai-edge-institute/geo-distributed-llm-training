@@ -28,7 +28,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY ./server /app/server
 COPY ./client /app/client
 COPY ./shared /app/shared
-COPY run_ps.sh /app
+COPY scripts/ps/run_ps.sh /app/run_ps.sh
 COPY compile_grpc.sh /app
 
 RUN chmod +x /app/compile_grpc.sh

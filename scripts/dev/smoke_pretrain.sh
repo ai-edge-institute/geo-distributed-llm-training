@@ -65,9 +65,9 @@ if ! [[ "$PORT" =~ ^[0-9]+$ ]] || (( PORT < 1 || PORT > 65535 )); then
     exit 1
 fi
 
-# Resolve project root. readlink -f handles the case where this script is
-# invoked via a symlink (e.g., ~/bin/smoke_pretrain.sh → …/e2e3a_main/…).
-PROJECT_ROOT="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+# Resolve project root. readlink -f handles symlink invocation; the trailing
+# /../.. hops from scripts/dev/ up to the repo root.
+PROJECT_ROOT="$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)"
 CONFIG_PATH="client/config/openwebtext_llama.yaml"
 
 if [[ ! -f "$PROJECT_ROOT/$CONFIG_PATH" ]]; then
