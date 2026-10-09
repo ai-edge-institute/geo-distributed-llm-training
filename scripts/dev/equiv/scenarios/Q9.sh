@@ -1,8 +1,9 @@
 # shellcheck shell=bash
 # Q9 (P3) - RAVAN text generation (4 heads, rank 8), GPT-2 124M from HF weights, character-level
 # shakespeare; 1 PS (CPU) + 2 clients on one card, sync every 25 big steps, 4 rounds. gpu profile.
-# Golden: 850a6e8 (vis-ravan + cleanup + proto + step-based sync + RAVAN target-module fix); the RAVAN
-# path is unchanged afterwards, so later refs must match it.
+# Golden ref: p3a-pre-port-harness = 850a6e8 (vis-ravan + cleanup + proto + step-based sync + RAVAN
+# target-module fix) + the GDLT_DETERMINISTIC overlay; the RAVAN path is unchanged afterwards, so later
+# refs must match it.
 # Loss lines: up to 850a6e8 the loss is printed when (iter+1) % log_interval == 0 and iter % 50 == 0;
 # from dd455c4 on every log_interval iterations when the YAML sets log_interval, else every 50. The
 # YAML therefore leaves log_interval unset (default 1): both sides print steps 0 and 50 (with

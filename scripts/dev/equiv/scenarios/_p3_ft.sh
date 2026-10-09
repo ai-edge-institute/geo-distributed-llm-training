@@ -19,8 +19,10 @@
 # (checkpoints kept in state/). equivalent_batch_size == batch_size, so 1 big step = 1 iteration.
 #
 # Seeds: the finetuning client seeds every rank with RANDOM_SEED * rpc_worker_rank + dist_rank (no
-# time term unless --restore_from_failure) and ignores GDLT_SEED / GDLT_DETERMINISTIC; it has no
-# --seed / --deterministic flags (the runner probes --help and adds them only when present).
+# time term unless --restore_from_failure, where GDLT_SEED replaces it). GDLT_DETERMINISTIC=1 (always
+# exported by the driver) enables torch.use_deterministic_algorithms from 8609a3f on refactor-phase2 and
+# on p3a-pre-port-harness (850a6e8 + the same commit); older refs ignore it and are not reproducible at
+# the gpu profile. No --seed / --deterministic flags (the runner adds them only when --help lists them).
 #
 # Telemetry: the vis-ravan exporter (E2E3A_INFLUX_*) fails at start-up without an endpoint, the
 # refactor-phase2 one reads VIS_INFLUX_*. scn_launch_env starts a local write sink (ft/influx_sink.py:
@@ -54,15 +56,16 @@ P3_METHOD=lora             # ADAPTATION_METHOD, set by each scenario
 p3_ref_has_sync_mode() { grep -q -- 'sync_mode' "$WT/client/train.py" 2>/dev/null; }
 p3_ps_has_sync_mode() { grep -q -- '--sync_mode' "$WT/server/parameter_server.py" 2>/dev/null; }
 
-# The YAMLs live next to this file (absolute path), not in the ref: accept absolute SCN_CONFIG.
-# The finetuning client does not create log_dir (logging.FileHandler fails), so make it here.
+# lib.sh's gdlt_make_config with two changes: the YAMLs live next to this file (absolute SCN_CONFIG is
+# accepted), and <dir>/logs is created (the finetuning client does not create log_dir; FileHandler fails).
 gdlt_make_config() {
     local dir=$1 r=$2; shift 2
-    local src=${SCN_CONFIGS[$r]:-$SCN_CONFIG}
+    local src=${SCN_CONFIGS[$r]:-$SCN_CONFIG} paths=()
     [[ "$src" == /* ]] || src="$WT/$src"
+    gdlt_supports runs_root || paths=("log_dir=$dir/logs" "model.out_dir=$dir/out")
     mkdir -p "$dir/logs"
     CUDA_VISIBLE_DEVICES="" "$GDLT_PY" "$H/cfgtool.py" "$src" "$dir/config.yaml" \
-        "log_dir=$dir/logs" "model.out_dir=$dir/out" "${SCN_YAML[@]}" "$@"
+        "${paths[@]}" "${SCN_YAML[@]}" "$@"
 }
 
 p3_link_squad_subset() {
