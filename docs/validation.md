@@ -44,9 +44,13 @@ What happens:
 1. The ref is resolved and its worktree checked out (under a per-worktree lock; a run holds the lock
    shared, so another sha cannot be checked out under a running job).
 2. The scenario file is sourced on top of the defaults in `lib.sh`; per client a copy of the YAML is
-   written to `<out>/work/c<r>/config.yaml` with `log_dir` and `model.out_dir` inside `<out>/work/c<r>/`
-   plus the scenario's overrides (`SCN_YAML`). On refs with T1.1b (`--runs_root`) that flag points into
-   `<out>/work/c<r>/runs` as well. The ref's own `runs/`, `out-*`, `ps_logs*` are never written.
+   written to `<out>/work/c<r>/config.yaml` with the scenario's overrides (`SCN_YAML`). On refs before
+   T1.1b the copy gets `log_dir` and `model.out_dir` inside `<out>/work/c<r>/`; on refs with run
+   directories (T1.1b, detected by `--runs_root` in the client's `--help`) those keys are refused, so
+   the copy keeps the YAML's `run_name` and the client gets `--runs_root <out>/work/c<r>/runs`
+   (outputs in `<out>/work/c<r>/runs/<run_name>/{logs,ckpt/rank<N>,artifacts/rank<N>}`). PS logs go to
+   `<out>/work/ps<k>/ps_logs-<port>/` (old refs) or `<out>/work/ps<k>/ps_logs/<port>/` (T1.1b on).
+   The ref's own `runs/`, `runs_ps/`, `out-*`, `ps_logs*` are never written.
 3. `scn_prepare` links the prepared data into the ref worktree (never copies).
 4. Ports for the PS(s) and the gloo group come from an allocator (`validation/locks/ports/`), so two runs
    never clash.
@@ -120,7 +124,8 @@ losses, syncs (iter, version, MB), parameter samples, first batch, init/restore 
 names; per PS the rounds; per checkpoint the tensors (Q-tier: tensor-wise from the files, model and
 optimizer state; otherwise `state_stats.json`, with sum/abs-sum bounded by `atol * numel`); the
 candidate's scenario check (and equality of its `compare` values with the golden's).
-`--rename-map` takes `{regex: replacement}` for documented checkpoint renames (T1.1b).
+`--rename-map` takes `{regex: replacement}` for documented checkpoint renames (T1.1b kept every checkpoint
+file name, so no map is needed from `refactor-phase1-t1.1b-run-dirs` on).
 `--normalise-paths` strips run directories from compared strings.
 Checkpoints are read with a tolerant unpickler, so files written by any ref load from any checkout.
 
