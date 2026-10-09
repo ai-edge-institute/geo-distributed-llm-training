@@ -326,6 +326,9 @@ class ProgramArguments(BaseSettings):
     restore_from_failure: bool = Field(default=False, description="Attempt to restore the model from the latest state on the parameter server.")
     use_low_precision: bool = Field(default=False, description="Use low precision (BF16) for gradient and parameter communication.")
     save_on_sync: bool = Field(default=False, description="Save a checkpoint at every global synchronization.")
+    sync_mode: str = Field(default="async", description="Synchronization mode: 'async' (time-based, the parameter server decides) or 'sync' (step-based, every --sync_interval big steps).")
+    sync_interval: int = Field(default=60, description="Big steps between two synchronizations; only used with --sync_mode sync.")
+    max_sync_rounds: int = Field(default=-1, description="Stop training after this many synchronization rounds (-1 for unlimited).")
 
 
 def args_from_model(parser: argparse.ArgumentParser, model: ProgramArguments) -> ProgramArguments:
@@ -816,8 +819,15 @@ def main():
     local_optimizer.zero_grad(set_to_none=True)
     print_color("Starting training...", "yellow")
     
+    # Synchronization rounds completed (for --max_sync_rounds)
+    sync_round_count = 0
+
     # Main training loop
     for epoch in range(config.num_epochs):
+        # Terminate training once the maximum number of sync rounds is reached
+        if args.max_sync_rounds >= 0 and sync_round_count >= args.max_sync_rounds:
+            break
+
         if master_process and fstats:
             fstats.epoch_curr = epoch
             fstats.step_tot = int(len(train_loader))
@@ -982,18 +992,35 @@ def main():
 
                 # Check if it's time to sync with the parameter server
                 should_sync = False
-                if master_process:
-                    should_sync = parameter_client.check_sync_status()
+                if args.sync_mode == "async":
+                    if master_process:
+                        should_sync = parameter_client.check_sync_status()
 
-                if dist_training:
-                    # Broadcast the sync status to all processes
-                    should_sync_tensor = torch.tensor(
-                        [should_sync], dtype=torch.bool, device=device
-                    )
-                    dist.broadcast(should_sync_tensor, src=0)
-                    should_sync = should_sync_tensor.item()
+                    if dist_training:
+                        # Broadcast the sync status to all processes
+                        should_sync_tensor = torch.tensor(
+                            [should_sync], dtype=torch.bool, device=device
+                        )
+                        dist.broadcast(should_sync_tensor, src=0)
+                        should_sync = should_sync_tensor.item()
+                elif args.sync_mode == "sync":
+                    # Step-based: every rank syncs after the same number of big steps
+                    local_ready = big_steps_since_last_sync >= args.sync_interval
+                    if dist_training:
+                        ready_tensor = torch.tensor(
+                            [int(local_ready)], dtype=torch.int, device=device
+                        )
+                        dist.all_reduce(ready_tensor, op=dist.ReduceOp.MIN)
+                        should_sync = bool(ready_tensor.item())
+                    else:
+                        should_sync = local_ready
+                else:
+                    raise ValueError(f"Unknown sync_mode: {args.sync_mode}")
 
                 if should_sync:
+                    if args.sync_mode == "sync" and master_process:
+                        print_color(f"Global sync at iter {iter_num}", "cyan")
+                        logger.info(f"Global sync at iter {iter_num}")
                     # Handle parameter synchronization
                     try:
                         model_version, local_optimizer = handle_parameter_synchronization(
@@ -1044,6 +1071,19 @@ def main():
                         sync_checkpoint_manager.save_checkpoint(
                             checkpoint, sync_checkpoint_name, is_best=False
                         )
+
+                    # Count the round and stop once --max_sync_rounds is reached
+                    sync_round_count += 1
+                    if args.max_sync_rounds >= 0 and sync_round_count >= args.max_sync_rounds:
+                        if master_process:
+                            print_color(
+                                f"Reached max_sync_rounds={args.max_sync_rounds} at iter {iter_num}, stopping",
+                                "yellow",
+                            )
+                            logger.info(
+                                f"Reached max_sync_rounds={args.max_sync_rounds} at iter {iter_num}, stopping"
+                            )
+                        break
 
             # Timing and logging
             t1 = time.time()

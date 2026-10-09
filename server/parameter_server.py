@@ -53,10 +53,17 @@ def aggregate_ravan_states(ravan_states: list) -> Dict[str, torch.Tensor]:
 
 class RavanParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
     
-    def __init__(self, rpc_num_workers: int, sync_interval: int, logger: logging.Logger):
+    def __init__(self, rpc_num_workers: int, sync_interval: int, logger: logging.Logger,
+                 sync_mode: str = "async", sync_wait_timeout: float = 600.0):
         self.rpc_num_workers = rpc_num_workers
         self.sync_interval = sync_interval
         self.logger = logger
+        # 'async': clients poll CheckSyncStatus (time-based, unchanged behaviour).
+        # 'sync': clients sync every N big steps (client --sync_mode sync); the PS
+        # then answers SendUpdatedParameters/SendRavanUpdate only after the round
+        # that the asking client contributed to has been aggregated.
+        self.sync_mode = sync_mode
+        self.sync_wait_timeout = sync_wait_timeout
         
         # State management
         self.model_version = 0
@@ -74,6 +81,7 @@ class RavanParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         
         # Synchronization
         self.lock = threading.Lock()
+        self.round_condition = threading.Condition(self.lock)
         self.should_sync = False
         self.last_sync_time = time.time()
         
@@ -151,6 +159,8 @@ class RavanParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
     def SendUpdatedParameters(self, request, context):
         try:
             with self.lock:
+                if self.sync_mode == "sync":
+                    self._wait_for_round(lambda: len(self.accumulated_gradients) == 0, "parameters")
                 if self.global_model_state is None:
                     context.set_code(grpc.StatusCode.UNAVAILABLE)
                     context.set_details("No updated parameters available")
@@ -202,6 +212,7 @@ class RavanParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         self.model_version += 1
         
         self.logger.info(f"LoRA gradient aggregation complete - new version: {self.model_version}")
+        self.round_condition.notify_all()
         
     def ReceiveRavanState(self, request_iterator, context):
         try:
@@ -237,6 +248,11 @@ class RavanParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         """Send aggregated RAVAN state to clients."""
         try:
             with self.lock:
+                if self.sync_mode == "sync":
+                    self._wait_for_round(
+                        lambda: len(self.accumulated_ravan_states) == 0 and self.global_ravan_state is not None,
+                        "RAVAN update",
+                    )
                 if self.global_ravan_state is None:
                     context.set_code(grpc.StatusCode.UNAVAILABLE)
                     context.set_details("No RAVAN update available")
@@ -289,7 +305,16 @@ class RavanParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         self.model_version += 1
         
         self.logger.info(f"RAVAN aggregation complete - new version: {self.model_version}")
+        self.round_condition.notify_all()
         
+    def _wait_for_round(self, predicate, what):
+        """Sync mode only; called with self.lock held. Block until the pending round is aggregated."""
+        if not self.round_condition.wait_for(predicate, timeout=self.sync_wait_timeout):
+            self.logger.warning(
+                f"Sync mode: waited {self.sync_wait_timeout:.0f}s for the round to complete; "
+                f"sending the current {what} (version {self.model_version})"
+            )
+
     def CheckSyncStatus(self, request, context):
         """Check if synchronization should be triggered."""
         with self.lock:
@@ -422,7 +447,8 @@ def serve_ravan_parameter_server(
     rpc_master_port: int,
     rpc_num_workers: int,
     sync_interval: int,
-    log_folder: str = "logs"
+    log_folder: str = "logs",
+    sync_mode: str = "async",
 ):
     """
     Start the RAVAN-enabled parameter server.
@@ -443,7 +469,7 @@ def serve_ravan_parameter_server(
     
     # Create server
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=10))
-    parameter_server = RavanParameterServer(rpc_num_workers, sync_interval, logger)
+    parameter_server = RavanParameterServer(rpc_num_workers, sync_interval, logger, sync_mode=sync_mode)
     
     parameter_server_pb2_grpc.add_ParameterServerServicer_to_server(
         parameter_server, server
@@ -453,7 +479,7 @@ def serve_ravan_parameter_server(
     server.add_insecure_port(listen_addr)
     
     logger.info(f"Starting RAVAN Parameter Server on {listen_addr}")
-    logger.info(f"Configuration: workers={rpc_num_workers}, sync_interval={sync_interval}s")
+    logger.info(f"Configuration: workers={rpc_num_workers}, sync_interval={sync_interval}s, sync_mode={sync_mode}")
     
     server.start()
     
@@ -478,6 +504,10 @@ if __name__ == "__main__":
                        help="Synchronization interval in seconds")
     parser.add_argument("--log_folder", type=str, default="logs",
                        help="Folder for log files")
+    parser.add_argument("--sync_mode", type=str, default="async", choices=["async", "sync"],
+                       help="'async': clients poll CheckSyncStatus (time-based); "
+                            "'sync': clients sync every N big steps and the PS answers "
+                            "update requests only after the round is aggregated")
     
     args = parser.parse_args()
     
@@ -485,5 +515,6 @@ if __name__ == "__main__":
         args.rpc_master_port,
         args.rpc_num_workers, 
         args.sync_interval,
-        args.log_folder
+        args.log_folder,
+        args.sync_mode,
     )
