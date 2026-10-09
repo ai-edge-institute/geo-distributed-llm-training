@@ -8,7 +8,6 @@ import os
 import pickle
 import requests
 import numpy as np
-import pdb
 
 # download the tiny shakespeare dataset
 input_file_path = os.path.join(os.path.dirname(__file__), 'input.txt')
@@ -46,7 +45,6 @@ val_ids = encode(val_data)
 print(f"train has {len(train_ids):,} tokens")
 print(f"val has {len(val_ids):,} tokens")
 
-pdb.set_trace()
 
 # export to bin files
 train_ids = np.array(train_ids, dtype=np.uint16)
