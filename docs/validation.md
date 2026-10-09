@@ -162,6 +162,7 @@ E-tier state is compared through `state_stats.json`, not element-wise, and the l
 | Q2 | Q1 with 2 clients on one card | 1 | gpu |
 | Q3 | 2 PS (gloo) x 1 client, ps_sync_interval 1, 2 rounds; check: PS states equal | 1 | gpu |
 | Q4 | Q2, client 1 killed after round 1 and restored; check: restored == PS, 3 rounds | 1 | gpu |
+| Q1c | Q1 on CPU only (`device: cpu`, no visible card; refs from T1.4 on) | 0 | cpu |
 | Q5 | Q2 + `--enable_stats_upload` to the local InfluxDB, bucket `gdlt_refactor_test` | 1 | gpu |
 | E1 | GPT-2 124M FSDP, 1 PS + 1 client x nproc 2, 2 rounds x 8 big steps | 2 | fsdp |
 | E2 | Llama-3.2-1B from scratch, 1 PS + 2 clients, 2 rounds x 1 big step, no checkpoints | 2 | fsdp |
@@ -284,6 +285,11 @@ Other sources of nondeterminism on `main`, and how the harness handles them:
   `IterableTextDataset.__iter__` references `worker_id` that only exists in worker processes, and the step
   logging calls `torch.cuda.reset_peak_memory_stats()` unconditionally. The baseline is not patched for it,
   so Q1 runs its single client on one card with deterministic algorithms and is compared bit-exact.
+  T1.4 (`refactor-phase1-t1.4-task-type`) fixes the CPU path; `Q1c` is Q1 with `device: cpu` and no visible
+  card, for refs from T1.4 on.
+- Single-process clients never upload `loss_train` before T1.4 (the loss stays a tensor and the exporter
+  accepts only int/float), so Q5 allows the gap; from T1.4 on the point count of `loss_train` equals the
+  number of logged steps and Q5 is compared against a golden recorded at T1.4.
 - `shakespear_char_cpu.yaml` and `shakespear_char_small.yaml` use the old flat layout (no `model:`,
   no `log_dir`) and do not validate against `TrainingConfig`; the scenarios use `shakespear_char.yaml`.
 - `--max_sync_rounds` breaks out before the sync checkpoint of the last round, so N rounds leave N sync
