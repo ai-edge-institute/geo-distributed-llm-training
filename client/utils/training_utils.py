@@ -252,7 +252,7 @@ def calculate_adaptation_parameters(model, adaptation_method):
             trainable_params += param_count
             
             # Count adaptation-specific parameters
-            if adaptation_method == 'lora':
+            if adaptation_method in ('lora', 'hybrid_lora'):
                 if any(lora_key in name for lora_key in ['lora_A', 'lora_B']):
                     adaptation_params += param_count
             elif adaptation_method == 'ravan':

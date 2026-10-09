@@ -34,6 +34,10 @@ class ModelConfig(BaseModel):
     dropout: float = Field(0.0, description="Dropout rate for the model")
     out_dir: str = Field(..., description="Output directory for model checkpoints")
 
+class HybridLoraConfig(BaseModel):
+    """Hybrid LoRA: alternate between training the LoRA adapters and the backbone."""
+    lora_phase_iters: int = Field(5, description="Big steps of the LoRA phase after every parameter-server sync; the backbone (LLM) phase follows until the next sync")
+
 class TrainingConfig(BaseModel):
     init_from: InitFromEnum = Field(InitFromEnum.scratch, description="Where to init from")
     log_dir: str = Field(..., description="Output directory for training logs")
@@ -79,6 +83,9 @@ class TrainingConfig(BaseModel):
 
     # Training Task
     task: FineTuningTask = Field(FineTuningTask.TEXT_GENERATION, description="Training task: 'text_generation', 'question_answering', etc...")
+
+    # Hybrid LoRA settings (used when ADAPTATION_METHOD=hybrid_lora; defaults apply when absent)
+    hybrid_lora: Optional[HybridLoraConfig] = Field(None, description="Hybrid LoRA phase settings")
 
     @staticmethod
     def from_yaml(yaml_file: str) -> "TrainingConfig":

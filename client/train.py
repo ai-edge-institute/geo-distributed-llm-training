@@ -358,7 +358,7 @@ def initialize_config():
 
 def setup_adaptation_method(model, adaptation_method, device, config):
     """
-    Set up the adaptation method (LoRA or RAVAN) for the model.
+    Set up the adaptation method (LoRA, RAVAN or hybrid LoRA) for the model.
     This handles both text generation and question answering tasks.
     """
     # Determine target modules based on task
@@ -418,6 +418,18 @@ def setup_adaptation_method(model, adaptation_method, device, config):
         
         #model.print_trainable_parameters()
         
+    elif adaptation_method.lower() == 'hybrid_lora':
+        # Hybrid LoRA wraps the model exactly like LoRA; the training loop then
+        # alternates between the adapter (LoRA) phase and the backbone (LLM) phase.
+        lora_config = LoraConfig(
+            r=8,
+            lora_alpha=32,
+            lora_dropout=0.1,
+            target_modules=target_modules,
+        )
+
+        model = get_peft_model(model, lora_config)
+
     else:
         raise ValueError(f"Unknown adaptation method: {adaptation_method}")
     
@@ -728,7 +740,7 @@ def main():
             )
 
     # Report number of parameters
-    if adaptation_method == 'lora':
+    if adaptation_method in ('lora', 'hybrid_lora'):
         model.print_trainable_parameters()
     elif adaptation_method == 'ravan':
         print_ravan_parameters(model)
