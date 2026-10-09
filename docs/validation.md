@@ -114,8 +114,8 @@ The tensor-wise state comparison is the precise check.
 ## compare.py
 
 ```
-compare.py <golden-dir> <candidate-dir> --profile cpu|gpu|fsdp|feature [--md] [--normalise-paths]
-           [--rename-map map.json] [--tolerances file] [--no-state]
+compare.py <golden-dir> <candidate-dir> --profile cpu|gpu|fsdp|fedavg|feature [--md] [--normalise-paths]
+           [--rename-map map.json] [--tolerances file] [--no-state] [--scenario-alias CAND=GOLDEN]
 ```
 
 One row per check, `--md` for a markdown table (paste it into the PR), exit 1 on any failure:
@@ -127,6 +127,8 @@ candidate's scenario check (and equality of its `compare` values with the golden
 `--rename-map` takes `{regex: replacement}` for documented checkpoint renames (T1.1b kept every checkpoint
 file name, so no map is needed from `refactor-phase1-t1.1b-run-dirs` on).
 `--normalise-paths` strips run directories from compared strings.
+`--scenario-alias E6=E4` lets a candidate of a scenario that only adds to another (E6 = E4 + telemetry upload)
+be compared with a golden of the other; the `scenario` row then shows `E6 (as E4)`.
 Checkpoints are read with a tolerant unpickler, so files written by any ref load from any checkout.
 
 ### Profiles and tolerances (`scripts/dev/equiv/tolerances.json`)
@@ -136,6 +138,7 @@ Checkpoints are read with a tolerant unpickler, so files written by any ref load
 | `cpu` | exact | exact | exact | exact |
 | `gpu` | abs 1e-5 (= identical printed value) | atol 1e-6 | abs 1e-4 (print resolution) | exact |
 | `fsdp` | rel 1e-3 per step, RMSE 1e-3 | atol 1e-4 | abs 1e-3 | exact |
+| `fedavg` | rel 3.5e-2 per step, RMSE 5.1e-2; eval abs 5.7e-2 | atol 3.5e-3 | abs 1e-3 | exact |
 | `feature` | rel 1e-2, RMSE 1e-2 (placeholder) | atol 1e-2 | abs 1e-2 | rel 1 % |
 
 Sync iterations and versions, PS round structure, the first batch and checkpoint names are exact in
@@ -149,7 +152,17 @@ same-seed repeat; details in `validation/p0/goldens/REPORT.md`):
 | `cpu` | Q1: 59 steps, 6 evals, 5 checkpoints all identical (every tensor max\|d\| 0) | exact | unchanged |
 | `gpu` | Q2, Q3, Q4 on one card: every step, eval and checkpoint tensor identical (max\|d\| 0) | margin for later refs, not noise | unchanged |
 | `fsdp` | E1 (GPT-2 124M, FSDP nproc 2, bf16, 191 steps, 2 rounds): step and eval losses identical as printed (4 decimals); state_stats max/min Δ 3.2e-7, sum/abs-sum Δ 9.2e-9 per element | max(10 x spread, plan default) | defaults kept: loss rel 1e-3, RMSE 1e-3, state atol 1e-4; recorded as `_noise_floor_fsdp` in `tolerances.json` |
+| `fedavg` | E4 (3 x GPT-2 124M, bf16, 3 x 719 steps, 3 rounds), two same-code pairs: baseline-harness repeat vs its golden, and the P1 gate run vs that repeat. Step loss max rel 0.01155, RMSE 0.01686; eval max abs 0.0187; state_stats max/min 0.00114, sum/abs-sum 7.1e-6 per element | 3 x the largest same-code spread, everything else as fsdp | loss rel 0.035, RMSE 0.051, eval abs 0.057, state atol 0.0035; recorded as `_noise_floor_fedavg` (with the run directories) in `tolerances.json` |
 | `feature` | - | P2 quantisation error | provisional |
+
+Why E4 and E6 have their own profile (T1.5): they do not reproduce within `fsdp` even at the same code. The
+baseline-harness E4 repeat failed its own golden (24/36: step loss of all three clients, eval loss, state stats).
+Two sources: the PS sums three clients' gradients in arrival order (fp32 addition of three terms is
+order-dependent), and the bf16 clients run Flash Attention's backward, which has no deterministic kernel
+(`use_deterministic_algorithms(..., warn_only=True)` only warns). The first differences show up before the first PS
+sync (iter 205-209, sync at 239) as one bf16 step of the printed loss (9.0 vs 9.0469). A same-code E4 pair under
+`fedavg` passes 36/36; a copy of the gate run with one step loss raised by 0.5 fails it (35/36,
+`validation/p1/t1.5/cmp-fedavg/cmp_E4_perturbed_negative.md`).
 
 The fsdp spread was measured on different card pairs (golden 1,2, repeat 0,1) and is far below the defaults;
 E-tier state is compared through `state_stats.json`, not element-wise, and the losses only to print resolution.
@@ -167,9 +180,9 @@ E-tier state is compared through `state_stats.json`, not element-wise, and the l
 | E1 | GPT-2 124M FSDP, 1 PS + 1 client x nproc 2, 2 rounds x 8 big steps | 2 | fsdp |
 | E2 | Llama-3.2-1B from scratch, 1 PS + 2 clients, 2 rounds x 1 big step, no checkpoints | 2 | fsdp |
 | E3 | GPT-2 124M, 2 PS x 1 client, 3 rounds; check: PS states equal | 2 | fsdp |
-| E4 | GPT-2 124M FedAvg configs, 1 PS + 3 clients, 3 rounds x 20 big steps | 3 | fsdp |
+| E4 | GPT-2 124M FedAvg configs, 1 PS + 3 clients, 3 rounds x 20 big steps | 3 | fedavg |
 | E5 | E1 topology with a kill and restore after round 1, 3 rounds | 2 | fsdp |
-| E6 | E4 + upload to the local stack | 3 | fsdp |
+| E6 | E4 + upload to the local stack (compare with E4 runs: `--scenario-alias E6=E4`) | 3 | fedavg |
 
 Q-tier scenarios share `_q_baby.sh` (shakespear_char.yaml, batch 2, equivalent batch 8, `log_interval 1`,
 eval every 10 iterations on 5 batches); the GPT-2 E-tier scenarios share `_e_gpt2.sh`.
@@ -247,6 +260,33 @@ The Q-tier is bit-reproducible on one card: the gpu profile's margins are never 
 The checkpoint files' sha256 differ between any two runs although every tensor is equal: the pickles embed
 `model_args.out_dir` (the run directory). Compare checkpoints tensor-wise (`compare.py`, `state.py equal`), not by
 file hash; `state_stats.json` keeps the sha only to identify the file.
+
+## Phase gates
+
+### P1 gate (T1.5, 2026-10-09): `refactor-phase1` @ `9a0b5ab`
+
+Candidate `9a0b5abf9d` (P0 harness, T1.0, T1.1b, T1.2, T1.3, T1.4), seed 4096, harness of the same sha
+(E4/E6 re-compared with the `fedavg` profile of this section's commit). Goldens `golden/baseline-harness/<ID>`
+(`e521715a68`); Q5 against `golden/refactor-phase1-t1.4-f5a47f5/Q5` (T1.4 recorded the new `loss_train` count);
+E6 has no baseline golden: recorded at the gate (`golden/refactor-phase1-9a0b5ab/E6`) and compared with the E4
+golden. Candidates in `validation/candidate/refactor-phase1/9a0b5ab/`, cards from `bin/gpu_idle`, every run
+through `bin/heavy`. Duration: meta.json start to end (golden in brackets). Report: `validation/p1/t1.5/`.
+
+| Scenario | Profile | Cards | Duration s | Comparator | Scenario check | Result |
+|---|---|---|---|---|---|---|
+| Q1 | cpu | 1 | 23 (23) | 15/15 | - | pass |
+| Q2 | gpu | 1 | 27 (26) | 27/27 | - | pass |
+| Q3 | gpu | 1 | 29 (25) | 27/27 | 2 PSs x 2 all-reduce rounds, client models equal | pass |
+| Q4 | gpu | 1 | 41 (36) | 33/33 | victim restored at v1 == PS model, 3 rounds | pass |
+| Q5 | gpu | 1 | 28 (25) | 28/28 | 2020 points, 16 types, both workers | pass |
+| E1 | fsdp | 0,1 | 98 (96) | 13/13 | - | pass |
+| E2 | fsdp | 0,1 | 286 (284) | 13/13 | - | pass |
+| E3 | fsdp | 0,1 | 252 (183) | 27/27 | 2 PSs x 3 all-reduce rounds, client models equal at 3 versions | pass |
+| E4 | fedavg | 0,1,3 | 297 (301) | 36/36 (fsdp: 25/36, within the same-code spread) | - | pass |
+| E5 | fsdp | 0,1 | 157 (164) | 18/18 | victim restored at v1 == PS model, 3 rounds | pass |
+| E6 | fedavg, vs E4 golden (`--scenario-alias E6=E4`) | 0,1,3 | 302 | 37/37 | 32442 points, 16 types (all contract types incl. `loss_train`), 3 workers | pass |
+
+The gate runs are the Phase-1 goldens: `validation/golden/phase1-done/{Q1..Q5,E1..E6}` (copies, README there).
 
 ## Seed overlay and nondeterminism
 
