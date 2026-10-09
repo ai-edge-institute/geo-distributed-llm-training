@@ -197,9 +197,13 @@ gdlt_launch_client() {
     CUR[$r]=$name
 }
 
-# gdlt_tree <pid>: the pid and all its descendants (depth first). torchrun starts every worker rank with
-# start_new_session=True, so the ranks are neither in the client's process group nor in its session.
-gdlt_tree() { local c; echo "$1"; for c in $(ps -o pid= --ppid "$1" 2>/dev/null); do gdlt_tree "$c"; done; }
+# gdlt_tree <pid>: the pid and all its descendants, from one `ps` snapshot (a ps call per process delayed the
+# Q4 kill by about 0.4 s). torchrun starts every worker rank with start_new_session=True, so the ranks are
+# neither in the client's process group nor in its session.
+gdlt_tree() {
+    ps -e -o pid=,ppid= 2>/dev/null | awk -v root="$1" '{ kids[$2] = kids[$2] " " $1 }
+        END { q[1] = root; n = 1; for (i = 1; i <= n; i++) { p = q[i]; print p; k = split(kids[p], a, " "); for (j = 1; j <= k; j++) q[++n] = a[j] } }'
+}
 
 # gdlt_stop <name> [signal]: signal the process, its group and every descendant (and their groups),
 # wait up to 20 s, then SIGKILL whatever is left. The tree is taken before signalling, because killed
