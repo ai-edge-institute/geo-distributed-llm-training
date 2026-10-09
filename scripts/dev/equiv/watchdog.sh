@@ -7,6 +7,7 @@ OUT=$1
 # shellcheck disable=SC1091
 source "$OUT/run.env"
 GRACE=900
+tree() { local c; echo "$1"; for c in $(ps -o pid= --ppid "$1" 2>/dev/null); do tree "$c"; done; }
 log() { echo "[watchdog $(date -u +%H:%M:%S)] $*"; }
 log "armed (budget $BUDGET s + grace $GRACE s after the driver starts)"
 while [[ ! -f "$OUT/.driver_started" ]]; do
@@ -22,7 +23,8 @@ while [[ ! -f "$OUT/run.exit" ]]; do
             [[ -f "$f" ]] || continue
             pid=$(cat "$f")
             [[ "$pid" =~ ^[0-9]+$ ]] || continue
-            kill -s KILL -- "-$pid" 2>/dev/null || kill -s KILL "$pid" 2>/dev/null || true
+            # the pid, its descendants (torchrun ranks run in their own sessions) and their groups
+            for p in $(tree "$pid"); do kill -s KILL -- "-$p" 2>/dev/null || kill -s KILL "$p" 2>/dev/null || true; done
             log "killed $(basename "$f" .pid) ($pid)"
         done
         exit 0
