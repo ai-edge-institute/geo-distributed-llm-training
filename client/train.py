@@ -732,6 +732,9 @@ def main():
     if os.environ.get("GDLT_DETERMINISTIC") == "1":  # equivalence runs only (scripts/dev/equiv)
         assert os.environ.get("CUBLAS_WORKSPACE_CONFIG") == ":4096:8", "GDLT_DETERMINISTIC=1 needs CUBLAS_WORKSPACE_CONFIG=:4096:8"
         torch.use_deterministic_algorithms(True, warn_only=True)
+        # math SDPA only: the memory-efficient (and flash) attention backward is nondeterministic
+        torch.backends.cuda.enable_mem_efficient_sdp(False)
+        torch.backends.cuda.enable_flash_sdp(False)
 
     # Initialize DataLoader
     if args.restore_from_failure:
