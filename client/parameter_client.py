@@ -109,13 +109,19 @@ class ParameterClient:
 
     # ==================== Original LoRA Methods ====================
     
-    def send_gradients(self, grads, big_steps, model_version):
-        """Send gradients to parameter server (LoRA method)."""
+    def send_gradients(self, grads, big_steps, model_version, names=None):
+        """Send pseudo-gradients to the parameter server (LoRA / hybrid LoRA).
+
+        names[i] is the parameter name of grads[i]; the PS applies each delta to the
+        parameter of that name.
+        """
         data = {
             'grads': grads,
             'big_steps': big_steps,
             'model_version': model_version
         }
+        if names is not None:
+            data['names'] = list(names)
         
         serialized, size_mb = self._serialize_and_send_chunked(data, "gradients")
 

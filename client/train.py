@@ -497,21 +497,36 @@ def handle_parameter_synchronization(
     t_send = time.time()
     
     if adaptation_method.lower() in ('lora', 'hybrid_lora'):
-        # LoRA synchronization logic (unchanged); hybrid LoRA syncs the same way,
-        # i.e. the parameters of the current phase (requires_grad=True)
-        grads = [p.grad for p in raw_model.parameters() if p.requires_grad and p.grad is not None]
-        data_sent = parameter_client.send_gradients(grads, big_steps_since_last_sync, model_version)
+        # Pseudo-gradient synchronization (as on main and vis-hybrid-lora): for every
+        # parameter that currently has requires_grad (LoRA: the adapters and the QA head;
+        # hybrid LoRA: the parameters of the current phase) send
+        #   delta = global_sync_model.param - local.param
+        # where global_sync_model is the CPU copy of the state after the last sync. The PS
+        # averages the deltas of all workers and applies them to its copy (SGD, lr 1.0),
+        # i.e. the new global value is the mean of the workers' local values. Parameters
+        # without requires_grad stay local.
+        global_params = dict(global_sync_model.named_parameters())
+        names, grads = [], []
+        for name, param in raw_model.named_parameters():
+            if param.requires_grad:
+                names.append(name)
+                grads.append(
+                    global_params[name].data.detach().clone() - param.data.detach().to("cpu")
+                )
+        data_sent = parameter_client.send_gradients(
+            grads, big_steps_since_last_sync, model_version, names=names
+        )
         t_recv = time.time()
         updated_params, new_version, data_received = parameter_client.get_updated_parameters()
         t_done = time.time()
-        
+
+        # Copy the synchronized parameters into the local model and into global_sync_model
+        synced = set(names)
         for name, param in raw_model.named_parameters():
-            if name in updated_params and param.requires_grad:
+            if name in synced and name in updated_params:
                 param.data.copy_(updated_params[name].to(param.device))
-        
-        if dist_training:
-            global_sync_model.load_state_dict(updated_params)
-        
+                global_params[name].data.copy_(updated_params[name].to(global_params[name].device))
+
         model_version = new_version
 
     elif adaptation_method.lower() == 'ravan':

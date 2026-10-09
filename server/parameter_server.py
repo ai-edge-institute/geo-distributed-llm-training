@@ -136,7 +136,14 @@ class RavanParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             data, size_mb = self._deserialize_chunked_data(request_iterator)
             
             with self.lock:
-                self.accumulated_gradients.append(data['grads'])
+                # one {parameter name: pseudo-gradient} dict per worker
+                if 'names' in data:
+                    self.accumulated_gradients.append(dict(zip(data['names'], data['grads'])))
+                else:
+                    raise ValueError(
+                        "gradient payload without 'names': this PS needs the client to send "
+                        "the parameter name of every pseudo-gradient"
+                    )
                 self.gradient_versions.append(data['model_version'])
                 self.total_data_received += size_mb
                 
@@ -185,27 +192,32 @@ class RavanParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         
         self.logger.info("Aggregating LoRA gradients...")
         
-        # Simple gradient averaging
-        num_gradients = len(self.accumulated_gradients[0])
-        aggregated_grads = []
-        
-        for i in range(num_gradients):
-            grad_list = [grads[i] for grads in self.accumulated_gradients if grads[i] is not None]
-            if grad_list:
-                avg_grad = torch.stack(grad_list).mean(dim=0)
-                aggregated_grads.append(avg_grad)
+        # Average the pseudo-gradients (global - local) of every parameter over the
+        # workers that sent it and apply them with SGD, lr 1.0, as the pretraining PS
+        # does: the new global value is the mean of the workers' local values.
+        names = []
+        for grads in self.accumulated_gradients:
+            names.extend(n for n in grads if n not in names)
+
+        applied = 0
+        missing = []
+        for name in names:
+            grad_list = [grads[name].float() for grads in self.accumulated_gradients if grads.get(name) is not None]
+            if not grad_list:
+                continue
+            avg_grad = torch.stack(grad_list).mean(dim=0)
+            if self.global_model_state is not None and name in self.global_model_state:
+                target = self.global_model_state[name]
+                target -= avg_grad.to(target.dtype)
+                applied += 1
             else:
-                aggregated_grads.append(None)
-        
-        if self.global_model_state is not None:
-            param_names = list(self.global_model_state.keys())
-            lr = 0.01  
-            
-            for i, grad in enumerate(aggregated_grads):
-                if grad is not None and i < len(param_names):
-                    param_name = param_names[i]
-                    if param_name in self.global_model_state:
-                        self.global_model_state[param_name] -= lr * grad
+                missing.append(name)
+        self.logger.info(
+            f"Applied averaged pseudo-gradients to {applied} parameters "
+            f"from {len(self.accumulated_gradients)} workers"
+        )
+        if missing:
+            self.logger.warning(f"{len(missing)} parameters not in the global state, ignored: {missing[:5]}")
         
         self.accumulated_gradients.clear()
         self.gradient_versions.clear()
