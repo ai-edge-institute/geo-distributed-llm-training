@@ -32,7 +32,7 @@ from client.parameter_client import ParameterClient
 
 from client.utils.training_utils import get_lr, setup_distributed_training
 
-from client.utils.config import TrainingConfig, RANDOM_SEED, ModelTypeEnum, resolve_run_paths
+from client.utils.config import TrainingConfig, RANDOM_SEED, ModelTypeEnum, TaskTypeEnum, resolve_run_paths
 
 from client.utils.metric_utils import FluxdbExporter
 
@@ -85,18 +85,17 @@ def log_gpu_utilization(logger, fstats: FluxdbExporter | None, device_index, int
         time.sleep(interval_sec)
 
 def create_task(config: TrainingConfig, *, logger, dist_training, master_process, device) -> BaseTask:
-    """Pick the task. TrainingConfig has no task_type field yet, so this is always pretraining until P3."""
-    task_type = getattr(config, "task_type", "pretrain")
-    if task_type == "pretrain":
+    """Pick the task from the YAML key `task_type` (default `pretrain`)."""
+    if config.task_type == TaskTypeEnum.pretrain:
         return PretrainTask(
             logger=logger,
             dist_training=dist_training,
             master_process=master_process,
             device=device,
         )
-    if task_type == "finetune":
+    if config.task_type == TaskTypeEnum.finetune:
         raise NotImplementedError("task_type 'finetune' is not implemented yet (P3)")
-    raise ValueError(f"Unknown task_type: {task_type}")
+    raise ValueError(f"Unknown task_type: {config.task_type}")
 
 class ProgramArguments(BaseSettings):
     config: str = Field(..., description="Path to the YAML configuration file.")
@@ -175,7 +174,7 @@ def main():
     # Create loggers
     logger = create_logger(config, dist_local_rank)
 
-    # Task dispatch (pretraining only until P3)
+    # Task dispatch on config.task_type (finetuning raises NotImplementedError until P3)
     task = create_task(
         config,
         logger=logger,

@@ -23,6 +23,10 @@ class InitFromEnum(str, Enum):
     gpt2 = "gpt2"
     llama = "llama"
 
+class TaskTypeEnum(str, Enum):
+    pretrain = "pretrain"
+    finetune = "finetune"
+
 class ModelTypeEnum(str, Enum):
     gpt2 = "gpt2"
     llama_1b = "llama_1b"
@@ -56,6 +60,7 @@ class RunPaths:
 
 
 class TrainingConfig(BaseModel):
+    task_type: TaskTypeEnum = Field(TaskTypeEnum.pretrain, description="Task type: pretrain or finetune")
     init_from: InitFromEnum = Field(InitFromEnum.scratch, description="Where to init from")
     run_name: Optional[str] = Field(
         None,
