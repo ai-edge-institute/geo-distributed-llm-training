@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""checks.py <check> <run-dir> [options] - scenario-specific assertions; writes <run-dir>/check.json.
+
+  multi_ps   <run> --rounds N            every PS ran N rounds, each with an all-reduce; PS>0 got the
+                                         initial model from PS0; the clients of different PSs hold
+                                         identical models for every version both checkpointed
+  recovery   <run> --rounds N --victim R the victim client was killed after round 1 and relaunched with
+                                         --restore_from_failure; its restored model equals the model the
+                                         other clients (or its own first incarnation) loaded at the same
+                                         version; the PS ran N rounds with all workers and no outdated
+                                         gradients; the run reached round N
+  telemetry  <run> --clients N [--allow-missing t1,t2]
+                                         points per `type` and per client in the scratch bucket during the
+                                         run; all contract-v1 types (except the allowed ones) for every client
+
+check.json: {"pass": bool, "message": str, "values": {..., "compare": {...}}}; compare.py requires the
+"compare" values of golden and candidate to be equal.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+import datetime as dt
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+V1_TYPES = ["data_received_tot", "data_sent_tot", "epoch_curr", "epoch_tot", "gpu_util", "loss_eval", "loss_train",
+            "lr_curr", "mem_curr", "mem_peak", "mem_resv", "mem_resv_max", "rtt_avg_ms", "rtt_latest_ms", "step_curr", "step_tot"]
+TIME_DEPENDENT = {"gpu_util"}   # reported by a 1 s polling thread
+
+
+def arg(argv, name, default=None, cast=str):
+    return cast(argv[argv.index(name) + 1]) if name in argv else default
+
+
+def write(run, ok, msg, values):
+    with open(os.path.join(run, "check.json"), "w") as f:
+        json.dump({"pass": bool(ok), "message": msg, "values": values}, f, indent=1)
+    print(f"check: {'PASS' if ok else 'FAIL'} - {msg}")
+    return 0 if ok else 1
+
+
+def trace(run):
+    clients, ps = {}, {}
+    for name in os.listdir(os.path.join(run, "trace")):
+        m = re.match(r"client(\d+)\.jsonl$", name)
+        if m:
+            clients[int(m.group(1))] = [json.loads(l) for l in open(os.path.join(run, "trace", name)) if l.strip()]
+        m = re.match(r"ps(\d+)\.json$", name)
+        if m:
+            ps[int(m.group(1))] = json.load(open(os.path.join(run, "trace", name)))
+    return clients, ps
+
+
+def sync_ckpts(run, label):
+    """{version: [ref]} of the sync checkpoints of one client; a ref is a file path when the file was kept
+    (Q-tier, --keep-state) and "stats:<key>" otherwise (state_stats.json entry)."""
+    out = {}
+    pat = re.compile(r"sync-model_version-(\d+)-iter-(\d+)-epoch-(\d+)\.pt$")
+    d = os.path.join(run, "state", label)
+    if os.path.isdir(d):
+        for n in sorted(os.listdir(d)):
+            m = pat.match(n)
+            if m:
+                out.setdefault(int(m.group(1)), []).append(os.path.join(d, n))
+    if not out:
+        sp = os.path.join(run, "state", "state_stats.json")
+        if os.path.exists(sp):
+            for key in sorted(json.load(open(sp))):
+                lab, _, n = key.partition("/")
+                m = pat.match(n)
+                if lab == label and m:
+                    out.setdefault(int(m.group(1)), []).append("stats:" + key)
+    return out
+
+
+_STATS = {}
+
+
+def model_diff(a, b):
+    """max |d| over the model tensors (files), or over sum/abs_sum/max/min of the model tensors (stats)."""
+    if not a.startswith("stats:") and not b.startswith("stats:"):
+        import state as st
+        return st.max_abs_diff(a, b, part="model")
+    run = a.split("/state/")[0] if not a.startswith("stats:") else None
+    if "stats" not in _STATS:
+        _STATS["stats"] = json.load(open(os.path.join(_STATS["run"], "state", "state_stats.json")))
+    st_all = _STATS["stats"]
+    def entry(ref):
+        if ref.startswith("stats:"):
+            return st_all[ref[6:]]["tensors"]
+        lab = os.path.basename(os.path.dirname(ref))
+        return st_all[f"{lab}/{os.path.basename(ref)}"]["tensors"]
+    ta = {k: v for k, v in entry(a).items() if k.startswith("model/")}
+    tb = {k: v for k, v in entry(b).items() if k.startswith("model/")}
+    if set(ta) != set(tb) or not ta:
+        return float("inf"), "tensor names differ or no model tensors in the stats"
+    worst, where = 0.0, None
+    for k in ta:
+        for f in ("sum", "abs_sum", "max", "min"):
+            d = abs(ta[k][f] - tb[k][f])
+            if where is None or d > worst:
+                worst, where = d, f"{k}.{f} (stats)"
+    del run
+    return worst, where
+
+
+def multi_ps(run, argv):
+    rounds = arg(argv, "--rounds", 2, int)
+    clients, ps = trace(run)
+    probs, vals = [], {"rounds": {}, "model_diffs": {}}
+    for k, p in sorted(ps.items()):
+        rr = p["rounds"]
+        vals["rounds"][f"ps{k}"] = [(x["mode"], x["allreduced"]) for x in rr]
+        if len(rr) != rounds:
+            probs.append(f"ps{k}: {len(rr)} rounds, expected {rounds}")
+        if any(x["mode"] != "allreduce" or not x["allreduced"] for x in rr):
+            probs.append(f"ps{k}: a round without all-reduce")
+        if k > 0 and not p["init"].get("from_ps0"):
+            probs.append(f"ps{k}: initial model not received from PS0")
+    if len(ps) < 2:
+        probs.append(f"only {len(ps)} PS trace(s)")
+    per_client = {r: sync_ckpts(run, f"client{r}") for r in clients}
+    ranks = sorted(per_client)
+    compared = 0
+    for v in sorted(set.intersection(*(set(per_client[r]) for r in ranks)) if ranks else []):
+        base = per_client[ranks[0]][v][0]
+        for r in ranks[1:]:
+            d, where = model_diff(base, per_client[r][v][0])
+            vals["model_diffs"][f"v{v} client{ranks[0]}-client{r}"] = d
+            compared += 1
+            if d != 0.0:
+                probs.append(f"version {v}: client{ranks[0]} and client{r} models differ (max |d| {d:.3g} at {where})")
+    if compared == 0:
+        probs.append("no common sync checkpoint version to compare the PS states")
+    vals["compare"] = {"rounds": vals["rounds"]}
+    return write(run, not probs, "; ".join(probs) or f"{len(ps)} PSs x {rounds} all-reduce rounds; client models equal at {compared} version(s)", vals)
+
+
+def recovery(run, argv):
+    rounds = arg(argv, "--rounds", 3, int)
+    victim = arg(argv, "--victim", 1, int)
+    clients, ps = trace(run)
+    probs, vals = [], {}
+    drv = json.load(open(os.path.join(run, "driver.json"))) if os.path.exists(os.path.join(run, "driver.json")) else {}
+    vals["exit"] = drv.get("exit", {})
+    if f"client{victim}-r1" not in drv.get("final_clients", {}).values():
+        probs.append(f"client{victim} was not relaunched")
+    ev = clients.get(victim, [])
+    first = [e for e in ev if e.get("inc", 0) == 0]
+    second = [e for e in ev if e.get("inc", 0) == 1]
+    s1 = [e for e in first if e["kind"] == "sync"]
+    restore = [e for e in second if e["kind"] == "restore"]
+    s2 = [e for e in second if e["kind"] == "sync"]
+    vals["victim_syncs"] = [len(s1), len(s2)]
+    vals["restored_version"] = restore[0]["version"] if restore else None
+    if len(s1) < 1:
+        probs.append("victim did not complete round 1 before the kill")
+    if not restore:
+        probs.append("relaunched victim did not restore from the PS")
+    total_rounds = 0
+    for k, p in sorted(ps.items()):
+        rr = p["rounds"]
+        total_rounds = max(total_rounds, len(rr))
+        workers = [x["aggregated_workers"] for x in rr]
+        vals[f"ps{k}_workers"] = workers
+        vals[f"ps{k}_restored"] = p.get("restored", [])
+        if len(rr) != rounds:
+            probs.append(f"ps{k}: {len(rr)} rounds, expected {rounds}")
+        expect = sum(1 for e in clients if e % len(ps) == k)
+        if any(w != expect for w in workers):
+            probs.append(f"ps{k}: aggregated workers {workers}, expected {expect} each round")
+        if p.get("outdated"):
+            probs.append(f"ps{k}: outdated gradients {p['outdated']}")
+        if len(p.get("restored", [])) != 1:
+            probs.append(f"ps{k}: {len(p.get('restored', []))} restored-worker sends, expected 1")
+    if restore and s1 and restore[0]["version"] != 1:
+        probs.append(f"restored version {restore[0]['version']}, expected 1 (kill after round 1)")
+    # restored state == PS latest: the relaunch's version-v checkpoint equals what another client
+    # (or the victim's first incarnation) loaded from the PS at version v
+    v = restore[0]["version"] if restore else None
+    mine = sync_ckpts(run, f"client{victim}-r1").get(v, [])
+    refs = []
+    for r in clients:
+        if r != victim:
+            refs += sync_ckpts(run, f"client{r}").get(v, [])
+    refs += sync_ckpts(run, f"client{victim}").get(v, [])
+    if v is not None and mine and refs:
+        d, where = model_diff(mine[0], refs[0])
+        vals["restored_vs_ps_model_max_abs_diff"] = d
+        vals["restored_compared_with"] = os.path.relpath(refs[0], run)
+        if d != 0.0:
+            probs.append(f"restored model differs from the PS model of version {v} (max |d| {d:.3g} at {where})")
+    elif v is not None:
+        probs.append(f"no checkpoints of version {v} to compare the restored model (relaunch {len(mine)}, others {len(refs)})")
+    if total_rounds < rounds:
+        probs.append(f"training reached round {total_rounds}, expected {rounds}")
+    vals["compare"] = {"victim_syncs": vals["victim_syncs"], "restored_version": vals["restored_version"],
+                       **{k: vals[k] for k in vals if k.endswith("_workers")}}
+    return write(run, not probs, "; ".join(probs) or
+                 f"victim client{victim} killed after round 1, restored version {v}, restored model == PS model, {total_rounds} rounds", vals)
+
+
+def telemetry(run, argv):
+    n = arg(argv, "--clients", 1, int)
+    allow_missing = set(filter(None, arg(argv, "--allow-missing", "").split(",")))
+    drv = json.load(open(os.path.join(run, "driver.json")))
+    start = drv["driver_start"]
+    end = dt.datetime.strptime(drv["driver_end"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+    stop = (end + dt.timedelta(seconds=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    p = subprocess.run([sys.executable, os.path.join(HERE, "influx_tool.py"), "count", "--start", start, "--stop", stop],
+                       capture_output=True, text=True, timeout=300)
+    if p.returncode != 0:
+        return write(run, False, f"influx count failed: {p.stderr.strip()[:200]}", {})
+    res = json.loads(p.stdout)
+    probs = []
+    missing = [t for t in V1_TYPES if t not in res["types"]]
+    res["missing_types"] = missing
+    res["allowed_missing"] = sorted(allow_missing)
+    if [t for t in missing if t not in allow_missing]:
+        probs.append(f"types missing: {[t for t in missing if t not in allow_missing]}")
+    want = {f"Worker {r}" for r in range(n)}
+    if not want <= set(res["clients"]):
+        probs.append(f"clients {sorted(res['clients'])}, expected {sorted(want)}")
+    for t in V1_TYPES:
+        if t in allow_missing:
+            continue
+        for c in sorted(want):
+            if f"{t}|{c}" not in res["by"]:
+                probs.append(f"no {t} points for {c}")
+                break
+    res["compare"] = {k: v for k, v in res["by"].items() if k.split("|")[0] not in TIME_DEPENDENT}
+    note = f"; missing (allowed): {missing}" if missing else ""
+    return write(run, not probs, "; ".join(probs[:4]) or
+                 f"{sum(res['types'].values())} points, {len(res['types'])} types, clients {sorted(res['clients'])}{note}", res)
+
+
+def main(argv):
+    if len(argv) < 3:
+        sys.exit(__doc__)
+    run = os.path.abspath(argv[2])
+    _STATS["run"] = run
+    fn = {"multi_ps": multi_ps, "recovery": recovery, "telemetry": telemetry}.get(argv[1])
+    if fn is None:
+        sys.exit(__doc__)
+    sys.exit(fn(run, argv[3:]))
+
+
+if __name__ == "__main__":
+    main(sys.argv)
