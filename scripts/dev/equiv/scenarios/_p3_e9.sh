@@ -1,16 +1,30 @@
 # shellcheck shell=bash
-# Shared settings of the P3 gate scenarios E9a/E9b (sourced; not a scenario itself): Llama-3.2-1B finetuning,
-# text generation (ft/textgen_llama1b_owt.yaml), 1 PS (CPU) + 2 clients, one card each, batch 8 x 1024 tokens,
-# equivalent batch 32 (4 micro-steps per big step), sync every 10 big steps (40 iterations), 2 rounds.
-# First goldens, declared as new behaviour (LLaMA finetuning did not run on the finetuning lineage). gpu profile,
-# E tier: the sync checkpoints (about 5 GB each) are reduced to state_stats.json. Modular CLI only.
+# Shared settings of the P3 gate scenarios E9a/E9b (sourced; not a scenario itself): Llama-3.2-1B finetuning from the
+# Hugging Face weights, text generation on tiny-shakespeare tokenised with the Llama tokenizer
+# ($GDLT_V/p3/data/shakespeare_llama, uint32, made by scripts/dev/equiv/prepare_shakespeare_llama.py; there is no
+# LLaMA-tokenised SQuAD), 1 PS (CPU) + 2 clients, one card each under torchrun --nproc_per_node=1 (FSDP, bf16 mixed
+# precision), batch 8 x 256 tokens, equivalent batch 32 (4 micro-steps per big step), sync every 12 big steps
+# (48 iterations), 2 rounds (96 iterations). First goldens, declared as new behaviour. gpu profile, E tier
+# (state_stats.json of the sync checkpoints, about 5 GB each). Modular CLI only.
 source "$(dirname "${BASH_SOURCE[0]}")/_p3_ft.sh"
+: "${GDLT_DATA_SHAKESPEARE_LLAMA:=$GDLT_V/p3/data/shakespeare_llama}"
 SCN_TIER=E
 SCN_GPUS=2
 SCN_CLIENTS=2
-SCN_SYNC_INTERVAL=10
+SCN_NPROC=1
+SCN_SYNC_INTERVAL=12
 SCN_ROUNDS=2
 SCN_BUDGET=3600
-SCN_CONFIG=$P3_SCN_DIR/ft/textgen_llama1b_owt.yaml
+SCN_CONFIG=$P3_SCN_DIR/ft/textgen_llama1b_shakespeare.yaml
 SCN_YAML=()
-scn_prepare() { gdlt_link_owt_llama; }
+p3_link_shakespeare_llama() {
+    local f
+    if [[ ! -f "$GDLT_DATA_SHAKESPEARE_LLAMA/train.bin" || ! -f "$GDLT_DATA_SHAKESPEARE_LLAMA/val.bin" ]]; then
+        gdlt_log "building the LLaMA-tokenised shakespeare in $GDLT_DATA_SHAKESPEARE_LLAMA"
+        HF_HOME="$GDLT_HF_HOME" HF_HUB_CACHE="$GDLT_HF_HOME/hub" TRANSFORMERS_CACHE="$GDLT_HF_HOME/hub" \
+            CUDA_VISIBLE_DEVICES="" "$GDLT_P/bin/heavy" "$GDLT_PY" -I "$P3_SCN_DIR/../prepare_shakespeare_llama.py" \
+            "$GDLT_DATA_SHAKESPEARE/input.txt" "$GDLT_DATA_SHAKESPEARE_LLAMA" || return 1
+    fi
+    for f in train.bin val.bin; do gdlt_link "$GDLT_DATA_SHAKESPEARE_LLAMA/$f" "$WT/client/data/shakespeare_llama/$f"; done
+}
+scn_prepare() { p3_link_shakespeare_llama; }

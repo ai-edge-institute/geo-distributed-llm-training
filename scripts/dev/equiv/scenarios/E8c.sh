@@ -2,6 +2,7 @@
 # E8c (P3 gate) - hybrid_LoRA on GPT-2 SQuAD question answering; settings in _p3_e8.sh. Check: syncs completed, client 0 logged LoRA and LLM phases.
 source "$(dirname "${BASH_SOURCE[0]}")/_p3_e8.sh"
 P3_METHOD=hybrid_lora
+SCN_NPROC=0   # hybrid LoRA under FSDP raises NotImplementedError: single-process clients
 SCN_NOTE="P3 E8c: hybrid_LoRA QA, GPT-2, full SQuAD, 2 clients on 2 cards"
 SCN_YAML+=(hybrid_lora.lora_phase_iters=5)
 scn_check() {

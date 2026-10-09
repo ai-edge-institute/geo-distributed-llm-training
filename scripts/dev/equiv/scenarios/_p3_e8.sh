@@ -2,8 +2,8 @@
 # Shared settings of the P3 gate scenarios E8a/E8b/E8c (sourced; not a scenario itself): GPT2ForQuestionAnswering
 # from the Hugging Face weights on the full SQuAD v1.1 (87 599 train / 10 570 validation examples, tokenised like
 # client/data/squad/prepare.py by scripts/dev/equiv/prepare_squad_subset_ft.py into $GDLT_V/p3/data/squad_full),
-# 1 PS (CPU) + 2 clients, one card each (plain python, no torchrun), batch 8, equivalent batch 32 (4 micro-steps
-# per big step), sync every 25 big steps (100 iterations), 2 rounds; eval every 100 iterations on 20 batches
+# 1 PS (CPU) + 2 clients, one card each, under torchrun --nproc_per_node=1 (the FSDP + PEFT path, bf16 mixed
+# precision, use_orig_params; E8c overrides to plain python), batch 8, equivalent batch 32 (4 micro-steps per big step), sync every 25 big steps (100 iterations), 2 rounds; eval every 100 iterations on 20 batches
 # (plus the test-accuracy pass over the client's half of the validation split). gpu profile, E tier
 # (state_stats.json of the sync checkpoints). Modular CLI only (refactor-phase2 after the merge with main).
 source "$(dirname "${BASH_SOURCE[0]}")/_p3_ft.sh"
@@ -11,6 +11,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/_p3_ft.sh"
 SCN_TIER=E
 SCN_GPUS=2
 SCN_CLIENTS=2
+SCN_NPROC=1
 SCN_SYNC_INTERVAL=25
 SCN_ROUNDS=2
 SCN_BUDGET=2400

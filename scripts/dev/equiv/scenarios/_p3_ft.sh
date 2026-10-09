@@ -127,8 +127,11 @@ scn_client_cmd() {
     k=$(gdlt_ps_of "$r")
     (( SCN_SAVE_ON_SYNC )) && extra+=" --save_on_sync"
     if p3_new_cli; then
+        local pre="$GDLT_PY -m $(gdlt_client_module)"
+        # SCN_NPROC > 0: torchrun (FSDP path of the finetuning task)
+        (( SCN_NPROC > 0 )) && pre="$GDLT_PY -m torch.distributed.run --standalone --nproc_per_node=$SCN_NPROC -m $(gdlt_client_module)"
         gdlt_supports runs_root && extra+=" --runs_root $wd/runs"
-        echo "$GDLT_PY -m $(gdlt_client_module) --config $wd/config.yaml --rpc_master_addr localhost --rpc_master_port ${PS_PORTS[$k]} --rpc_worker_rank $(gdlt_rank_on_ps "$r") --rpc_num_workers $(gdlt_workers_on_ps "$k")$extra --sync_mode sync --sync_interval $SCN_SYNC_INTERVAL --max_sync_rounds $SCN_ROUNDS$(gdlt_seed_flags) $SCN_CLIENT_ARGS $*"
+        echo "$pre --config $wd/config.yaml --rpc_master_addr localhost --rpc_master_port ${PS_PORTS[$k]} --rpc_worker_rank $(gdlt_rank_on_ps "$r") --rpc_num_workers $(gdlt_workers_on_ps "$k")$extra --sync_mode sync --sync_interval $SCN_SYNC_INTERVAL --max_sync_rounds $SCN_ROUNDS$(gdlt_seed_flags) $SCN_CLIENT_ARGS $*"
         return
     fi
     if p3_ref_has_sync_mode; then

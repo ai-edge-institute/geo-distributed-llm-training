@@ -99,6 +99,8 @@ def estimate_loss(model, eval_iters, config, val_dataloader, dist_training, qa_m
         if rank == 0:
             inner_pbar = tqdm(range(eval_iters), colour="green", desc="Validation Epoch")
 
+        qa = config.finetune_task == FinetuneTaskEnum.question_answering and qa_metrics is not None
+        qa_sums = torch.zeros(3, dtype=torch.float64, device=config.device)  # em, f1, examples
         with torch.no_grad():
             for batch_idx, batch in tqdm(enumerate(val_dataloader)):
                 if batch_idx >= eval_iters:
@@ -106,7 +108,10 @@ def estimate_loss(model, eval_iters, config, val_dataloader, dist_training, qa_m
                 assert device_type == "cuda", "Distributed training should be done on GPU"
 
                 batch = batch_to(batch, config.device, non_blocking=True)
-                loss, _ = model_loss(model, batch, config)
+                loss, outputs = model_loss(model, batch, config)
+                if qa:
+                    b_em, b_f1, b_n = qa_span_metrics(outputs, batch)
+                    qa_sums += torch.tensor([b_em, b_f1, b_n], dtype=torch.float64, device=config.device)
                 losses[0] += loss.item()
                 losses[1] += 1
 
@@ -115,6 +120,12 @@ def estimate_loss(model, eval_iters, config, val_dataloader, dist_training, qa_m
 
         dist.all_reduce(losses, op=dist.ReduceOp.SUM)
         val_loss = losses[0] / losses[1]
+        if qa:
+            # the FSDP ranks of one client see the same validation batches; the sums are averaged over ranks
+            dist.all_reduce(qa_sums, op=dist.ReduceOp.SUM)
+            em_sum, f1_sum, n_qa = qa_sums.tolist()
+            qa_metrics["exact_match"] = 100.0 * em_sum / max(n_qa, 1)
+            qa_metrics["f1"] = 100.0 * f1_sum / max(n_qa, 1)
         if rank == 0:
             inner_pbar.close()
             print(f"Validation Loss: {val_loss:.4f}")
