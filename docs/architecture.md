@@ -120,3 +120,40 @@ Multi-PS all-reduce is pretraining-only infrastructure: every PS averages full m
 The server accepts `--task_type pretrain|finetune` (default `pretrain`); the multi-PS flags (`--num_ps`,
 `--ps_rank`, `--ps_sync_interval`, `--dist_master_addr`, `--dist_master_port`) are refused with any other
 task type (exit 2, the message names the flags given). Finetuning tasks decide their own aggregation strategy.
+
+## Payload compression (`shared/compression/`)
+
+From the `CommOpt-multi-ps` branch (P2, issue #10). Off by default; with `off` the payloads are the
+`torch.save` dicts of before and nothing in the package runs.
+
+| Flag (client and PS; both sides must agree) | Values |
+|---|---|
+| `--payload_compression` | `off` (default), `quant` (min-max quantisation), `quant_huffman` (quantisation + Huffman coding) |
+| `--quantization_mode` | `minmax_uint16` (default), `minmax_uint8` |
+
+What is compressed: the per-round gradient upload (`ParameterClient.send_gradients` -> `ReceiveGradients`)
+and the updated-parameter download (`SendUpdatedParameters` -> `ParameterClient.get_updated_parameters`).
+The initial model, the restore path (`GetLatestModelState`) and the multi-PS all-reduce are not.
+
+```
+shared/compression/
+  compression.py     PayloadCodec (encode/decode of gradients and of the model state), CompressionStats, skew_factor
+  quantization.py    min-max uint8/uint16 of one flat float32 vector (all gradients, or the whole state)
+  huffman_coding.py  Huffman tree/codes/encode/decode (numpy; no bitarray), tree serialisation
+```
+
+- Quantisation uses one min/max over the whole payload: the dequantised error of every element is at most
+  half a step, `(max - min) / (2^b - 1) / 2`. The arithmetic is the branch's, unchanged.
+- The wire format is the branch's `np.savez` archive (same keys and order), so archives are interchangeable
+  with `CommOpt-multi-ps`; the Huffman bytes equal the branch's `bitarray` output (checked by
+  `scripts/dev/compression_selftest.py` against a reference implementation).
+- Hooks: `ParameterClient` owns a `PayloadCodec` (`_serialize_gradients`, `_load_parameters` /
+  `_unpack_parameters`) and keeps the last `CompressionStats` (`last_send_stats`, `last_receive_stats`);
+  `SyncManager.sync` logs one line per direction. The PS logs one line per decode and per send.
+  The branch's stdout prints in the hot path are gone.
+- `--use_low_precision` (bf16 payloads) cannot be combined with compression (the client refuses at start).
+- Changed from the branch: `--payload_compression` takes a mode instead of being a switch, and
+  `--huffman_coding` is folded into `quant_huffman`; the decoded `big_steps` / versions are Python ints.
+
+Validation: Q1-Q5 with the default are unchanged; scenario Q6 (Q2 with `quant`/`minmax_uint16`) is compared with
+a golden recorded from `CommOpt-multi-ps` + seed overlay (`golden-commopt`), see `docs/validation.md`.
