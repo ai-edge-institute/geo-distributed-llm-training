@@ -78,8 +78,10 @@ on a single process (no `torchrun`) the loss is not divided by the accumulation 
 called with the GPT-2 signature only.
 
 Changed in T1.4 (declared fixes of baseline defects):
-- the step loss is converted to a Python float on both paths (`loss.item()`, times the accumulation steps
-  under FSDP); before, a single-process client kept a tensor and the exporter dropped every `loss_train` point;
+- the exporter gets the step loss as a Python float on both paths (`float(lossf)`); before, a single-process
+  client passed the loss tensor and the exporter dropped every `loss_train` point. The single-process step line
+  still formats the tensor, so the CUDA allocator sees the same tensor lifetimes and the logged memory figures
+  stay the same;
 - `device: cpu` runs without a visible GPU: the CPU loaders are built like the CUDA ones (same worker count,
   so the same data order, and `eval_batch_size`) without pinned memory, `persistent_workers` only with
   workers; the CUDA memory statistics of the step line are zeros and the peak reset is skipped when no GPU
