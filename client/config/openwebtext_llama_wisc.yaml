@@ -1,0 +1,13 @@
+# Wisconsin site of the 2025 compression experiment (scripts/pretrain/sites/run_wisc.sh): openwebtext_llama.yaml
+# with batch size 1. Outputs go to --runs_root/run_name (the site-specific absolute paths of the branch are dropped).
+batch_size: 1
+dataset: openwebtext_llama
+
+run_name: 'openwebtext_llama_wisc'
+max_checkpoints: 5
+max_sync_checkpoints: 2000
+eval_interval: 2000
+
+model:
+  name: llama_1b
+  block_size: 1024
