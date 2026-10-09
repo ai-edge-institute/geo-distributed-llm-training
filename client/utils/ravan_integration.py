@@ -404,8 +404,22 @@ def apply_ravan_to_model(model, config: RavanConfig):
     
     # Track which modules were replaced
     replaced_modules = []
-    
+
+    # Target names may be full module paths (the QA path passes the output of
+    # get_gpt2_target_modules) or PEFT-style suffixes such as 'attn.c_attn' (the
+    # text-generation path). Expand a name that is not a full path to every module
+    # whose path ends with '.<name>', in model order, as PEFT does.
+    module_names = [name for name, _ in model.named_modules()]
+    resolved_targets = []
     for target_module_name in config.target_modules:
+        if target_module_name in module_names:
+            resolved_targets.append(target_module_name)
+        else:
+            resolved_targets.extend(
+                name for name in module_names if name.endswith("." + target_module_name)
+            )
+
+    for target_module_name in resolved_targets:
         try:
             parent, target, target_name = _get_submodules(model, target_module_name)
             
