@@ -193,6 +193,10 @@ E-tier state is compared through `state_stats.json`, not element-wise, and the l
 | Q10 | P3: hybrid LoRA text generation (`lora_phase_iters 5`), 10 x 2; check: LoRA / LLM phase lines | 1 | gpu |
 | E8a/E8b/E8c | P3 gate: LoRA / RAVAN (torchrun nproc 1, FSDP + PEFT) / hybrid LoRA (single process), GPT2ForQuestionAnswering on the full SQuAD v1.1, 1 PS + 2 clients (one card each), equivalent batch 32, 25 big steps x 2 rounds (`_p3_e8.sh`) | 2 | gpu |
 | E9a/E9b | P3 gate: Llama-3.2-1B-Instruct weights (`hf_model_id`), LoRA (torchrun nproc 1) / RAVAN (single process), text generation on tiny-shakespeare with Llama tokens, 1 PS + 2 clients (one card each), 12 big steps x 2 rounds (`_p3_e9.sh`) | 2 | gpu |
+| X1 | P4 negative test (check only): the Q8 LoRA client and the finetuning PS with `--payload_compression quant` must be refused (client `ValueError`, PS argparse exit 2); a finetuning PS without the flag listens as positive control (`_x_neg.sh`) | 1 | - (check) |
+| X2 | P4 negative test (check only): finetuning PS command lines with multi-PS flags (`--ps_rank/--num_ps/--ps_sync_interval/--dist_master_*`, for lora, ravan, hybrid_lora) must be refused (exit 2) | 0 | - (check) |
+| X3 | P4 fault recovery on the finetuning paradigm: E8a (LoRA QA, FSDP nproc 1) with 3 rounds, client 1 killed after round 1 and relaunched with `--restore_from_failure`; check `checks.py recovery --ps-restore-log no` (the finetuning PS does not log restore sends) | 2 | gpu |
+| X4 | P4 smoke (no golden): E2 (Llama-3.2-1B from scratch, FSDP nproc 1) with 2 PSs x 1 client, all-reduce every round, 2 rounds, no checkpoints; check `checks.py multi_ps --no-state` | 2 | - (check) |
 
 Q-tier scenarios share `_q_baby.sh` (shakespear_char.yaml, batch 2, equivalent batch 8, `log_interval 1`,
 eval every 10 iterations on 5 batches); the GPT-2 E-tier scenarios share `_e_gpt2.sh`.
@@ -363,6 +367,91 @@ every repeat passes the gpu profile with max |Δ| 0 (E8: 26/26, E9: 20/20). E8a/
 path (torchrun nproc 1, bf16, use_orig_params); RAVAN on LLaMA under FSDP is deferred (E9b single process). Record:
 `validation/p3/3b/GATE.md`.
 
+### P4 gate (issue #13, 2026-10-09): `main` @ `a1eed26` (tag `refactor-merged`)
+
+E10: every scenario once at the merged sha, from a fresh detached worktree (harness of the same sha; X1-X4 from this
+branch via `--scenario-dir`), seed 4096, cards from `bin/gpu_idle` (re-checked before every launch), every run through
+`bin/heavy`, scenario budgets, E-tier `state_stats.json` only; each run against the latest golden of its paradigm.
+Candidates `validation/candidate/main/a1eed26/`; record `validation/p4/GATE.md`, full comparator rows
+`validation/p4/REPORT.md`. Duration: meta.json start to end. All 30 runs exit 0; 23 comparisons, all pass.
+
+| Run | Profile | Golden (ref) | Cards | Duration s | Comparator | Scenario check | Result |
+|---|---|---|---|---|---|---|---|
+| Q1 | cpu | `phase2-done/Q1` (P2 gate run at fd3edcf) | 0 | 23 | 15/15 | - | pass |
+| Q2 | gpu | `phase2-done/Q2` | 0 | 27 | 27/27 | - | pass |
+| Q3 | gpu | `phase2-done/Q3` | 0 | 31 | 27/27 | 2 PSs x 2 all-reduce rounds; client models equal at 2 versions | pass |
+| Q4 | gpu | `phase2-done/Q4` | 0 | 40 | 33/33 | victim client1 killed after round 1, restored v1 == PS model, 3 rounds | pass |
+| Q5 | gpu | `phase2-done/Q5` | 0 | 27 | 28/28 | 2020 points, 16 types, both workers | pass |
+| Q6 | feature | `golden-commopt/Q6` (59d495d) | 0 | 27 | 27/27 | - | pass |
+| Q5c | check only | - | 0 | 27 | - | 2584 points, 22 types (v1 + 6 compression types), both workers | pass |
+| Q1c | check only (CPU) | - | none | 33 | - | run exit 0 | pass |
+| Q8 | gpu | `refactor-phase2-bef64c4/Q8` | 0 | 61 | 26/26 | 2 syncs per client, val f1/em lines | pass |
+| Q8b | gpu | `refactor-phase2-bef64c4/Q8b` | 0 | 50 | 20/20 | 2 syncs per client | pass |
+| Q9 | gpu | `p3a-pre-port-harness-98e3742/Q9` | 0 | 89 | 24/24 | 4 syncs per client | pass |
+| Q10 | gpu | `refactor-phase2-bef64c4/Q10` | 0 | 78 | 20/20 | 2 syncs per client, LoRA / LLM phase lines | pass |
+| L1 | check only | - | 0 | 192 | - | run exit 0, step lines, 2 syncs | pass |
+| X1 | check only | - | 0 | 76 | - | 2 probes refused with the expected message; control PS listened, received nothing | pass |
+| X2 | check only (CPU) | - | none | 14 | - | 3 probes refused with the expected message; control PS listened, received nothing | pass |
+| E1 | fsdp | `phase2-done/E1` | 0,1 | 95 | 13/13 | - | pass |
+| E2 | fsdp | `phase1-done/E2` (9a0b5ab) | 0,2 | 299 | 13/13 | - | pass |
+| E3 | fsdp | `phase2-done/E3` | 0,2 | 179 | 27/27 | 2 PSs x 3 all-reduce rounds; client models equal at 3 versions | pass |
+| E5 | fsdp | `phase1-done/E5` (9a0b5ab) | 0,3 | 150 | 18/18 | victim client0 killed after round 1, restored v1 == PS model, 3 rounds | pass |
+| E7 | fsdp | `phase2-done/E7` | 0,3 | 97 | 13/13 | - | pass |
+| E8a | gpu | `refactor-phase2-af3367d/E8a` | 0,3 | 123 | 26/26 | 2 syncs per client, val f1/em | pass |
+| E8b | gpu | `refactor-phase2-af3367d/E8b` | 0,3 | 223 | 26/26 | 2 syncs per client | pass |
+| E8c | gpu | `refactor-phase2-af3367d/E8c` | 0,3 | 164 | 26/26 | 2 syncs per client | pass |
+| E9a | gpu | `refactor-phase2-af3367d/E9a` | 0,3 | 292 | 20/20 | 2 syncs per client | pass |
+| E9b | gpu | `refactor-phase2-af3367d/E9b` | 0,3 | 312 | 20/20 | 2 syncs per client | pass |
+| X3 | gpu (first golden) | - | 0,3 | 185 | - | victim client1 killed after round 1 (iter 102), restored v1 (479.28 MB), restored model == client0's v1 model (state_stats max \|d\| 0), 3 PS rounds x 2 workers | pass |
+| X3-repeat | gpu | the X3 run above | 0,3 | 184 | 32/32 | same as X3 | pass |
+| X4 | check only (smoke) | - | 2,3 | 298 | - | 2 PSs x 2 all-reduce rounds; both clients 2 syncs; no state compared | pass |
+| E4 | fedavg | `phase2-done/E4` | 0,1,2 (3-card window, no fallback) | 300 | 36/36 | - | pass |
+| E6 | fedavg | `phase1-done/E6` (9a0b5ab) | 0,1,2 (no fallback) | 587 | 37/37 | 32449 points, 16 types, 3 workers | pass |
+
+Rows with max |Δ| > 0 (every other comparator row is 0; all within tolerance):
+
+| Run | Largest rows | Tolerance |
+|---|---|---|
+| E1 | parameter samples 1e-4 (print resolution); state_stats 9.46e-07 | abs 1e-3; atol 1e-4 |
+| E2 | step loss 0.0008 (client0), 0.0007 (client1) | rel 1e-3 / RMSE 1e-3 |
+| E3 | eval loss 0.0032 (both clients, loss about 9: rel 3.5e-4); state_stats 1.06e-05 | rel 1e-3; atol 1e-4 |
+| E5 | parameter samples 1e-4; state_stats 5.29e-07 | abs 1e-3; atol 1e-4 |
+| E7 | eval loss 0.0016 (rel about 1.7e-4); parameter samples 1e-4; state_stats 3.6e-07 | rel 1e-3; abs 1e-3; atol 1e-4 |
+| E4 | step loss 0.0937 / 0.0937 / 0.0469 (one bf16 quantum at loss 7-9) | fedavg rel 0.035 / RMSE 0.051 |
+| E6 | step loss 0.141 (client0), 0.0937 (clients 1, 2) | fedavg rel 0.035 / RMSE 0.051 |
+
+All Q-tier runs, E8a-E9b and the X3 repeat: every row max |Δ| 0 (bit-identical losses, syncs, PS rounds and state).
+
+RFC matrix (RFC #2 §5; issue #13 P4.2/P4.3):
+
+| # | Model | Adaptation | Task | FSDP | Multi-PS | Scenario(s) | Result |
+|---|---|---|---|---|---|---|---|
+| 1 | GPT-2 baby | none (pretraining) | text generation | no | no | Q1 (cpu), Q2, Q5 (telemetry), Q6 (compression); Q1c on CPU only; Q5c compression telemetry | pass (Q1c, Q5c: check only, pass) |
+| 2 | GPT-2 baby | none | text generation | no | yes (2 PS) | Q3 | pass |
+| 3 | GPT-2 124M | none | text generation | yes (nproc 2) | no | E1; E7 (+ payload compression) | pass |
+| 4 | GPT-2 124M | none | text generation | yes (nproc 1 per client) | yes (2 PS) | E3 | pass |
+| 5 | GPT-2 124M | none, FedAvg (3 clients) | text generation | yes (nproc 1) | no | E4; E6 (+ telemetry) | pass (fedavg) |
+| 6 | Fault recovery, pretraining | none | text generation | no / yes | no | Q4 / E5 | pass / pass |
+| 7 | Llama-3.2-1B | none | text generation | yes (nproc 1) | no | E2; L1 (single process) | pass (L1: check only, pass) |
+| 8 | Llama-3.2-1B | none | text generation | yes (nproc 1) | yes (2 PS) | X4 | smoke, no golden: pass (2 PSs x 2 all-reduce rounds, both clients 2 syncs, PS1 initial model from PS0; no state) |
+| 9 | GPT-2 (HF weights) | LoRA | text generation | no | no | Q8b | pass |
+| 10 | GPT-2 (HF weights) | LoRA | text generation | yes | no | - | not run: no scenario; the FSDP LoRA path runs in E8a (QA) and E9a (text generation, Llama) |
+| 11 | GPT2ForQuestionAnswering | LoRA | QA (SQuAD) | no / yes (nproc 1) | no | Q8 / E8a | pass / pass |
+| 12 | GPT-2 (HF weights) | RAVAN | text generation | no | no | Q9 | pass |
+| 13 | GPT2ForQuestionAnswering | RAVAN | QA | yes (nproc 1) | no | E8b | pass |
+| 14 | GPT-2 (HF weights) | hybrid LoRA | text generation | no | no | Q10 | pass |
+| 15 | GPT2ForQuestionAnswering | hybrid LoRA | QA | no | no | E8c | pass |
+| 16 | GPT-2 | hybrid LoRA | any | yes | - | - | **deferred**: hybrid LoRA under FSDP raises NotImplementedError (P3b) |
+| 17 | Llama-3.2-1B(-Instruct weights) | LoRA | text generation | yes (nproc 1) | no | E9a | pass |
+| 18 | Llama-3.2-1B(-Instruct weights) | RAVAN | text generation | no | no | E9b | pass |
+| 19 | Llama-3.2-1B | RAVAN | text generation | yes | - | - | **deferred**: torch 2.5 FSDP (use_orig_params, bf16) fails on RAVAN's trainable tied embedding (`attempting to assign a gradient with dtype BFloat16 to a tensor with dtype float`, P3b GATE) |
+| 20 | GPT-2 / Llama | LoRA, RAVAN, hybrid LoRA | any | any | yes | X2 (refusal) | **deferred**: multi-PS all-reduce is pretraining-only (T1.4); RAVAN / LoRA with multi-PS needs an all-reduce over the adapter state. The refusal is tested: X2 pass |
+| 21 | GPT-2 | LoRA + payload compression | QA | no | no | X1 (refusal) | **deferred**: v1 sends named pseudo-gradients and RAVAN states uncompressed (RFC P4.3 smoke not possible). The refusal is tested: X1 pass |
+| 22 | Fault recovery, finetuning | LoRA | QA | yes (nproc 1) | no | X3 (+ same-seed repeat) | pass; first golden (repeat vs golden 32/32, max \|Δ\| 0) |
+
+The gate runs are the post-merge goldens: `validation/golden/refactor-merged/<run>` (copies, README there); X3 is the
+first finetuning fault-recovery golden, X4 a smoke run without golden.
+
 ### P5 telemetry contract v2 (issue #14, 2026-10-09): `refactor-phase5-telemetry` @ `a7a05c3`
 
 Candidates `validation/candidate/refactor-phase5-telemetry/a7a05c3/<ID>`, seed 4096, cards from `bin/gpu_idle`.
@@ -452,6 +541,24 @@ Other sources of nondeterminism on `main`, and how the harness handles them:
 | `shakespeare_llama` | `scripts/dev/equiv/prepare_shakespeare_llama.py input.txt <dir>` (tiny-shakespeare, Llama-3.2-1B tokenizer, uint32), `validation/p3/data/shakespeare_llama` | E9 |
 | `squad_full` | `scripts/dev/equiv/prepare_squad_subset_ft.py <dir> 87599 10570` (all of SQuAD v1.1, tokenised like `client/data/squad/prepare.py`), `validation/p3/data/squad_full` | E8 |
 | `squad_subset` | `scripts/dev/equiv/prepare_squad_subset.py --root <repo>` from the cached `datasets--squad` (2000 train / 200 val, seed 4096) | P3 (Q8, E8) |
+
+## CI (GitHub Actions)
+
+`.github/workflows/ci.yml` runs on every push and pull request, two jobs of at most ten minutes each on a hosted
+runner without a GPU. Every step is a script under `scripts/ci/` and runs the same way locally.
+
+| Job | Step | Script |
+|---|---|---|
+| `checks` | `bash -n` on every tracked `*.sh` and every tracked file with a bash/sh shebang | `scripts/ci/check_scripts.sh` |
+| `checks` | history hygiene scan over all fetched refs (`fetch-depth: 0`) | `scripts/ci/repo_hygiene.sh` |
+| `checks` | gRPC stubs: install the grpcio-tools version the committed stubs name (`GRPC_GENERATED_VERSION`, today 1.66.0 with protobuf 5.27.2 headers), regenerate into a temporary directory with the command of `compile_grpc.sh`, diff | `scripts/ci/proto_stubs.sh` |
+| `q1c-cpu` | torch 2.5.1+cpu and `scripts/ci/requirements-cpu.txt`; prepare shakespeare_char and check its hashes; run Q1c (`--scenario-dir scripts/ci/scenarios --ref .`) with a pass-through `bin/heavy` under a private harness root; compare with `tests/golden/Q1c` under the `cpu` profile with `--no-state` | `scripts/ci/q1c_cpu.sh` |
+
+`scripts/ci/scenarios/Q1c.sh` is Q1c (3 rounds of 5 big steps, 59 steps) plus pinned CPU numerics, so that a
+golden recorded on an AVX-512 host reproduces on an AVX2-only runner: two threads, `ATEN_CPU_CAPABILITY=avx2`,
+`MKL_CBWR=AVX2`, `ONEDNN_MAX_CPU_ISA=AVX2`. The golden (`tests/golden/Q1c`, its README holds the provenance) keeps
+the traces, `meta.json` and `summary.md`, not the checkpoints. The step losses, evaluations, syncs, PS rounds,
+parameter samples, first batch and checkpoint names are compared exactly.
 
 ## Other tools
 

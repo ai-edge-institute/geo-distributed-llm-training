@@ -4,11 +4,16 @@
   multi_ps   <run> --rounds N            every PS ran N rounds, each with an all-reduce; PS>0 got the
                                          initial model from PS0; the clients of different PSs hold
                                          identical models for every version both checkpointed
+             [--no-state]                no checkpoints (smoke): skip the model comparison and require instead
+                                         that every client logged N syncs
   recovery   <run> --rounds N --victim R the victim client was killed after round 1 and relaunched with
                                          --restore_from_failure; its restored model equals the model the
                                          other clients (or its own first incarnation) loaded at the same
                                          version; the PS ran N rounds with all workers and no outdated
                                          gradients; the run reached round N
+             [--ps-restore-log no]       the PS does not log restore sends (finetuning PS): the restore is
+                                         taken from the client trace only (default: exactly one PS send)
+             [--extra-problems "a; b"]   problems found by the scenario itself, reported with the others
   telemetry  <run> --clients N [--allow-missing t1,t2] [--require t3,t4] [--ps-require t5] [--no-ps]
              [--legacy pretraining|finetuning] [--task pretrain|finetune] [--method none|lora|...]
                                          contract v2 (docs/telemetry.md): points of the run's tag (<run>/run_tag)
@@ -123,6 +128,7 @@ def model_diff(a, b):
 
 def multi_ps(run, argv):
     rounds = arg(argv, "--rounds", 2, int)
+    no_state = "--no-state" in argv
     clients, ps = trace(run)
     probs, vals = [], {"rounds": {}, "model_diffs": {}}
     for k, p in sorted(ps.items()):
@@ -136,6 +142,15 @@ def multi_ps(run, argv):
             probs.append(f"ps{k}: initial model not received from PS0")
     if len(ps) < 2:
         probs.append(f"only {len(ps)} PS trace(s)")
+    if no_state:
+        syncs = {f"client{r}": sum(1 for e in ev if e["kind"] == "sync") for r, ev in sorted(clients.items())}
+        vals["syncs"] = syncs
+        if len(clients) < 2:
+            probs.append(f"only {len(clients)} client trace(s)")
+        probs += [f"{c}: {n} syncs, expected {rounds}" for c, n in syncs.items() if n != rounds]
+        vals["compare"] = {"rounds": vals["rounds"], "syncs": syncs}
+        return write(run, not probs, "; ".join(probs) or
+                     f"{len(ps)} PSs x {rounds} all-reduce rounds; every client {rounds} syncs (no state compared)", vals)
     per_client = {r: sync_ckpts(run, f"client{r}") for r in clients}
     ranks = sorted(per_client)
     compared = 0
@@ -156,8 +171,11 @@ def multi_ps(run, argv):
 def recovery(run, argv):
     rounds = arg(argv, "--rounds", 3, int)
     victim = arg(argv, "--victim", 1, int)
+    ps_restore_log = arg(argv, "--ps-restore-log", "yes") != "no"
+    extra = arg(argv, "--extra-problems", "")
     clients, ps = trace(run)
     probs, vals = [], {}
+    probs += [x.strip() for x in extra.split(";") if x.strip()]
     drv = json.load(open(os.path.join(run, "driver.json"))) if os.path.exists(os.path.join(run, "driver.json")) else {}
     vals["exit"] = drv.get("exit", {})
     if f"client{victim}-r1" not in drv.get("final_clients", {}).values():
@@ -188,7 +206,7 @@ def recovery(run, argv):
             probs.append(f"ps{k}: aggregated workers {workers}, expected {expect} each round")
         if p.get("outdated"):
             probs.append(f"ps{k}: outdated gradients {p['outdated']}")
-        if len(p.get("restored", [])) != 1:
+        if ps_restore_log and len(p.get("restored", [])) != 1:
             probs.append(f"ps{k}: {len(p.get('restored', []))} restored-worker sends, expected 1")
     if restore and s1 and restore[0]["version"] != 1:
         probs.append(f"restored version {restore[0]['version']}, expected 1 (kill after round 1)")
