@@ -237,6 +237,19 @@ class FinetuneTask(BaseTask):
         self.param_info = calculate_adaptation_parameters(model, self.method.value)
         return model, checkpoint
 
+    def on_initial_model(self, model):
+        # the received model is on the CPU (the PS loads it there); the finetuning lineage moves it to the
+        # device right away, before the global copy and the parameter print
+        return model.to(self.device)
+
+    def place_model(self, model, device):
+        # Kept from the finetuning lineage: the model is already where build_model / on_initial_model put it,
+        # and it is not moved again. On worker 0 with ravan this leaves the RAVAN A/R/B/scaling parameters on
+        # the CPU (RavanLayer creates them there; its forward copies them to the input's device) until the
+        # first sync moves them (sync_optimizer_with_model_parameters). Moving them earlier changes the R
+        # updates at the 1e-7 level (CPU vs CUDA AdamW); see the P3b report.
+        return model
+
     def describe_model(self, model):
         if self.method in (AdaptationEnum.lora, AdaptationEnum.hybrid_lora):
             model.print_trainable_parameters()

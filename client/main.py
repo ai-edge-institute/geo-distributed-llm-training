@@ -277,6 +277,7 @@ def main():
             )
 
             model.load_state_dict(latest_state)
+            model = task.on_initial_model(model)
             checkpoint = None  # We don't need to load a checkpoint since we got the state from the parameter server
 
             print_color("Model successfully restored from parameter server state")
@@ -291,6 +292,7 @@ def main():
             else:
                 # Receive the initial model from the parameter server
                 model, model_version, data_size = parameter_client.get_initial_model()
+                model = task.on_initial_model(model)
                 print_color(
                     f"Received initial model (version {model_version}, {data_size:.2f} MB) from the parameter server for worker {args.rpc_worker_rank}"
                 )
@@ -331,7 +333,7 @@ def main():
             **task.fsdp_kwargs(config),
         )
     else:
-        model = model.to(device)
+        model = task.place_model(model, device)
 
     # Optimizer must be created after the model is wrapped with FSDP
     device_type = "cuda" if "cuda" in device else "cpu"

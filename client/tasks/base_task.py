@@ -117,6 +117,16 @@ class BaseTask(ABC):
         ``GDLT_DETERMINISTIC=1``); no-op by default."""
         return None
 
+    def on_initial_model(self, model):
+        """Called with the model received from the parameter server (the initial model of workers other
+        than 0, or the state restored with --restore_from_failure); returns the model to train.
+        Default: unchanged (``place_model`` moves it to the device after the FSDP decision)."""
+        return model
+
+    def place_model(self, model, device):
+        """Single process (no FSDP): put the model on the training device before the optimizer is built."""
+        return model.to(device)
+
     def describe_model(self, model):
         """Print the model size after the initial model exchange."""
         print_color("number of parameters: %.2fM" % (model.get_num_params() / 1e6,))
