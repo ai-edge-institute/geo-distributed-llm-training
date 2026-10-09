@@ -93,6 +93,7 @@ def initialize_finetune_model(config, device):
     """
     init_from = config.init_from
     model_config = config.model
+    hf_id = config.hf_model_id or HF_MODEL_IDS[model_config.name]
     model_args = model_config.model_dump()
     checkpoint = None
     if config.finetune_task == FinetuneTaskEnum.text_generation:
@@ -100,8 +101,8 @@ def initialize_finetune_model(config, device):
             from transformers import LlamaConfig
 
             if init_from == InitFromEnum.hf:
-                print_color(f"Initializing from Hugging Face weights: {HF_MODEL_IDS[model_config.name]}", "yellow")
-                model = Llama.from_pretrained(HF_MODEL_IDS[model_config.name])
+                print_color(f"Initializing from Hugging Face weights: {hf_id}", "yellow")
+                model = Llama.from_pretrained(hf_id)
             elif init_from == InitFromEnum.scratch:
                 model = Llama(LlamaConfig.from_pretrained(HF_MODEL_IDS[model_config.name]))
             else:
@@ -157,10 +158,10 @@ def initialize_finetune_model(config, device):
             raise ValueError(f"init_from {init_from.value} is not supported for question answering (use hf)")
         if is_llama(config):
             from transformers import LlamaForQuestionAnswering
-            model = LlamaForQuestionAnswering.from_pretrained(HF_MODEL_IDS[model_config.name])
+            model = LlamaForQuestionAnswering.from_pretrained(hf_id)
         elif model_config.name == ModelTypeEnum.gpt2:
             from transformers import GPT2ForQuestionAnswering
-            model = GPT2ForQuestionAnswering.from_pretrained("gpt2")
+            model = GPT2ForQuestionAnswering.from_pretrained(hf_id)
         else:
             raise ValueError("Unknown model name")
         model.to(device)
@@ -234,6 +235,13 @@ class FinetuneTask(BaseTask):
         model, checkpoint = initialize_finetune_model(config, self.device)
         print_color(f"Using adaptation method: {self.method.value}", "yellow")
         model = setup_adaptation(model, self.adaptation, config)
+        if self.dist_training and self.method == AdaptationEnum.ravan:
+            # FSDP refuses 0-dim parameters: under torchrun the RAVAN scalings are 1-element tensors (same values;
+            # the products s * R broadcast). Single-process runs keep the scalar parameters.
+            for module in model.modules():
+                for name, param in list(module.named_parameters(recurse=False)):
+                    if name.startswith('lora_scaling_') and param.dim() == 0:
+                        setattr(module, name, torch.nn.Parameter(param.data.reshape(1), requires_grad=param.requires_grad))
         self.param_info = calculate_adaptation_parameters(model, self.method.value)
         return model, checkpoint
 
@@ -509,7 +517,7 @@ class FinetuneTask(BaseTask):
                 params = dict(global_sync_model.named_parameters())
                 for name, value in new_state.items():
                     if value is None:
-                        full[name] = torch.ones_like(params[name].data)
+                        full[name] = torch.ones_like(params[name].data)  # scaling reset to 1 (shape of the model's)
                     else:
                         full[name] = value
                 dcp_state_dict.set_model_state_dict(

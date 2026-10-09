@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Shared settings of the P3 gate scenarios E9a/E9b (sourced; not a scenario itself): Llama-3.2-1B finetuning from the
+# Shared settings of the P3 gate scenarios E9a/E9b (sourced; not a scenario itself): Llama-3.2-1B-Instruct finetuning from the
 # Hugging Face weights, text generation on tiny-shakespeare tokenised with the Llama tokenizer
 # ($GDLT_V/p3/data/shakespeare_llama, uint32, made by scripts/dev/equiv/prepare_shakespeare_llama.py; there is no
 # LLaMA-tokenised SQuAD), 1 PS (CPU) + 2 clients, one card each under torchrun --nproc_per_node=1 (FSDP, bf16 mixed

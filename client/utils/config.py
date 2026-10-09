@@ -104,6 +104,9 @@ class TrainingConfig(BaseModel):
         None, description="Finetuning adapter (lora | ravan | hybrid_lora, or a mapping with `method` and settings). "
                           "Unset: the ADAPTATION_METHOD environment variable, else lora")
     hybrid_lora: Optional[HybridLoraConfig] = Field(None, description="Hybrid LoRA phase settings (adaptation hybrid_lora)")
+    hf_model_id: Optional[str] = Field(
+        None, description="Finetuning, init_from hf: Hugging Face model id or local snapshot directory. Default by "
+                          "model.name (gpt2, meta-llama/Llama-3.2-1B, meta-llama/Llama-3.1-8B)")
     init_from: InitFromEnum = Field(InitFromEnum.scratch, description="Where to init from")
     run_name: Optional[str] = Field(
         None,
@@ -164,7 +167,7 @@ class TrainingConfig(BaseModel):
     @model_validator(mode="after")
     def _finetune_keys_need_finetune(self):
         if self.task_type != TaskTypeEnum.finetune:
-            given = [k for k in ("adaptation", "hybrid_lora") if getattr(self, k) is not None]
+            given = [k for k in ("adaptation", "hybrid_lora", "hf_model_id") if getattr(self, k) is not None]
             if given:
                 raise ValueError(f"{', '.join(given)} need task_type: finetune (got task_type: {self.task_type.value})")
         return self
