@@ -36,7 +36,7 @@ scn_defaults() {
     SCN_PS_ARGS=""             # extra PS arguments
     SCN_CLIENT_ARGS=""         # extra client arguments
     SCN_ENV=""                 # extra environment, e.g. "FOO=1 BAR=2" (exported to every process)
-    SCN_DATALOADER_WORKERS=8   # informational: hard-coded in client/train.py of main (recorded in meta.json)
+    SCN_DATALOADER_WORKERS=8   # informational: hard-coded in client/train.py of main, client/tasks/pretrain_task.py from T1.2 (recorded in meta.json)
     SCN_NOTE=""                # one line recorded in meta.json / summary.md
 }
 

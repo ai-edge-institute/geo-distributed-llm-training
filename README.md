@@ -116,7 +116,7 @@ warmup_iters: 100 # not super necessary potentially
 To use, run:
 
 ```bash
-python train.py --config config/shakespear_char.yaml
+python -m client.main --config client/config/shakespear_char.yaml --rpc_master_addr localhost --rpc_worker_rank 0
 ```
 
 ### Reproducible runs (`--seed`, `--deterministic`)
@@ -136,7 +136,7 @@ arguments are a pydantic-settings model, so, as for every other client argument,
 `SEED` and `DETERMINISTIC` are also read as defaults for these two flags.
 
 ```bash
-python -m client.train --config client/config/shakespear_char.yaml --rpc_master_addr localhost \
+python -m client.main --config client/config/shakespear_char.yaml --rpc_master_addr localhost \
     --rpc_worker_rank 0 --seed 4096 --deterministic
 ```
 
@@ -161,9 +161,9 @@ Every client writes its output into one run directory:
 | `--runs_root` | CLI | `runs` | the parent directory: a bare name (relative to the current directory) or an absolute path (`/scratch/exps`) |
 
 ```bash
-python -m client.train --config client/config/shakespear_char.yaml ...                        # runs/shakespear_char/
-python -m client.train --config client/config/shakespear_char.yaml --run_name_suffix dbg ...  # runs/shakespear_char_dbg/
-python -m client.train --config client/config/shakespear_char.yaml --runs_root /tmp/exps ...  # /tmp/exps/shakespear_char/
+python -m client.main --config client/config/shakespear_char.yaml ...                        # runs/shakespear_char/
+python -m client.main --config client/config/shakespear_char.yaml --run_name_suffix dbg ...  # runs/shakespear_char_dbg/
+python -m client.main --config client/config/shakespear_char.yaml --runs_root /tmp/exps ...  # /tmp/exps/shakespear_char/
 ```
 
 Two runs with the same run name share the directory: log files carry the rank and a timestamp, and
