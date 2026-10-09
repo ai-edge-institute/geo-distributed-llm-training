@@ -591,15 +591,14 @@ def main():
             t1 = time.time()
             dt = t1 - t0
             t0 = t1
-            if (iter_num + 1) % config.log_interval == 0 and master_process:
+            if (iter_num + 1) % config.log_interval == 0:
+                # get loss as float on both paths (the telemetry exporter accepts only int/float).
+                # note: this is a CPU-GPU sync point
+                lossf = loss.item()
                 if dist_training:
-                    # get loss as float. note: this is a CPU-GPU sync point
                     # scale up to undo the division above, approximating the true total loss (exact would have been a sum)
-                    lossf = loss.item()
                     lossf *= config.gradient_accumulation_steps
-                else:
-                    lossf = loss
-                
+            if (iter_num + 1) % config.log_interval == 0 and master_process:
                 # Capture the max GPU memory usage
                 reserved_memory = torch.cuda.memory_reserved() / 1024**2  # Memory reserved by PyTorch caching allocator
                 allocated_memory = torch.cuda.memory_allocated() / 1024**2  # Currently allocated memory
@@ -627,14 +626,6 @@ def main():
                     f"| max reserved memory {max_reserved:.2f} MB"
                 )
             elif (iter_num + 1) % config.log_interval == 0:
-                if dist_training:
-                    # get loss as float. note: this is a CPU-GPU sync point
-                    # scale up to undo the division above, approximating the true total loss (exact would have been a sum)
-                    lossf = loss.item()
-                    lossf *= config.gradient_accumulation_steps
-                else:
-                    lossf = loss
-                
                 # Capture the max GPU memory usage
                 reserved_memory = torch.cuda.memory_reserved() / 1024**2  # Memory reserved by PyTorch caching allocator
                 allocated_memory = torch.cuda.memory_allocated() / 1024**2  # Currently allocated memory
