@@ -74,8 +74,11 @@ dataloaders (`task.build_dataloaders`), model (`task.build_model`), FSDP wrap, o
 subclasses, so they serialise like the containers they replace.
 
 Behaviour kept from the original `train.py` on purpose (candidates for later tasks, not changed here):
-on a single process (no `torchrun`) the loss is not divided by the accumulation steps and the model is
-called with the GPT-2 signature only.
+on a single process (no `torchrun`) the loss is not divided by the accumulation steps.
+
+Changed in P2 (declared fix, from vis-main-compression 3f1eae7): on a single process the model was called with
+the GPT-2 signature only, so LLaMA could not train without `torchrun`; the single-process path now dispatches on
+the model type like the `torchrun` path (GPT-2 unchanged).
 
 Changed in T1.4 (declared fixes of baseline defects):
 - the exporter gets the step loss as a Python float on both paths (`float(lossf)`); before, a single-process
@@ -152,6 +155,11 @@ shared/compression/
   `SyncManager.sync` logs one line per direction. The PS logs one line per decode and per send.
   The branch's stdout prints in the hot path are gone.
 - `--use_low_precision` (bf16 payloads) cannot be combined with compression (the client refuses at start).
+- Telemetry (`--enable_stats_upload`, compression on): after the first compressed sync every report carries
+  `comp_time_quant` (s), `comp_time_encode` (s, -1 without Huffman), `comp_payload_sz` (MB), `comp_overhead_pct`,
+  `comp_ratio` (compressed / uncompressed) and `skew_factor` (-1 without Huffman) of the last gradient upload
+  (from vis-main-compression; `FluxdbExporter.set_compression_stats`). With compression off none is written.
+- Site launchers of the 2025 two-PS compression experiment: `scripts/pretrain/sites/` (settings in `sites.env`).
 - Changed from the branch: `--payload_compression` takes a mode instead of being a switch, and
   `--huffman_coding` is folded into `quant_huffman`; the decoded `big_steps` / versions are Python ints.
 

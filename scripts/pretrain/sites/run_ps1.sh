@@ -1,0 +1,20 @@
+#!/bin/bash
+# Parameter server rank 1 of 2 (all-reduce with the other PS over gloo every PS_ALLREDUCE_INTERVAL rounds).
+# 2025 compression experiment (vis-main-compression). Settings from sites.env (see sites.env.example).
+cd "$(dirname "$(readlink -f "$0")")/../../.."   # repo root regardless of the caller's CWD
+if [ -f sites.env ]; then set -a; . ./sites.env; set +a; fi   # site settings: copy of sites.env.example
+
+: "${PS_DIST_MASTER_ADDR:?set PS_DIST_MASTER_ADDR (address of PS rank 0 for the PS group) in sites.env}"
+NUM_WORKERS=${PS1_WORKERS:-1}
+echo "PS rank 1/2, port ${RPC_MASTER_PORT:-4262}, $NUM_WORKERS worker(s), all-reduce every ${PS_ALLREDUCE_INTERVAL:-1} round(s)"
+python -m server.parameter_server \
+    --rpc_master_port "${RPC_MASTER_PORT:-4262}" \
+    --rpc_num_workers "$NUM_WORKERS" \
+    --sync_interval "${PS_SYNC:-1200}" \
+    --ps_rank 1 \
+    --num_ps 2 \
+    --ps_sync_interval "${PS_ALLREDUCE_INTERVAL:-1}" \
+    --dist_master_addr "$PS_DIST_MASTER_ADDR" \
+    --dist_master_port "${PS_DIST_MASTER_PORT:-39500}" \
+    --payload_compression "${SITE_PAYLOAD_COMPRESSION:-quant}" \
+    --quantization_mode "${SITE_QUANTIZATION_MODE:-minmax_uint16}"

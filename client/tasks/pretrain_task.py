@@ -262,19 +262,17 @@ class PretrainTask(BaseTask):
 
     def forward_and_backward(self, model, batch, config, scale):
         X, Y = batch
-        if self.dist_training:
-            if config.model.name == ModelTypeEnum.gpt2:
-                _, loss = model(X, Y)
-            elif config.model.name == ModelTypeEnum.llama_1b or config.model.name == ModelTypeEnum.llama_8b:
-                # For Hugging Face's CausalLM, clone the input IDs to labels as the model internally handles the shift by one operation.
-                Y = X.clone()
-                output = model(input_ids=X, labels=Y)
-                loss = output.loss
-            else:
-                raise ValueError(f"Unknown model type: {config.model.name}")
-        else:
-            # Single process (no torchrun): the GPT-2 call signature only, as in the original train.py.
+        # Same dispatch with and without torchrun (before P2 the single-process path made the GPT-2 call for
+        # every model, which gives no loss for LLaMA)
+        if config.model.name == ModelTypeEnum.gpt2:
             _, loss = model(X, Y)
+        elif config.model.name == ModelTypeEnum.llama_1b or config.model.name == ModelTypeEnum.llama_8b:
+            # For Hugging Face's CausalLM, clone the input IDs to labels as the model internally handles the shift by one operation.
+            Y = X.clone()
+            output = model(input_ids=X, labels=Y)
+            loss = output.loss
+        else:
+            raise ValueError(f"Unknown model type: {config.model.name}")
         if scale is not None:
             loss = (
                 loss / scale

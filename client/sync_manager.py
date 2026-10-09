@@ -120,6 +120,8 @@ class SyncManager:
             round_trip_duration = int((time.time() - round_trip_start_time) *1000)
             fstats = self.fstats
             if fstats:
+                if parameter_client.last_send_stats is not None:
+                    fstats.set_compression_stats(parameter_client.last_send_stats)
                 fstats.rtt_latest = round_trip_duration
                 fstats.rtt_all += fstats.rtt_latest
                 fstats.rtt_counter += 1
