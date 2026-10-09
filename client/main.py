@@ -189,7 +189,7 @@ def main():
 
     fstats: FluxdbExporter | None = None
     if args.enable_stats_upload:
-        fstats = FluxdbExporter()
+        fstats = FluxdbExporter(measurement=task.measurement)
         fstats.this_client_id = args.rpc_worker_rank
         fstats.epoch_tot = config.num_epochs
     
