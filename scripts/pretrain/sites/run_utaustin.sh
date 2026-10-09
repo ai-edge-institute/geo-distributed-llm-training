@@ -1,0 +1,22 @@
+#!/bin/bash
+# UT-Austin client: rank 0 of PS1, telemetry Worker 1, 4 GPUs.
+# 2025 compression experiment (vis-main-compression, tag compression_y2025_v1.0). Hosts and settings come from
+# sites.env (see sites.env.example); environment variables override it.
+cd "$(dirname "$(readlink -f "$0")")/../../.."   # repo root regardless of the caller's CWD
+if [ -f sites.env ]; then set -a; . ./sites.env; set +a; fi   # site settings: copy of sites.env.example
+
+: "${PS1_ADDR:?set PS1_ADDR (parameter-server host) in sites.env}"
+NUM_GPUS=${NUM_GPUS:-4}
+if [ -n "${CUDA_ID:-}" ]; then export CUDA_VISIBLE_DEVICES=$CUDA_ID; fi
+STATS_ARGS=()
+if [ -n "${VIS_INFLUX_URL:-}" ]; then STATS_ARGS=(--enable_stats_upload --stats_upload_rank 1); fi
+
+echo "Client rank 0 -> $PS1_ADDR:${RPC_MASTER_PORT:-4262} ($NUM_GPUS GPUs, telemetry Worker 1)"
+torchrun --standalone --nproc_per_node=$NUM_GPUS -m client.main \
+    --config client/config/openwebtext_llama.yaml \
+    --rpc_worker_rank 0 \
+    --rpc_master_addr "$PS1_ADDR" \
+    --rpc_master_port "${RPC_MASTER_PORT:-4262}" \
+    --payload_compression "${SITE_PAYLOAD_COMPRESSION:-quant}" \
+    --quantization_mode "${SITE_QUANTIZATION_MODE:-minmax_uint16}" \
+    "${STATS_ARGS[@]}"

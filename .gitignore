@@ -213,3 +213,5 @@ venv*/
 results/
 *.pth
 scripts/finetune/sites/.env
+# site settings (copy of sites.env.example)
+sites.env

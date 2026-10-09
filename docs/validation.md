@@ -153,7 +153,7 @@ same-seed repeat; details in `validation/p0/goldens/REPORT.md`):
 | `gpu` | Q2, Q3, Q4 on one card: every step, eval and checkpoint tensor identical (max\|d\| 0) | margin for later refs, not noise | unchanged |
 | `fsdp` | E1 (GPT-2 124M, FSDP nproc 2, bf16, 191 steps, 2 rounds): step and eval losses identical as printed (4 decimals); state_stats max/min Δ 3.2e-7, sum/abs-sum Δ 9.2e-9 per element | max(10 x spread, plan default) | defaults kept: loss rel 1e-3, RMSE 1e-3, state atol 1e-4; recorded as `_noise_floor_fsdp` in `tolerances.json` |
 | `fedavg` | E4 (3 x GPT-2 124M, bf16, 3 x 719 steps, 3 rounds), two same-code pairs: baseline-harness repeat vs its golden, and the P1 gate run vs that repeat. Step loss max rel 0.01155, RMSE 0.01686; eval max abs 0.0187; state_stats max/min 0.00114, sum/abs-sum 7.1e-6 per element | 3 x the largest same-code spread, everything else as fsdp | loss rel 0.035, RMSE 0.051, eval abs 0.057, state atol 0.0035; recorded as `_noise_floor_fedavg` (with the run directories) in `tolerances.json` |
-| `feature` | - | P2 quantisation error | provisional |
+| `feature` | Q6 (quant, minmax_uint16) refactored code vs CommOpt-multi-ps (`golden-commopt`): every loss, sync, PS round and checkpoint tensor identical (also 27/27 under `gpu`); E7 under `fsdp` | P2 quantisation error | provisional values kept (no spread to calibrate on) |
 
 Why E4 and E6 have their own profile (T1.5): they do not reproduce within `fsdp` even at the same code. The
 baseline-harness E4 repeat failed its own golden (24/36: step loss of all three clients, eval loss, state stats).
@@ -177,12 +177,16 @@ E-tier state is compared through `state_stats.json`, not element-wise, and the l
 | Q4 | Q2, client 1 killed after round 1 and restored; check: restored == PS, 3 rounds | 1 | gpu |
 | Q1c | Q1 on CPU only (`device: cpu`, no visible card; refs from T1.4 on) | 0 | cpu |
 | Q5 | Q2 + `--enable_stats_upload` to the local InfluxDB, bucket `gdlt_refactor_test` | 1 | gpu |
+| Q6 | Q2 with `--payload_compression quant --quantization_mode minmax_uint16` on clients and PS; golden from `golden-commopt` (CommOpt-multi-ps + seed overlay, its boolean flags) | 1 | feature |
+| Q5c | Q5 with `--payload_compression quant --quantization_mode minmax_uint16`; check: contract-v1 types plus `comp_time_quant`, `comp_time_encode`, `comp_payload_sz`, `comp_overhead_pct`, `comp_ratio`, `skew_factor` for both clients (`checks.py telemetry --require`) | 1 | feature (check only) |
 | E1 | GPT-2 124M FSDP, 1 PS + 1 client x nproc 2, 2 rounds x 8 big steps | 2 | fsdp |
 | E2 | Llama-3.2-1B from scratch, 1 PS + 2 clients, 2 rounds x 1 big step, no checkpoints | 2 | fsdp |
 | E3 | GPT-2 124M, 2 PS x 1 client, 3 rounds; check: PS states equal | 2 | fsdp |
 | E4 | GPT-2 124M FedAvg configs, 1 PS + 3 clients, 3 rounds x 20 big steps | 3 | fedavg |
 | E5 | E1 topology with a kill and restore after round 1, 3 rounds | 2 | fsdp |
 | E6 | E4 + upload to the local stack (compare with E4 runs: `--scenario-alias E6=E4`) | 3 | fedavg |
+| E7 | E1 topology with `--payload_compression quant --quantization_mode minmax_uint16` on client and PS; golden from `golden-commopt` (flag style picked from the ref) | 2 | fsdp |
+| L1 | smoke test (check only, no golden): Llama-3.2-1B from scratch, 1 PS + 1 client without torchrun, 8 iterations, 2 syncs, no checkpoints | 1 | - |
 
 Q-tier scenarios share `_q_baby.sh` (shakespear_char.yaml, batch 2, equivalent batch 8, `log_interval 1`,
 eval every 10 iterations on 5 batches); the GPT-2 E-tier scenarios share `_e_gpt2.sh`.
@@ -287,6 +291,49 @@ through `bin/heavy`. Duration: meta.json start to end (golden in brackets). Repo
 | E6 | fedavg, vs E4 golden (`--scenario-alias E6=E4`) | 0,1,3 | 302 | 37/37 | 32442 points, 16 types (all contract types incl. `loss_train`), 3 workers | pass |
 
 The gate runs are the Phase-1 goldens: `validation/golden/phase1-done/{Q1..Q5,E1..E6}` (copies, README there).
+
+### P2 gate (2026-10-09): `refactor-phase1b` @ `fd3edcf`
+
+Candidate `fd3edcf9df` = `refactor-phase1b` after PR #26 (vis-main), #27 (CommOpt-multi-ps, `shared/compression`) and
+#28 (vis-main-compression); fresh detached worktree, harness of the same sha, seed 4096, cards from `bin/gpu_idle`,
+every run through `bin/heavy`, scenario budgets, E-tier `state_stats.json` only. Goldens `golden/phase1-done/<ID>`
+(`9a0b5ab`); E7 against `golden/golden-commopt/E7`, recorded first in the gate at `golden-commopt` `59d495d`
+(`CommOpt-multi-ps` + hand-ported seed overlay + equiv-only import guards; it runs the E1 FSDP topology unchanged).
+Candidates in `validation/candidate/refactor-phase1b/fd3edcf/`. Duration: meta.json start to end, including the wait
+for the `heavy` lock (golden in brackets). Report: `validation/p2/GATE.md`, `validation/p2/gate/`.
+
+| Scenario | Profile | Golden | Cards | Duration s | Comparator | Scenario check | Result |
+|---|---|---|---|---|---|---|---|
+| Q1 | cpu | phase1-done | 0 | 64 (23) | 15/15 | - | pass |
+| Q2 | gpu | phase1-done | 1 | 26 (27) | 27/27 | - | pass |
+| Q3 | gpu | phase1-done | 1 | 30 (29) | 27/27 | 2 PSs x 2 all-reduce rounds, client models equal | pass |
+| Q4 | gpu | phase1-done | 1 | 42 (41) | 33/33 | victim restored at v1 == PS model, 3 rounds | pass |
+| Q5 | gpu | phase1-done | 1 | 27 (28) | 28/28 | 2020 points, 16 types, both workers | pass |
+| E1 | fsdp | phase1-done | 0,1 | 93 (98) | 13/13 | - | pass |
+| E3 | fsdp | phase1-done | 0,1 | 181 (252) | 27/27 | 2 PSs x 3 all-reduce rounds, client models equal at 3 versions | pass |
+| E4 | fedavg | phase1-done | 0,1,3 | 429 (297) | 36/36 | - | pass |
+| E7 | fsdp | golden-commopt/E7 | 0,1 | 101 (100) | 13/13 | - | pass |
+
+Rows with max |Δ| > 0 (all others 0): E1 state_stats 3.95e-07; E3 parameter samples 1e-4 (print resolution) and
+state_stats up to 3.07e-06; E7 state_stats 2.01e-07; E4 step loss up to 0.0937 (one bf16 quantum at loss 7-9),
+eval up to 0.0062, state_stats up to 4.23e-04 (within `fedavg`; same kind as the P1 same-code spread). E1, E3 and
+E7 losses are identical as printed.
+
+E7 payloads (golden: the branch's stdout prints; candidate: the `shared/compression` log lines), identical:
+
+| Direction | Payload | Uncompressed | Ratio |
+|---|---|---|---|
+| client -> PS (gradients) | 237.2289 MB | 474.4670 MB | 0.49999 |
+| PS -> client (model state) | 310.9167 MB | 474.4700 MB | 0.655293 |
+
+Tied weights: the PS -> client archive quantises `state_dict()`, in which `lm_head.weight` and `transformer.wte.weight`
+are one tensor; `torch.save` stores it once, the archive twice (a behaviour of CommOpt-multi-ps, kept). Hence 0.655
+instead of about 0.5 for GPT-2 124M (and 0.99 for the baby GPT-2 of Q6).
+
+The gate runs are the Phase-2 goldens: `validation/golden/phase2-done/{Q1..Q5,E1,E3,E4,E7}` (copies, README there);
+E2, E5, E6 were not rerun and keep their `phase1-done` goldens. L1 (single-process LLaMA smoke test) ran at
+`refactor-phase1b` `619061f` (PR #28, same trainer trees as `fd3edcf`): pass, 7 steps, 2 syncs; at `dd34063` (before
+the fix) the client failed at the first step.
 
 ## Seed overlay and nondeterminism
 

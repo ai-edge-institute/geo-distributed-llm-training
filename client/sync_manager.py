@@ -7,9 +7,7 @@ Extracted from ``client/train.py`` (issue #6, T1.2) without behaviour changes:
   all-reduces the readiness with ``MIN`` across the FSDP ranks;
 * the round trip: build the payload (``task.sync_payload``), send it, receive the updated parameters,
   apply them to the local model and to ``global_sync_model`` (``task.apply_sync``), timing and telemetry
-  fields. A ``Gradients`` payload goes through ``send_gradients`` / ``get_updated_parameters`` (with the
-  parameter names when the task gives them), a ``State`` payload through the state RPCs
-  (``send_ravan_state`` / ``get_ravan_update``, issue #12).
+  fields.
 
 ``global_sync_model`` is owned by the entry point and passed in; it is ``None`` on non-master ranks.
 """
@@ -103,6 +101,7 @@ class SyncManager:
             parameter_client = self.parameter_client
             round_trip_start_time = time.time()
             if isinstance(grads, State):
+                # a State (RAVAN) payload goes through the state RPCs, uncompressed
                 data_sent = parameter_client.send_ravan_state(
                     grads, self.big_steps_since_last_sync, self.model_version
                 )
@@ -131,6 +130,8 @@ class SyncManager:
                     f"Sent gradients to parameter server. Data sent: {data_sent:.2f} MB. "
                     f"Total data sent: {parameter_client.total_data_sent:.2f} MB"
                 )
+                if parameter_client.last_send_stats is not None:
+                    self.logger.info(parameter_client.last_send_stats.encode_line("gradients"))
                 updated_params, new_version, data_received = (
                     parameter_client.get_updated_parameters()
                 )
@@ -138,9 +139,13 @@ class SyncManager:
                     f"Received updated parameters from parameter server. Data received: {data_received:.2f} MB. "
                     f"Total data received: {parameter_client.total_data_received:.2f} MB"
                 )
+                if parameter_client.last_receive_stats is not None:
+                    self.logger.info(parameter_client.last_receive_stats.decode_line("parameters"))
             round_trip_duration = int((time.time() - round_trip_start_time) *1000)
             fstats = self.fstats
             if fstats:
+                if parameter_client.last_send_stats is not None:
+                    fstats.set_compression_stats(parameter_client.last_send_stats)
                 fstats.rtt_latest = round_trip_duration
                 fstats.rtt_all += fstats.rtt_latest
                 fstats.rtt_counter += 1

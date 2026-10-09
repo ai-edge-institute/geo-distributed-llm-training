@@ -63,6 +63,15 @@ class FluxdbExporter:
         self.mem_resv = 0.0
         self.mem_resv_max = 0.0
         self.gpu_util = 0                   # GPU utilization
+
+        # metrics: payload compression (--payload_compression quant | quant_huffman), of the last gradient
+        # upload; None = compression off, nothing is reported
+        self.comp_time_quant = None         # quantisation time, s
+        self.comp_time_encode = None        # Huffman encoding time, s (-1 without Huffman coding)
+        self.comp_payload_sz = None         # compressed payload, MB
+        self.comp_overhead_pct = None       # share of the payload that is metadata (shapes, min/max, tree), %
+        self.comp_ratio = None              # compressed / uncompressed payload size
+        self.skew_factor = None             # skew of the quantised values (-1 without Huffman coding)
         
         # metrics: evaluation of question-answering finetuning (None = not reported)
         self.f1_val = None
@@ -90,6 +99,15 @@ class FluxdbExporter:
                     print(f"Error while converting point to line protocol: {e}")
         self.write_api.write(bucket=self.bucket, org=self.org, record=points)
     
+    def set_compression_stats(self, stats) -> None:
+        """Take the fields of a shared.compression.CompressionStats (the last gradient upload)."""
+        self.comp_time_quant = stats.time_quant
+        self.comp_time_encode = stats.time_encode
+        self.comp_payload_sz = stats.payload_mb
+        self.comp_overhead_pct = stats.overhead_pct
+        self.comp_ratio = stats.ratio
+        self.skew_factor = stats.skew
+
     def report_gpu_utilization(self, value: int | float  | None) -> None:
         if value is None:
             return
@@ -127,6 +145,11 @@ class FluxdbExporter:
 
         points.append(self._base_point("data_received_tot").field("value", float(self.data_received_tot)))
         points.append(self._base_point("data_sent_tot").field("value", float(self.data_sent_tot)))
+
+        if self.comp_ratio is not None:
+            for name in ("comp_time_quant", "comp_time_encode", "comp_payload_sz", "comp_overhead_pct",
+                         "comp_ratio", "skew_factor"):
+                points.append(self._base_point(name).field("value", float(getattr(self, name))))
 
         self._write_points(points)
         

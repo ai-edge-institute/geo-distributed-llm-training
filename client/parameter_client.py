@@ -9,8 +9,11 @@ import shared.grpc_parameter_server.parameter_server_pb2 as parameter_server_pb2
 import shared.grpc_parameter_server.parameter_server_pb2_grpc as parameter_server_pb2_grpc
 import io
 
+from shared.compression import PayloadCodec
+
 class ParameterClient:
-    def __init__(self, grpc_address, grpc_port, global_rank, use_low_precision=False):
+    def __init__(self, grpc_address, grpc_port, global_rank, use_low_precision=False,
+                 payload_compression="off", quantization_mode="minmax_uint16"):
         self.grpc_address = grpc_address
         self.grpc_port = grpc_port
         self.global_rank = global_rank
@@ -18,6 +21,12 @@ class ParameterClient:
         self.channel = None
         self.use_low_precision = use_low_precision
         self.dtype = torch.bfloat16 if use_low_precision else torch.float32
+        # Payload compression of the per-round exchange (shared/compression; "off" = the torch.save payloads)
+        self.codec = PayloadCodec(payload_compression, quantization_mode)
+        if self.codec.enabled and use_low_precision:
+            raise ValueError("--payload_compression quantises float32 payloads; it cannot be combined with --use_low_precision")
+        self.last_send_stats = None     # CompressionStats of the last send_gradients (None when off)
+        self.last_receive_stats = None  # CompressionStats of the last get_updated_parameters (None when off)
 
         self.total_data_sent = 0
         self.total_data_received = 0
@@ -45,25 +54,30 @@ class ParameterClient:
     def close(self):
         self.channel.close()
 
-    def send_gradients(self, grads, big_steps, model_version, names=None):
-        """Send pseudo-gradients. ``names`` (finetuning) gives the parameter name of every tensor; the
-        payload then carries them under ``'names'`` and the finetuning PS applies each delta by name."""
+    def _serialize_gradients(self, grads, big_steps, model_version, names=None):
+        if self.codec.enabled:
+            if names is not None:
+                raise ValueError("--payload_compression is not supported for named (finetuning) gradients")
+            buffer, self.last_send_stats = self.codec.encode_gradients(grads, big_steps, model_version, self.dtype)
+            return buffer, buffer.getvalue()
         payload = {
             'grads': [g.to(self.dtype) for g in grads],
             'big_steps': big_steps,
             'model_version': model_version
         }
         if names is not None:
+            # finetuning: the parameter name of every tensor; the finetuning PS applies each delta by name
             payload['names'] = list(names)
+        buffer = io.BytesIO()
+        torch.save(payload, buffer)
+        return buffer, buffer.getvalue()
+
+    def send_gradients(self, grads, big_steps, model_version, names=None):
         if self.tracer:
             with self.tracer.start_as_current_span("serialize_local_model_to_buffer"):
-                buffer = io.BytesIO()
-                torch.save(payload, buffer)
-                serialized_grads = buffer.getvalue()
+                buffer, serialized_grads = self._serialize_gradients(grads, big_steps, model_version, names)
         else:
-            buffer = io.BytesIO()
-            torch.save(payload, buffer)
-            serialized_grads = buffer.getvalue()
+            buffer, serialized_grads = self._serialize_gradients(grads, big_steps, model_version, names)
         
         def grad_generator():
             for i in range(0, len(serialized_grads), GRPC_CHUNK_SIZE):
@@ -96,6 +110,21 @@ class ParameterClient:
 
         return data_size
 
+    def _load_parameters(self, buffer):
+        """Parse a SendUpdatedParameters payload (buffer seeked to 0); _unpack_parameters finishes it."""
+        if self.codec.enabled:
+            return buffer   # decoded in _unpack_parameters, after the notification (as on CommOpt-multi-ps)
+        return torch.load(buffer, weights_only=False)
+
+    def _unpack_parameters(self, data):
+        """(updated_params, version) from what _load_parameters returned."""
+        if self.codec.enabled:
+            updated_params, version, self.last_receive_stats = self.codec.decode_state(data, self.dtype)
+            return updated_params, version
+        # Convert parameters back to float32
+        updated_params = {k: v.float() for k, v in data['model_state'].items()}
+        return updated_params, data['version']
+
     def get_updated_parameters(self):
         for attempt in range(MAX_RETRY_ATTEMPTS):
             try:
@@ -107,7 +136,7 @@ class ParameterClient:
                     
                     with self.tracer.start_as_current_span("deserialize_buffer_to_local_model"):
                         buffer.seek(0)
-                        data = torch.load(buffer, weights_only=False)
+                        data = self._load_parameters(buffer)
                     
                         data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
                         self.total_data_received += data_size
@@ -115,17 +144,16 @@ class ParameterClient:
                         # Notify the server that parameters were received successfully
                         self.stub.NotifyParametersReceived(parameter_server_pb2.EmptyRequest())
                         
-                        # Convert parameters back to float32
-                        updated_params = {k: v.float() for k, v in data['model_state'].items()}
+                        updated_params, version = self._unpack_parameters(data)
                         
-                        return updated_params, data['version'], data_size
+                        return updated_params, version, data_size
                 else:
                     buffer = io.BytesIO()
                     for response in self.stub.SendUpdatedParameters(parameter_server_pb2.EmptyRequest()):
                         buffer.write(response.parameter_chunk)
                     
                     buffer.seek(0)
-                    data = torch.load(buffer, weights_only=False)
+                    data = self._load_parameters(buffer)
                     
                     data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
                     self.total_data_received += data_size
@@ -133,10 +161,9 @@ class ParameterClient:
                     # Notify the server that parameters were received successfully
                     self.stub.NotifyParametersReceived(parameter_server_pb2.EmptyRequest())
                     
-                    # Convert parameters back to float32
-                    updated_params = {k: v.float() for k, v in data['model_state'].items()}
+                    updated_params, version = self._unpack_parameters(data)
                     
-                    return updated_params, data['version'], data_size
+                    return updated_params, version, data_size
             except grpc.RpcError as e:
                 if attempt == MAX_RETRY_ATTEMPTS - 1:
                     raise Exception(f"Failed to get updated parameters after {MAX_RETRY_ATTEMPTS} attempts: {e}")
