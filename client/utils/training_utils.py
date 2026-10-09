@@ -51,9 +51,9 @@ def configure_determinism(enabled=False):
     torch.use_deterministic_algorithms(True, warn_only=True)
     return True
 
-def initialize_model(init_from, model_config: ModelConfig, print_info=False):
+def initialize_model(init_from, model_config: ModelConfig, print_info=False, out_dir=None):
+    """out_dir: checkpoint directory (TrainingConfig.out_dir); needed for init_from=resume (ckpt.pt)."""
     model_args = model_config.dict()
-    out_dir = model_config.out_dir
     if init_from == InitFromEnum.scratch:
         if model_config.name == ModelTypeEnum.gpt2:
             print_color("Initializing a new model from scratch", 'yellow') if print_info else None
@@ -81,6 +81,8 @@ def initialize_model(init_from, model_config: ModelConfig, print_info=False):
         else:
             raise NotImplementedError(f"Unknown model type: {model_config.name}")
     elif init_from == InitFromEnum.resume:
+        if out_dir is None:
+            raise ValueError("init_from=resume needs the checkpoint directory (out_dir)")
         if model_config.name == ModelTypeEnum.gpt2:
             print_color(f"Resuming training from {out_dir}", 'yellow')
             ckpt_path = os.path.join(out_dir, 'ckpt.pt')

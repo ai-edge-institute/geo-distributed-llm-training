@@ -1,12 +1,11 @@
 batch_size: 8
 dataset: openwebtext_llama
 
-log_dir: 'out_llama'
+run_name: 'openwebtext_llama'
 max_checkpoints: 5
 max_sync_checkpoints: 1000
 eval_interval: 2000
 
 model:
   name: llama_1b
-  out_dir: 'out_llama'
   block_size: 1024

@@ -54,7 +54,7 @@ from client.utils.fsdp_utils import bfloat_support, MixedPrecisionPolicies
 
 from client.utils.training_utils import get_lr, setup_distributed_training
 
-from client.utils.config import TrainingConfig, RANDOM_SEED, ModelTypeEnum
+from client.utils.config import TrainingConfig, RANDOM_SEED, ModelTypeEnum, resolve_run_paths
 
 from client.utils.metric_utils import FluxdbExporter
 
@@ -314,6 +314,9 @@ class ProgramArguments(BaseSettings):
     max_sync_rounds: int = Field(-1, description="Maximum number of synchronization rounds before termination (-1 for unlimited)")
     seed: Optional[int] = Field(None, description="Fixed seed term: replaces int(time.time()) in the per-process seeds (RANDOM_SEED * rpc_worker_rank + dist_rank + seed) of the model init and the data order. Takes precedence over the GDLT_SEED environment variable. Default: time-based, every run differs.")
     deterministic: bool = Field(default=False, description="Call torch.use_deterministic_algorithms(True, warn_only=True) and set CUBLAS_WORKSPACE_CONFIG=:4096:8 when it is unset. GDLT_DETERMINISTIC=1 in the environment does the same.")
+    run_name: Optional[str] = Field(None, description="Run directory name under --runs_root; overrides the YAML run_name and the config-stem default. When set, --run_name_suffix is ignored.")
+    run_name_suffix: Optional[str] = Field(None, description="Appended with `_` to the base run name (YAML run_name, else the config stem), e.g. --run_name_suffix smoketest -> shakespear_char_smoketest. Ignored when --run_name is given.")
+    runs_root: str = Field("runs", description="Parent directory of all run directories: a bare folder name (relative to the current directory) or an absolute path. Outputs go to {runs_root}/{run_name}/{logs,ckpt/rank<N>,artifacts/rank<N>}.")
 
 
 def args_from_model(parser: argparse.ArgumentParser, model: ProgramArguments) -> ProgramArguments:
@@ -342,8 +345,18 @@ def initialize_config():
 
 def main():
     args, config = initialize_config()
+    # Output locations: {runs_root}/{run_name}/{logs,ckpt/rank<N>,artifacts/rank<N>}
+    config = resolve_run_paths(
+        config,
+        config_path=args.config,
+        rpc_worker_rank=args.rpc_worker_rank,
+        run_name_override=args.run_name,
+        run_name_suffix=args.run_name_suffix,
+        runs_root=args.runs_root,
+    )
 
     print_color(config, "yellow")
+    print_color(f"Run directory: {config.run_dir}", "yellow")
 
     dist_training = os.environ.get("RANK", -1) != -1
 
@@ -354,9 +367,10 @@ def main():
     if dist_training:
         torch.cuda.set_device(dist_local_rank)
 
-    # Create the output directory if it does not exist
-    os.makedirs(config.model.out_dir, exist_ok=True)
+    # Create the run directories ({runs_root}/{run_name}/{logs,ckpt/rank<N>,artifacts/rank<N>})
     os.makedirs(config.log_dir, exist_ok=True)
+    os.makedirs(config.out_dir, exist_ok=True)
+    os.makedirs(config.artifacts_dir, exist_ok=True)
 
     # Create loggers
     logger = create_logger(config, dist_local_rank)
@@ -412,7 +426,7 @@ def main():
         config, base_seed, args.rpc_worker_rank, logger
     )
 
-    model, checkpoint = initialize_model(config.init_from, config.model)
+    model, checkpoint = initialize_model(config.init_from, config.model, out_dir=config.out_dir)
 
     # Synchronize initial model parameters on the master process
     if master_process:
@@ -493,10 +507,10 @@ def main():
         local_optimizer.load_state_dict(checkpoint["optimizer"])
     checkpoint = None  # free up memory
     checkpoint_manager = CheckpointManager(
-        out_dir=config.model.out_dir, max_checkpoints=config.max_checkpoints
+        out_dir=config.out_dir, max_checkpoints=config.max_checkpoints
     )  # manage regular checkpoints saving
     sync_checkpoint_manager = CheckpointManager(
-        out_dir=config.model.out_dir, max_checkpoints=config.max_sync_checkpoints
+        out_dir=config.out_dir, max_checkpoints=config.max_sync_checkpoints
     )  # manage sync checkpoints saving
 
     # Training loop
@@ -670,7 +684,7 @@ def main():
                         if master_process:
                             if is_best:
                                 best_checkpoint_name = f"best-{curr_epoch}"
-                                print(f"saving best checkpoint to {config.model.out_dir}")
+                                print(f"saving best checkpoint to {config.out_dir}")
                                 start_time = time.time()
                                 checkpoint_manager.save_checkpoint(
                                     checkpoint, best_checkpoint_name, is_best=True
@@ -678,7 +692,7 @@ def main():
                                 end_time = time.time()
                                 logger.info(f"Time taken to save best checkpoint: {end_time - start_time:.2f} seconds")
                             else:
-                                print(f"saving checkpoint to {config.model.out_dir}")
+                                print(f"saving checkpoint to {config.out_dir}")
                                 start_time = time.time()
                                 checkpoint_manager.save_checkpoint(
                                     checkpoint, curr_epoch, is_best=False

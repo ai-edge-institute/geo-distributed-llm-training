@@ -137,13 +137,17 @@ gdlt_link_owt_llama() {
     for f in train.bin val.bin; do gdlt_link "$GDLT_DATA_OWT_LLAMA/$f" "$WT/client/data/openwebtext_llama/$f"; done
 }
 
-# gdlt_make_config <dir> <rank>: <dir>/config.yaml from the ref's YAML with outputs redirected into <dir>
+# gdlt_make_config <dir> <rank>: <dir>/config.yaml from the ref's YAML with outputs redirected into <dir>.
+# Refs with run directories (T1.1b: --runs_root; log_dir and model.out_dir are refused there) keep the
+# YAML's run_name and get --runs_root <dir>/runs from scn_client_cmd; older refs get log_dir and
+# model.out_dir pointing into <dir>.
 gdlt_make_config() {
     local dir=$1 r=$2; shift 2
-    local src=${SCN_CONFIGS[$r]:-$SCN_CONFIG}
+    local src=${SCN_CONFIGS[$r]:-$SCN_CONFIG} paths=()
+    gdlt_supports runs_root || paths=("log_dir=$dir/logs" "model.out_dir=$dir/out")
     mkdir -p "$dir"
     CUDA_VISIBLE_DEVICES="" "$GDLT_PY" "$H/cfgtool.py" "$WT/$src" "$dir/config.yaml" \
-        "log_dir=$dir/logs" "model.out_dir=$dir/out" "${SCN_YAML[@]}" "$@"
+        "${paths[@]}" "${SCN_YAML[@]}" "$@"
 }
 
 # ---------------------------------------------------------------- default commands
