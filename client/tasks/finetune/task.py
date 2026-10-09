@@ -484,7 +484,7 @@ class FinetuneTask(BaseTask):
                 synced = {n: update[n] for n in self._sync_names if n in update}
                 dcp_state_dict.set_model_state_dict(
                     model=model,
-                    model_state_dict=synced,
+                    model_state_dict=dict(synced),  # a copy: set_model_state_dict fills the dict with every key
                     options=dcp_state_dict.StateDictOptions(full_state_dict=True, broadcast_from_rank0=True, strict=False),
                 )
                 global_params = dict(global_sync_model.named_parameters())
@@ -522,7 +522,7 @@ class FinetuneTask(BaseTask):
                         full[name] = value
                 dcp_state_dict.set_model_state_dict(
                     model=model,
-                    model_state_dict=full,
+                    model_state_dict=dict(full),  # a copy: set_model_state_dict fills the dict with every key
                     options=dcp_state_dict.StateDictOptions(full_state_dict=True, broadcast_from_rank0=True, strict=False),
                 )
                 load_ravan_state_dict(global_sync_model, update)
