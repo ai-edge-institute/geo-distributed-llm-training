@@ -12,6 +12,13 @@ service ParameterServer {
   rpc NotifyParametersReceived (EmptyRequest) returns (EmptyResponse);
   rpc NotifyModelStateReceived (EmptyRequest) returns (EmptyResponse);
   rpc NotifyInitialModelReceived (EmptyRequest) returns (EmptyResponse);
+
+  // RAVAN: state-based synchronisation
+  rpc ReceiveRavanState (stream RavanStateChunk) returns (EmptyResponse);
+  rpc SendRavanUpdate (EmptyRequest) returns (stream RavanUpdateResponse);
+
+  // Initial-model upload negotiation (as on main)
+  rpc NegotiateInitialUpload (NegotiationRequest) returns (NegotiationResponse);
 }
 
 message ModelRequest {
@@ -40,4 +47,22 @@ message SyncStatusResponse {
 
 message ModelStateResponse {
   bytes state_chunk = 1;
+}
+
+// RAVAN: state-based synchronisation
+message RavanStateChunk {
+  bytes payload = 1;
+}
+
+message RavanUpdateResponse {
+  bytes payload = 1;
+}
+
+// Initial-model upload negotiation (as on main)
+message NegotiationRequest {
+  int32 worker_rank = 1;
+}
+
+message NegotiationResponse {
+  bool allowed = 1;
 }

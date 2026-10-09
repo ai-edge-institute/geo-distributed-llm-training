@@ -5,7 +5,7 @@ import warnings
 
 from shared.grpc_parameter_server import parameter_server_pb2 as shared_dot_grpc__parameter__server_dot_parameter__server__pb2
 
-GRPC_GENERATED_VERSION = '1.66.1'
+GRPC_GENERATED_VERSION = '1.66.0'
 GRPC_VERSION = grpc.__version__
 _version_not_supported = False
 
@@ -89,6 +89,11 @@ class ParameterServerStub(object):
                 request_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
                 response_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.RavanUpdateResponse.FromString,
                 _registered_method=True)
+        self.NegotiateInitialUpload = channel.unary_unary(
+                '/parameter_server.ParameterServer/NegotiateInitialUpload',
+                request_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.NegotiationRequest.SerializeToString,
+                response_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.NegotiationResponse.FromString,
+                _registered_method=True)
 
 
 class ParameterServerServicer(object):
@@ -149,7 +154,7 @@ class ParameterServerServicer(object):
         raise NotImplementedError('Method not implemented!')
 
     def ReceiveRavanState(self, request_iterator, context):
-        """RAVAN-specific RPC methods
+        """RAVAN: state-based synchronisation
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -157,6 +162,13 @@ class ParameterServerServicer(object):
 
     def SendRavanUpdate(self, request, context):
         """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def NegotiateInitialUpload(self, request, context):
+        """Initial-model upload negotiation (as on main)
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
@@ -218,6 +230,11 @@ def add_ParameterServerServicer_to_server(servicer, server):
                     servicer.SendRavanUpdate,
                     request_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
                     response_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.RavanUpdateResponse.SerializeToString,
+            ),
+            'NegotiateInitialUpload': grpc.unary_unary_rpc_method_handler(
+                    servicer.NegotiateInitialUpload,
+                    request_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.NegotiationRequest.FromString,
+                    response_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.NegotiationResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -517,6 +534,33 @@ class ParameterServer(object):
             '/parameter_server.ParameterServer/SendRavanUpdate',
             shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
             shared_dot_grpc__parameter__server_dot_parameter__server__pb2.RavanUpdateResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def NegotiateInitialUpload(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/parameter_server.ParameterServer/NegotiateInitialUpload',
+            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.NegotiationRequest.SerializeToString,
+            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.NegotiationResponse.FromString,
             options,
             channel_credentials,
             insecure,

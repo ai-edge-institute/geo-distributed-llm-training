@@ -394,6 +394,15 @@ class RavanParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
     def NotifyModelStateReceived(self, request, context):
         """Acknowledge that model state was received by client."""
         return empty_pb2.Empty()
+
+    def NegotiateInitialUpload(self, request, context):
+        """Decide whether a worker may upload the initial model (RPC as on main).
+
+        Worker 0 is the one that uploads the initial model (the client does so
+        unconditionally today, see client/train.py), so only worker 0 is allowed.
+        """
+        allowed = (request.worker_rank == 0)
+        return parameter_server_pb2.NegotiationResponse(allowed=allowed)
     
     def get_statistics(self):
         """Get server statistics."""
