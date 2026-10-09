@@ -18,6 +18,8 @@ from client.utils.training_utils import (
     print_layer_params,
     configure_optimizers,
     seed_everything,
+    seed_term,
+    configure_determinism,
 )
 
 from client.utils.IterableTextDataset import IterableTextDataset
@@ -55,6 +57,8 @@ from client.utils.training_utils import get_lr, setup_distributed_training
 from client.utils.config import TrainingConfig, RANDOM_SEED, ModelTypeEnum
 
 from client.utils.metric_utils import FluxdbExporter
+
+from typing import Optional
 
 from pydantic import Field
 from pydantic_settings import BaseSettings
@@ -308,6 +312,8 @@ class ProgramArguments(BaseSettings):
     sync_mode: str = Field("async", description="Synchronization mode: 'async' (time-based) or 'sync' (step-based)")
     sync_interval: int = Field(60, description="Synchronization interval only applicable to 'sync' mode: big steps for 'sync'")
     max_sync_rounds: int = Field(-1, description="Maximum number of synchronization rounds before termination (-1 for unlimited)")
+    seed: Optional[int] = Field(None, description="Fixed seed term: replaces int(time.time()) in the per-process seeds (RANDOM_SEED * rpc_worker_rank + dist_rank + seed) of the model init and the data order. Takes precedence over the GDLT_SEED environment variable. Default: time-based, every run differs.")
+    deterministic: bool = Field(default=False, description="Call torch.use_deterministic_algorithms(True, warn_only=True) and set CUBLAS_WORKSPACE_CONFIG=:4096:8 when it is unset. GDLT_DETERMINISTIC=1 in the environment does the same.")
 
 
 def args_from_model(parser: argparse.ArgumentParser, model: ProgramArguments) -> ProgramArguments:
@@ -394,11 +400,13 @@ def main():
 
     # Model initialization
     seed_everything(
-        RANDOM_SEED * args.rpc_worker_rank + dist_rank + int(time.time()) % (2**32 - 1)
+        RANDOM_SEED * args.rpc_worker_rank + dist_rank + seed_term(args.seed)
     )  # Use different seeds for each worker
+    if configure_determinism(args.deterministic):
+        logger.info("Deterministic algorithms enabled (CUBLAS_WORKSPACE_CONFIG=%s)", os.environ["CUBLAS_WORKSPACE_CONFIG"])
 
     # Initialize DataLoader
-    base_seed = RANDOM_SEED * args.rpc_worker_rank + dist_rank + int(time.time()) % (2**32 - 1)
+    base_seed = RANDOM_SEED * args.rpc_worker_rank + dist_rank + seed_term(args.seed)
 
     train_loader, val_loader = init_dataloader(
         config, base_seed, args.rpc_worker_rank, logger
