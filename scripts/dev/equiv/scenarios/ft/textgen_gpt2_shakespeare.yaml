@@ -1,0 +1,40 @@
+# P3 equivalence scenarios Q8b/Q9/Q10 (finetuning branches): GPT-2 124M from HF weights,
+# character-level shakespeare, text generation. No evaluation (the branch's eval step also
+# runs calculate_test_accuracy over the whole validation split, which takes minutes).
+# log_dir / model.out_dir are rewritten by the harness into the run directory. No log_interval
+# key on purpose (see Q9.sh); Q8b and Q10 add log_interval=1, Q10 hybrid_lora.lora_phase_iters
+# through SCN_YAML.
+init_from: gpt2
+model:
+  name: gpt2
+  block_size: 256
+  out_dir: out/equiv
+  n_layer: 12
+  n_head: 12
+  n_embd: 768
+  dropout: 0.0
+  bias: true
+num_epochs: 1
+batch_size: 8
+eval_batch_size: 8
+equivalent_batch_size: 8
+eval_interval: 100000000
+eval_iters: 20
+learning_rate: 0.0006
+weight_decay: 0.1
+beta1: 0.9
+beta2: 0.95
+grad_clip: 1.0
+decay_lr: true
+warmup_iters: 50
+lr_decay_iters: 1500
+min_lr: 0.00006
+dataset: shakespeare_char
+task: text_generation
+device: cuda
+backend: nccl
+sharding_strategy: full_shard
+log_dir: logs
+always_save_checkpoint: false
+max_checkpoints: 2
+wandb_log: false
