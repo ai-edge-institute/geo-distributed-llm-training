@@ -9,7 +9,7 @@
                                          other clients (or its own first incarnation) loaded at the same
                                          version; the PS ran N rounds with all workers and no outdated
                                          gradients; the run reached round N
-  telemetry  <run> --clients N [--allow-missing t1,t2]
+  telemetry  <run> --clients N [--allow-missing t1,t2] [--require t3,t4]
                                          points per `type` and per client in the scratch bucket during the
                                          run; all contract-v1 types (except the allowed ones) for every client
 
@@ -206,6 +206,7 @@ def recovery(run, argv):
 def telemetry(run, argv):
     n = arg(argv, "--clients", 1, int)
     allow_missing = set(filter(None, arg(argv, "--allow-missing", "").split(",")))
+    require = [t for t in arg(argv, "--require", "").split(",") if t]   # extra types every client must report
     drv = json.load(open(os.path.join(run, "driver.json")))
     start = drv["driver_start"]
     end = dt.datetime.strptime(drv["driver_end"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
@@ -219,12 +220,15 @@ def telemetry(run, argv):
     missing = [t for t in V1_TYPES if t not in res["types"]]
     res["missing_types"] = missing
     res["allowed_missing"] = sorted(allow_missing)
+    res["required_extra"] = require
+    if [t for t in require if t not in res["types"]]:
+        probs.append(f"required types missing: {[t for t in require if t not in res['types']]}")
     if [t for t in missing if t not in allow_missing]:
         probs.append(f"types missing: {[t for t in missing if t not in allow_missing]}")
     want = {f"Worker {r}" for r in range(n)}
     if not want <= set(res["clients"]):
         probs.append(f"clients {sorted(res['clients'])}, expected {sorted(want)}")
-    for t in V1_TYPES:
+    for t in V1_TYPES + require:
         if t in allow_missing:
             continue
         for c in sorted(want):
