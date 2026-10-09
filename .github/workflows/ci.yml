@@ -1,0 +1,79 @@
+# CI of the backbone repository (issue #15, P6.3). No GPU on the runners:
+#   checks  - `bash -n` on every script, the history hygiene scan, freshness of the gRPC stubs
+#   q1c-cpu - quick equivalence Q1c (baby GPT-2, 1 PS + 1 client, 3 rounds, CPU only) against the committed
+#             golden tests/golden/Q1c, compared bit-exact without the checkpoint tensors (--no-state)
+# Each job is limited to ten minutes. The steps are plain scripts under scripts/ci/ and run the same way locally.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Scripts, hygiene, proto stubs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # the hygiene scan reads the whole history of every fetched ref
+
+      - name: bash -n on every script
+        run: bash scripts/ci/check_scripts.sh
+
+      - name: Repository hygiene (scripts/ci/repo_hygiene.sh)
+        run: bash scripts/ci/repo_hygiene.sh
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Proto stub freshness
+        run: |
+          # the grpcio-tools version the committed stubs were generated with (their GRPC_GENERATED_VERSION)
+          v=$(sed -n "s/^GRPC_GENERATED_VERSION = '\([^']*\)'.*/\1/p" shared/grpc_parameter_server/parameter_server_pb2_grpc.py)
+          python -m pip install --quiet --disable-pip-version-check "grpcio-tools==$v"
+          bash scripts/ci/proto_stubs.sh --python python
+
+  q1c-cpu:
+    name: Q1c on CPU against tests/golden/Q1c
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+          cache: pip
+          cache-dependency-path: scripts/ci/requirements-cpu.txt
+
+      - name: Install the CPU runtime
+        run: |
+          command -v tmux > /dev/null || { sudo apt-get update -q && sudo apt-get install -y -q tmux; }
+          python -m pip install --quiet --disable-pip-version-check --extra-index-url https://download.pytorch.org/whl/cpu torch==2.5.1+cpu
+          python -m pip install --quiet --disable-pip-version-check -r scripts/ci/requirements-cpu.txt
+          python -c "import torch; print('torch', torch.__version__, 'cpu capability', torch.backends.cpu.get_cpu_capability())"
+
+      - name: Q1c (CPU) and comparison with the golden
+        run: bash scripts/ci/q1c_cpu.sh --work "$RUNNER_TEMP/gdlt-ci"
+
+      - name: Keep the run directory on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: q1c-run
+          path: |
+            ${{ runner.temp }}/gdlt-ci/run/
+            ${{ runner.temp }}/gdlt-ci/compare_Q1c.md
+            !${{ runner.temp }}/gdlt-ci/run/**/*.pt
+          retention-days: 7
+          if-no-files-found: ignore

@@ -1,0 +1,13 @@
+# CPU-only runtime of the CI quick equivalence run (scripts/ci/q1c_cpu.sh, scenario Q1c).
+# Versions of the environment the golden tests/golden/Q1c was recorded with (Python 3.10).
+# torch is installed before this file: torch==2.5.1+cpu from the PyTorch CPU index (see .github/workflows/ci.yml).
+numpy==2.2.6
+grpcio==1.80.0
+protobuf==5.29.3
+pydantic==2.13.2
+pydantic-settings==2.13.1
+PyYAML==6.0.3
+tqdm==4.67.3
+requests==2.33.1
+influxdb-client==1.50.0
+transformers==4.44.2
