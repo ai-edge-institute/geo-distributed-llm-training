@@ -1,0 +1,8 @@
+{
+  "_doc": "Comparator tolerances per profile (read by compare.py). Provisional until the P0 noise floor (P0-B) replaces the fsdp/feature values. Trainer losses are printed with 4 decimals, so loss_abs below 1e-4 means 'identical printed value'; the tensor-wise state check is the precise one. null = not used. A step passes when |d| <= loss_abs or |d| <= loss_rel*|golden|; with both null it must be exact. mb_rel applies to sync/PS payload sizes (printed in MB with 2 decimals). params_atol applies to the parameter samples printed by print_layer_params (4 decimals). state_atol is the max |d| per tensor element; for E-tier stats the sum/abs_sum bound is state_atol*numel.",
+  "cpu":     {"loss_abs": 0.0,  "loss_rel": null, "loss_rmse": null, "eval_abs": 0.0,  "eval_rel": null, "state_atol": 0.0,  "params_atol": 0.0,    "mb_rel": 0.0},
+  "gpu":     {"loss_abs": 1e-5, "loss_rel": null, "loss_rmse": null, "eval_abs": 1e-5, "eval_rel": null, "state_atol": 1e-6, "params_atol": 1e-4,   "mb_rel": 0.0},
+  "fsdp":    {"loss_abs": null, "loss_rel": 1e-3, "loss_rmse": 1e-3, "eval_abs": null, "eval_rel": 1e-3, "state_atol": 1e-4, "params_atol": 1e-3,   "mb_rel": 0.0},
+  "feature": {"loss_abs": null, "loss_rel": 1e-2, "loss_rmse": 1e-2, "eval_abs": null, "eval_rel": 1e-2, "state_atol": 1e-2, "params_atol": 1e-2,   "mb_rel": 0.01,
+              "_note": "provisional placeholder for P2 (quantised payloads): replace with the measured quantisation error of the source branch's golden"}
+}
