@@ -201,3 +201,6 @@ gen-py/
 
 # Claude
 CLAUDE.md
+# Equivalence harness (scripts/dev/equiv): run outputs and prepared subsets
+runs/
+client/data/squad_subset/
