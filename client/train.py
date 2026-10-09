@@ -4,7 +4,6 @@ import time
 import copy
 from contextlib import nullcontext
 import logging
-from tqdm import tqdm
 import threading
 
 from client.utils.utils import (
@@ -13,7 +12,6 @@ from client.utils.utils import (
 )
 
 from client.utils.training_utils import (
-    initialize_model,
     print_layer_params,
     configure_optimizers,
     seed_everything,
@@ -21,32 +19,16 @@ from client.utils.training_utils import (
     configure_determinism,
 )
 
-from client.utils.IterableTextDataset import IterableTextDataset
-
 import torch
-
-from torch.utils.data import DataLoader
-
-from client.model.gpt2 import CausalSelfAttention, MLP
-
-# Distributed Training Functions
-# DistributedDataParallel
-import torch.distributed as dist
-import torch.cuda.nccl as nccl
 
 # FSDP
 from torch.distributed.fsdp import (
     FullyShardedDataParallel as FSDP,
-    ShardingStrategy,
     FullStateDictConfig,
     StateDictType,
 )
-from torch.distributed.fsdp.wrap import (
-    ModuleWrapPolicy,
-)
 
 from client.parameter_client import ParameterClient
-from client.utils.fsdp_utils import bfloat_support, MixedPrecisionPolicies
 
 from client.utils.training_utils import get_lr, setup_distributed_training
 
@@ -55,207 +37,13 @@ from client.utils.config import TrainingConfig, RANDOM_SEED, ModelTypeEnum, reso
 from client.utils.metric_utils import FluxdbExporter
 
 from client.sync_manager import SyncManager
+from client.tasks.base_task import BaseTask
+from client.tasks.pretrain_task import PretrainTask
 
 from typing import Optional
 
 from pydantic import Field
 from pydantic_settings import BaseSettings
-
-def init_dataloader(config, base_seed, rpc_worker_rank, logger, dataloader_workers=8):
-    # TODO: We can make this more general by allowing different process with diff. batch sizes
-    data_dir = os.path.join("client/data", config.dataset)
-    train_file_path = os.path.join(data_dir, "train.bin")
-    val_file_path = os.path.join(data_dir, "val.bin")
-
-    rank = int(os.environ.get("RANK", -1))
-    world_size = int(os.environ.get("WORLD_SIZE", -1))
-
-    # Create datasets
-    train_dataset = IterableTextDataset(
-        train_file_path,
-        config.model.block_size,
-        "train",
-        logger=logger,
-        shuffle=True,
-        base_seed=base_seed,
-        rank=rank,
-        world_size=world_size,
-        model_name=config.model.name,
-    )
-    val_dataset = IterableTextDataset(
-        val_file_path,
-        config.model.block_size,
-        "val",
-        logger=logger,
-        rank=rank,
-        world_size=world_size,
-        model_name=config.model.name,
-    )
-
-    # Create data loaders
-    device = config.device
-    device_type = "cuda" if "cuda" in device else "cpu"
-    if device_type == "cuda":
-        train_loader = DataLoader(
-            train_dataset,
-            batch_size=config.batch_size,
-            pin_memory=True,
-            num_workers=dataloader_workers,
-            persistent_workers=True if dataloader_workers > 0 else False,
-        )
-        val_loader = DataLoader(
-            val_dataset,
-            batch_size=config.eval_batch_size,
-            pin_memory=True,
-            num_workers=dataloader_workers,
-            persistent_workers=True if dataloader_workers > 0 else False,
-        )
-    else:
-        train_loader = DataLoader(
-            train_dataset,
-            batch_size=config.batch_size,
-            persistent_workers=True if dataloader_workers > 0 else False,
-        )
-        val_loader = DataLoader(
-            val_dataset,
-            batch_size=config.batch_size,
-            persistent_workers=True if dataloader_workers > 0 else False,
-        )
-
-    return train_loader, val_loader
-
-
-def set_fsdp_config(config):
-    # FSDP configuration
-
-    if config.sharding_strategy == "full_shard":
-        model_sharding_strategy = ShardingStrategy.FULL_SHARD
-    elif config.sharding_strategy == "no_shard":
-        model_sharding_strategy = ShardingStrategy.NO_SHARD
-    else:
-        raise ValueError("Unknown sharding strategy")
-
-    mp_policy = None
-    warpping_policy = None
-
-    bf16_ready = bfloat_support()
-    if bf16_ready:
-        print_color(
-            f"bf16 ready (CUDA: {torch.version.cuda}, NCCL: {nccl.version()}) for FSDP",
-            "yellow",
-        )
-    else:
-        print(
-            f"bf16 not ready (CUDA: {torch.version.cuda}, NCCL: {nccl.version()}), falling back to float32 computation",
-            "yellow",
-        )
-    if bf16_ready:
-        # mixed precision training with FSDP
-        mp_policy = MixedPrecisionPolicies.bfSixteen
-    else:
-        # XXX: can be unstable as we calc with fp32 but update with fp16
-        mp_policy = MixedPrecisionPolicies.bfSixteen_working
-
-    # wrapping policy
-    # TODO: CPU offloading
-    wrapping_policy = ModuleWrapPolicy({CausalSelfAttention, MLP})
-
-    return model_sharding_strategy, mp_policy, wrapping_policy
-
-
-@torch.no_grad()
-def estimate_loss(model, eval_iters, config, val_dataloader, dist_training):
-    model.eval()
-
-    eval_iters = len(val_dataloader) if eval_iters == -1 else eval_iters
-
-    device_type = "cuda" if "cuda" in config.device else "cpu"
-    losses = torch.zeros(3).to(config.device)
-
-    if dist_training:
-        local_rank = int(os.environ.get("LOCAL_RANK", -1))
-        rank = int(os.environ.get("RANK", -1))
-        world_size = int(os.environ.get("WORLD_SIZE", -1))
-
-        assert (
-            local_rank != -1 and rank != -1 and world_size != -1
-        ), "Rank information not found"
-
-        if rank == 0:
-            inner_pbar = tqdm(
-                range(eval_iters), colour="green", desc="Validation Epoch"
-            )
-
-        with torch.no_grad():
-            for batch_idx, (X, Y) in tqdm(enumerate(val_dataloader)):
-                if batch_idx >= eval_iters:
-                    break
-                assert (
-                    device_type == "cuda"
-                ), "Distributed training should be done on GPU"
-                # pin arrays x,y, which allows us to move them to GPU asynchronously (non_blocking=True)
-                X, Y = X.to(config.device, non_blocking=True), Y.to(
-                    config.device, non_blocking=True
-                )
-
-                if config.model.name == ModelTypeEnum.llama_1b or config.model.name == ModelTypeEnum.llama_8b:
-                    # For Hugging Face's CausalLM, clone the input IDs to labels as the model internally handles the shift by one operation.
-                    Y = X.clone()
-                    output = model(input_ids=X, labels=Y)
-                    loss = output.loss
-                elif config.model.name == ModelTypeEnum.gpt2:
-                    logits, loss = model(X, Y)
-                else:
-                    raise ValueError(f"Unknown model type: {config.model.name}")
-
-                losses[0] += loss.item()  # summing up batch loss
-                losses[1] += 1  # count steps
-
-                if rank == 0:
-                    inner_pbar.update(1)
-
-        dist.all_reduce(
-            losses, op=dist.ReduceOp.SUM
-        )  # use all_reduce to sum the losses across all processes
-        val_loss = losses[0] / losses[1]
-        if rank == 0:
-            inner_pbar.close()
-            print(f"Validation Loss: {val_loss:.4f}")
-    else:
-        inner_pbar = tqdm(range(eval_iters), colour="green", desc="Validation Epoch")
-        with torch.no_grad():
-            for batch_idx, (X, Y) in tqdm(enumerate(val_dataloader)):
-                if batch_idx >= eval_iters:
-                    break
-
-                if device_type == "cuda":
-                    # pin arrays x,y, which allows us to move them to GPU asynchronously (non_blocking=True)
-                    X, Y = X.to(config.device, non_blocking=True), Y.to(
-                        config.device, non_blocking=True
-                    )
-                else:
-                    X, Y = X.to(config.device), Y.to(config.device)
-
-                if config.model.name == ModelTypeEnum.llama_1b or config.model.name == ModelTypeEnum.llama_8b:
-                    # For Hugging Face's CausalLM, clone the input IDs to labels as the model internally handles the shift by one operation.
-                    Y = X.clone()
-                    output = model(input_ids=X, labels=Y)
-                    loss = output.loss
-                elif config.model.name == ModelTypeEnum.gpt2:
-                    logits, loss = model(X, Y)
-                losses[0] += loss.item()  # summing up batch loss
-                losses[1] += 1  # count steps
-
-                inner_pbar.update(1)
-
-        val_loss = losses[0] / losses[1]
-        inner_pbar.close()
-        print(f"Validation Loss: {val_loss:.4f}")
-
-    model.train()
-
-    return val_loss
-
 
 def create_logger(config: TrainingConfig, dist_local_rank):
     model_name = config.model.name
@@ -295,6 +83,20 @@ def log_gpu_utilization(logger, fstats: FluxdbExporter | None, device_index, int
         except Exception as e:
             logger.info(f"gpu poll error: {e}")
         time.sleep(interval_sec)
+
+def create_task(config: TrainingConfig, *, logger, dist_training, master_process, device) -> BaseTask:
+    """Pick the task. TrainingConfig has no task_type field yet, so this is always pretraining until P3."""
+    task_type = getattr(config, "task_type", "pretrain")
+    if task_type == "pretrain":
+        return PretrainTask(
+            logger=logger,
+            dist_training=dist_training,
+            master_process=master_process,
+            device=device,
+        )
+    if task_type == "finetune":
+        raise NotImplementedError("task_type 'finetune' is not implemented yet (P3)")
+    raise ValueError(f"Unknown task_type: {task_type}")
 
 class ProgramArguments(BaseSettings):
     config: str = Field(..., description="Path to the YAML configuration file.")
@@ -373,6 +175,15 @@ def main():
     # Create loggers
     logger = create_logger(config, dist_local_rank)
 
+    # Task dispatch (pretraining only until P3)
+    task = create_task(
+        config,
+        logger=logger,
+        dist_training=dist_training,
+        master_process=master_process,
+        device=device,
+    )
+
     # Initialize metrics collection
     if args.disable_opentele:
         logger.warning("`disable_opentele` is deprecated. This argument is retained for backward compatibility only and currently has no effect. Metrics reporting is disabled by default. To enable it, use `enable_stats_upload` instead.")
@@ -420,11 +231,14 @@ def main():
     # Initialize DataLoader
     base_seed = RANDOM_SEED * args.rpc_worker_rank + dist_rank + seed_term(args.seed)
 
-    train_loader, val_loader = init_dataloader(
-        config, base_seed, args.rpc_worker_rank, logger
+    train_loader, val_loader = task.build_dataloaders(
+        config,
+        int(os.environ.get("RANK", -1)),
+        int(os.environ.get("WORLD_SIZE", -1)),
+        base_seed,
     )
 
-    model, checkpoint = initialize_model(config.init_from, config.model, out_dir=config.out_dir)
+    model, checkpoint = task.build_model(config)
 
     # Synchronize initial model parameters on the master process
     if master_process:
@@ -477,7 +291,7 @@ def main():
     # - Mixed Precision Policy
     # - Wrapping Policy
     if dist_training:
-        model_sharding_strategy, mp_policy, wrapping_policy = set_fsdp_config(config)
+        model_sharding_strategy, mp_policy, wrapping_policy = task.fsdp_policy(config)
 
     # Wrap model into FSDP container if training distributedly
     if dist_training:
@@ -558,6 +372,7 @@ def main():
 
     sync_manager = SyncManager(
         parameter_client,
+        task,
         args.sync_mode,
         args.sync_interval,
         dist_training=dist_training,
@@ -627,9 +442,7 @@ def main():
 
             # evaluate the loss on train/val sets and write checkpoints
             if (iter_num + 1) % config.eval_interval == 0:
-                val_loss = estimate_loss(
-                    model, config.eval_iters, config, val_loader, dist_training
-                )
+                val_loss = task.evaluate(model, val_loader, config)["val_loss"]
                 if master_process:
                     print(
                         f"epoch {epoch:05d} "
@@ -721,23 +534,11 @@ def main():
                     if (iter_num + 1) % config.gradient_accumulation_steps != 0
                     else nullcontext()
                 ):
-                    if config.model.name == ModelTypeEnum.gpt2:
-                        _, loss = model(X, Y)
-                    elif config.model.name == ModelTypeEnum.llama_1b or config.model.name == ModelTypeEnum.llama_8b:
-                        # For Hugging Face's CausalLM, clone the input IDs to labels as the model internally handles the shift by one operation.
-                        Y = X.clone()
-                        output = model(input_ids=X, labels=Y)
-                        loss = output.loss
-                    else:
-                        raise ValueError(f"Unknown model type: {config.model.name}")
-                    loss = (
-                        loss / config.gradient_accumulation_steps
-                    )  # scale the loss to account for gradient accumulation
-                    # normalize the gradient under the hood
-                    loss.backward()
+                    loss = task.forward_and_backward(
+                        model, (X, Y), config, config.gradient_accumulation_steps
+                    )
             else:
-                _, loss = model(X, Y)
-                loss.backward()
+                loss = task.forward_and_backward(model, (X, Y), config, None)
             if (iter_num + 1) % config.gradient_accumulation_steps == 0:
                 sync_manager.on_big_step()
 
@@ -747,7 +548,7 @@ def main():
                         model.clip_grad_norm_(config.grad_clip)
                     else:
                         torch.nn.utils.clip_grad_norm_(
-                            model.parameters(), config.grad_clip
+                            task.trainable_params(model), config.grad_clip
                         )
                 local_optimizer.step()
                 # flush the gradients as soon as we can, no need for this memory anymore
@@ -862,6 +663,8 @@ def main():
 
             # Reset the max GPU memory usage
             torch.cuda.reset_peak_memory_stats()
+
+            task.on_step(iter_num, sync_round_count)
 
             iter_num += 1
 
