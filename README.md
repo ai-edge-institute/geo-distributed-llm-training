@@ -119,6 +119,27 @@ To use, run:
 python train.py --config config/shakespear_char.yaml
 ```
 
+### Reproducible runs (`--seed`, `--deterministic`)
+
+By default every client process seeds itself with `4096 * rpc_worker_rank + dist_rank + int(time.time())`,
+so two runs never match. Two client flags make runs repeatable:
+
+| Flag | Effect |
+|---|---|
+| `--seed N` | replaces the `int(time.time())` term of both seeds (model init / torch RNG and the data order) with `N`; the per-worker offsets stay, so workers still differ from each other |
+| `--deterministic` | calls `torch.use_deterministic_algorithms(True, warn_only=True)` and sets `CUBLAS_WORKSPACE_CONFIG=:4096:8` when it is unset (an explicit value is kept); ops without a deterministic kernel log a warning |
+
+The environment variables `GDLT_SEED=N` and `GDLT_DETERMINISTIC=1` (used by the equivalence harness in
+`scripts/dev/equiv/`, see `docs/validation.md`) have the same effect. When both are given, the command
+line wins: `--seed` overrides `GDLT_SEED`; determinism is on if either asks for it. Note that the client
+arguments are a pydantic-settings model, so, as for every other client argument, the environment variables
+`SEED` and `DETERMINISTIC` are also read as defaults for these two flags.
+
+```bash
+python -m client.train --config client/config/shakespear_char.yaml --rpc_master_addr localhost \
+    --rpc_worker_rank 0 --seed 4096 --deterministic
+```
+
 
 ## 🛠️ **Create Custom Containers for Colosseum**
 

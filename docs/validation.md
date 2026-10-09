@@ -206,7 +206,9 @@ E-tier goldens keep `state_stats.json` only (both volumes are 99 % full).
 the `int(time.time()) % (2**32 - 1)` term of both seeds (`seed_everything` and the dataloader
 `base_seed`); with `GDLT_DETERMINISTIC=1` it asserts `CUBLAS_WORKSPACE_CONFIG=:4096:8` and calls
 `torch.use_deterministic_algorithms(True, warn_only=True)`. Without the variables the code path is
-unchanged. T1.0 turns this into `--seed` / `--deterministic`.
+unchanged. T1.0 turns this into the client flags `--seed N` / `--deterministic` (`client/utils/training_utils.py`:
+`seed_term`, `configure_determinism`); the environment variables keep working, and `--seed` wins over `GDLT_SEED`
+when both are given. The runner passes both the variables and, on refs that accept them, the flags.
 
 Other sources of nondeterminism on `main`, and how the harness handles them:
 
