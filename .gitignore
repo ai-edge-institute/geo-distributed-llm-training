@@ -207,3 +207,6 @@ CLAUDE.md
 # Equivalence harness (scripts/dev/equiv): run outputs and prepared subsets
 runs/
 client/data/squad_subset/
+
+# site settings (copy of sites.env.example)
+sites.env
