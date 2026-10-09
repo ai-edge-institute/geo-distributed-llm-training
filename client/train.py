@@ -2,7 +2,6 @@ import argparse
 import os
 import time
 import copy
-import gc
 from contextlib import nullcontext
 import logging
 from tqdm import tqdm
@@ -46,9 +45,6 @@ from torch.distributed.fsdp.wrap import (
     ModuleWrapPolicy,
 )
 
-# Import distributed checkpoint utilities
-import torch.distributed.checkpoint.state_dict as dcp_state_dict
-
 from client.parameter_client import ParameterClient
 from client.utils.fsdp_utils import bfloat_support, MixedPrecisionPolicies
 
@@ -57,6 +53,8 @@ from client.utils.training_utils import get_lr, setup_distributed_training
 from client.utils.config import TrainingConfig, RANDOM_SEED, ModelTypeEnum, resolve_run_paths
 
 from client.utils.metric_utils import FluxdbExporter
+
+from client.sync_manager import SyncManager
 
 from typing import Optional
 
@@ -464,7 +462,8 @@ def main():
     # report number of parameters
     print_color("number of parameters: %.2fM" % (model.get_num_params() / 1e6,))
 
-    # Create a cpu model for global synchronization
+    # Create a cpu model for global synchronization (owned here, passed to the sync manager)
+    global_sync_model = None
     if master_process:
         global_sync_model = copy.deepcopy(model).to(
             "cpu"
@@ -517,7 +516,6 @@ def main():
     t0 = time.time()
     iter_num = 0
     best_val_loss = 1e9
-    big_steps_since_last_sync = 0
     if checkpoint is not None:
         iter_num = checkpoint["iter_num"]
         best_val_loss = checkpoint["best_val_loss"]
@@ -557,6 +555,19 @@ def main():
         sync_checkpoint_manager.save_checkpoint(
             checkpoint, sync_checkpoint_name, is_best=False
         )
+
+    sync_manager = SyncManager(
+        parameter_client,
+        args.sync_mode,
+        args.sync_interval,
+        dist_training=dist_training,
+        master_process=master_process,
+        device=device,
+        logger=logger,
+        rpc_worker_rank=args.rpc_worker_rank,
+        fstats=fstats,
+        model_version=model_version if master_process else None,
+    )
 
     model.train()
     local_optimizer.zero_grad(set_to_none=True)
@@ -728,7 +739,7 @@ def main():
                 _, loss = model(X, Y)
                 loss.backward()
             if (iter_num + 1) % config.gradient_accumulation_steps == 0:
-                big_steps_since_last_sync += 1
+                sync_manager.on_big_step()
 
                 # clip the gradients if necessary
                 if config.grad_clip != 0.0:
@@ -742,135 +753,8 @@ def main():
                 # flush the gradients as soon as we can, no need for this memory anymore
                 local_optimizer.zero_grad(set_to_none=True)
 
-                # Determine whether to sync based on sync_mode
-                if args.sync_mode == "async":
-                    should_sync = False
-                    if master_process:
-                        should_sync = parameter_client.check_sync_status()
-                    if dist_training:
-                        sync_tensor = torch.tensor([should_sync], dtype=torch.bool, device=device)
-                        dist.broadcast(sync_tensor, src=0)
-                        should_sync = sync_tensor.item()
-                elif args.sync_mode == "sync": 
-                    local_ready = (big_steps_since_last_sync >= args.sync_interval)
-                    if dist_training:
-                        ready_tensor = torch.tensor([int(local_ready)], dtype=torch.int, device=device)
-                        dist.all_reduce(ready_tensor, op=dist.ReduceOp.MIN)
-                        should_sync = bool(ready_tensor.item())
-                    else:
-                        should_sync = local_ready
-                else:
-                    raise ValueError(f"Unknown sync_mode: {args.sync_mode}")
-
-                if should_sync:
-                    if master_process:
-                        print_color(f"Global sync at iter {iter_num}", "cyan")
-                        logger.info(f"Global sync at iter {iter_num}")
-                    if dist_training:
-                        save_policy = FullStateDictConfig(
-                            offload_to_cpu=True, rank0_only=True
-                        )
-                        with FSDP.state_dict_type(
-                            model, StateDictType.FULL_STATE_DICT, save_policy
-                        ):
-                            cpu_state = model.state_dict()
-                    else:
-                        cpu_state = model.to(
-                            "cpu"
-                        ).state_dict()  # copy the model state to CPU
-
-                    if master_process:
-                        # Set the global_sync_model gradients to be the difference between model and model_copy_copy
-                        for (name1, param1), (name2, param2) in zip(
-                            global_sync_model.named_parameters(), cpu_state.items()
-                        ):
-                            assert name1 == name2, "Model parameters do not match"
-                            # print the device placement of the parameters
-                            param1.grad = param1.data.clone().detach() - param2.data.clone().detach().to(
-                                "cpu"
-                            )  # it seems that when we only have one shard, the `cpu_state` is on GPU, so we need to move it to CPU
-                        grads = [
-                            param.grad for param in global_sync_model.parameters()
-                        ]
-
-                        round_trip_start_time = time.time()
-                        data_sent = parameter_client.send_gradients(
-                            grads, big_steps_since_last_sync, model_version
-                        )
-                        logger.info(
-                            f"Sent gradients to parameter server. Data sent: {data_sent:.2f} MB. "
-                            f"Total data sent: {parameter_client.total_data_sent:.2f} MB"
-                        )
-                        updated_params, new_version, data_received = (
-                            parameter_client.get_updated_parameters()
-                        )
-                        logger.info(
-                            f"Received updated parameters from parameter server. Data received: {data_received:.2f} MB. "
-                            f"Total data received: {parameter_client.total_data_received:.2f} MB"
-                        )
-                        round_trip_duration = int((time.time() - round_trip_start_time) *1000)
-                        if fstats:
-                            fstats.rtt_latest = round_trip_duration
-                            fstats.rtt_all += fstats.rtt_latest
-                            fstats.rtt_counter += 1
-                            fstats.data_received_tot = parameter_client.total_data_received
-                            fstats.data_sent_tot = parameter_client.total_data_sent
-                            fstats.report()
-                    
-                    if dist_training:
-                        # Perform in-place update of FSDP model parameters using DCP approach
-                        start_time = time.time()
-
-                        # Use distributed checkpoint state_dict utilities for proper FSDP parameter synchronization
-                        # Based on PyTorch DCP tutorial: all ranks participate, master provides updated params
-                        if master_process:
-                            # Master process: prepare the updated parameters and set state dict
-                            dcp_state_dict.set_model_state_dict(
-                                model=model,
-                                model_state_dict=updated_params,
-                                options=dcp_state_dict.StateDictOptions(full_state_dict=True, broadcast_from_rank0=True)
-                            )
-                            global_sync_model.load_state_dict(updated_params)
-                            model_version = new_version
-                        else:
-                            # Non-master processes: provide empty model state dict
-                            # DCP will handle parameter distribution automatically
-                            results = dcp_state_dict.set_model_state_dict(
-                                model=model,
-                                model_state_dict={},
-                                options=dcp_state_dict.StateDictOptions(strict=False, full_state_dict=True, broadcast_from_rank0=True)
-                            )
-                            print(results)
-                        
-                        end_time = time.time()
-                        model_loading_time = end_time - start_time
-                    else:
-                        start_time = time.time()
-                        model.load_state_dict(updated_params)
-                        model.to(device)
-                        global_sync_model.load_state_dict(updated_params)
-                        model_version = new_version
-                        end_time = time.time()
-                        model_loading_time = end_time - start_time
-
-                    # Memory cleanup
-                    gc.collect()
-                    torch.cuda.empty_cache()
-
-                    if master_process:
-                        print_color(f"Model parameters after global sync:")
-                        print_layer_params(
-                            global_sync_model if dist_training else model,
-                            args.rpc_worker_rank,
-                            logger,
-                        )
-                        print(
-                            f"Time taken to load model parameters: {model_loading_time:.2f} seconds"
-                        )
-                        logger.info(
-                            f"Time taken to load model parameters: {model_loading_time:.2f} seconds"
-                        )
-                    big_steps_since_last_sync = 0
+                if sync_manager.should_sync():
+                    sync_manager.sync(model, global_sync_model, iter_num)
 
                     # Increment sync round count and exit if reached max
                     sync_round_count += 1
@@ -899,7 +783,7 @@ def main():
                             "config": config,
                         }
 
-                        sync_checkpoint_name = f"sync-model_version-{model_version}-iter-{iter_num}-epoch-{epoch}.pt"
+                        sync_checkpoint_name = f"sync-model_version-{sync_manager.model_version}-iter-{iter_num}-epoch-{epoch}.pt"
                         sync_checkpoint_manager.save_checkpoint(
                             checkpoint, sync_checkpoint_name, is_best=False
                         )
