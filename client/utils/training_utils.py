@@ -222,6 +222,22 @@ def initialize_training(backend):
 
     return dist_rank, dist_local_rank, dist_world_size, device
 
+def set_requires_grad(model, lora=True, llm=True):
+    """
+    Toggle which parameter group is trainable (hybrid LoRA alternates between them).
+
+    LoRA adapter parameters (name contains 'lora') and the question-answering head
+    (name contains 'qa_output', i.e. GPT2ForQuestionAnswering.qa_outputs, which is not
+    pretrained and therefore always trains together with the adapters) get
+    requires_grad=lora; every other (backbone) parameter gets requires_grad=llm.
+    """
+    for name, param in model.named_parameters():
+        if 'lora' in name or 'qa_output' in name:
+            param.requires_grad = lora
+        else:
+            param.requires_grad = llm
+
+
 def calculate_adaptation_parameters(model, adaptation_method):
     """Calculate trainable parameter counts for computational cost metric"""
     total_params = 0
