@@ -13,9 +13,7 @@ from client.utils.utils import (
 
 from client.utils.training_utils import (
     print_layer_params,
-    configure_optimizers,
     seed_everything,
-    seed_term,
     configure_determinism,
 )
 
@@ -96,7 +94,8 @@ def cuda_memory_mb():
     max_reserved = torch.cuda.max_memory_reserved() / 1024**2  # Max reserved memory
     return reserved_memory, allocated_memory, peak_allocated, max_reserved
 
-def create_task(config: TrainingConfig, *, logger, dist_training, master_process, device) -> BaseTask:
+def create_task(config: TrainingConfig, *, logger, dist_training, master_process, device,
+                rpc_worker_rank=0, rpc_num_workers=1) -> BaseTask:
     """Pick the task from the YAML key `task_type` (default `pretrain`)."""
     if config.task_type == TaskTypeEnum.pretrain:
         return PretrainTask(
@@ -106,7 +105,16 @@ def create_task(config: TrainingConfig, *, logger, dist_training, master_process
             device=device,
         )
     if config.task_type == TaskTypeEnum.finetune:
-        raise NotImplementedError("task_type 'finetune' is not implemented yet (P3)")
+        from client.tasks.finetune import FinetuneTask  # PEFT / transformers only when finetuning
+        return FinetuneTask(
+            config,
+            logger=logger,
+            dist_training=dist_training,
+            master_process=master_process,
+            device=device,
+            rpc_worker_rank=rpc_worker_rank,
+            rpc_num_workers=rpc_num_workers,
+        )
     raise ValueError(f"Unknown task_type: {config.task_type}")
 
 class ProgramArguments(BaseSettings):
@@ -196,7 +204,13 @@ def main():
         dist_training=dist_training,
         master_process=master_process,
         device=device,
+        rpc_worker_rank=args.rpc_worker_rank,
+        rpc_num_workers=args.rpc_num_workers,
     )
+
+    if config.task_type == TaskTypeEnum.finetune and args.payload_compression != "off":
+        raise ValueError("--payload_compression is not supported for task_type finetune (v1: named gradients and "
+                         "RAVAN states are sent uncompressed)")
 
     # Initialize metrics collection
     if args.disable_opentele:
@@ -239,13 +253,18 @@ def main():
 
     # Model initialization
     seed_everything(
-        RANDOM_SEED * args.rpc_worker_rank + dist_rank + seed_term(args.seed)
+        RANDOM_SEED * args.rpc_worker_rank + dist_rank
+        + task.seed_term(args.seed, purpose="model", restore_from_failure=args.restore_from_failure)
     )  # Use different seeds for each worker
     if configure_determinism(args.deterministic):
         logger.info("Deterministic algorithms enabled (CUBLAS_WORKSPACE_CONFIG=%s)", os.environ["CUBLAS_WORKSPACE_CONFIG"])
+        task.on_determinism()
 
     # Initialize DataLoader
-    base_seed = RANDOM_SEED * args.rpc_worker_rank + dist_rank + seed_term(args.seed)
+    base_seed = (
+        RANDOM_SEED * args.rpc_worker_rank + dist_rank
+        + task.seed_term(args.seed, purpose="data", restore_from_failure=args.restore_from_failure)
+    )
 
     train_loader, val_loader = task.build_dataloaders(
         config,
@@ -267,6 +286,7 @@ def main():
             )
 
             model.load_state_dict(latest_state)
+            model = task.on_initial_model(model)
             checkpoint = None  # We don't need to load a checkpoint since we got the state from the parameter server
 
             print_color("Model successfully restored from parameter server state")
@@ -281,6 +301,7 @@ def main():
             else:
                 # Receive the initial model from the parameter server
                 model, model_version, data_size = parameter_client.get_initial_model()
+                model = task.on_initial_model(model)
                 print_color(
                     f"Received initial model (version {model_version}, {data_size:.2f} MB) from the parameter server for worker {args.rpc_worker_rank}"
                 )
@@ -290,7 +311,7 @@ def main():
             )
 
     # report number of parameters
-    print_color("number of parameters: %.2fM" % (model.get_num_params() / 1e6,))
+    task.describe_model(model)
 
     # Create a cpu model for global synchronization (owned here, passed to the sync manager)
     global_sync_model = None
@@ -318,20 +339,14 @@ def main():
             mixed_precision=mp_policy,
             device_id=device,
             sync_module_states=True,  # sync module states across workers using parameters on rank 0
+            **task.fsdp_kwargs(config),
         )
     else:
-        model = model.to(device)
+        model = task.place_model(model, device)
 
     # Optimizer must be created after the model is wrapped with FSDP
     device_type = "cuda" if "cuda" in device else "cpu"
-    local_optimizer = configure_optimizers(
-        model,
-        config.weight_decay,
-        config.learning_rate,
-        (config.beta1, config.beta2),
-        device_type,
-        print_info=True,
-    )
+    local_optimizer = task.build_optimizer(model, config, device_type)
     if checkpoint is not None:  # if resuming training
         local_optimizer.load_state_dict(checkpoint["optimizer"])
     checkpoint = None  # free up memory
@@ -415,7 +430,7 @@ def main():
             fstats.step_tot = int(len(train_loader)/config.batch_size)
 
         logger.info(f"epoch {epoch:05d} " f"| num_steps_per_epoch {len(train_loader)} ")
-        for (X, Y) in train_loader:
+        for batch in train_loader:
             if master_process and fstats:
                 fstats.step_curr = iter_num
             if iter_num == 0:
@@ -427,16 +442,8 @@ def main():
                 logger.info(
                     f"Time to start the very first iteration: {very_first_iter_start_time_ms:.2f}ms"
                 )
-                # Print the first 5 values of X and Y after flattening for verifying that each worker is training with different data
-                print(f"X: {X.flatten()[:5]}")
-                print(f"Y: {Y.flatten()[:5]}")
-                logger.info(f"X: {X.flatten()[:5]}")
-                logger.info(f"Y: {Y.flatten()[:5]}")
-            if device_type == "cuda":
-                # pin arrays x,y, which allows us to move them to GPU asynchronously (non_blocking=True)
-                X, Y = X.to(device, non_blocking=True), Y.to(device, non_blocking=True)
-            else:
-                X, Y = X.to(device), Y.to(device)
+                task.log_first_batch(batch, logger)
+            batch = task.batch_to_device(batch, device, device_type)
 
             # determine and set the learning rate for this iteration
             lr = (
@@ -458,7 +465,8 @@ def main():
 
             # evaluate the loss on train/val sets and write checkpoints
             if (iter_num + 1) % config.eval_interval == 0:
-                val_loss = task.evaluate(model, val_loader, config)["val_loss"]
+                eval_results = task.evaluate(model, val_loader, config)
+                val_loss = eval_results["val_loss"]
                 if master_process:
                     print(
                         f"epoch {epoch:05d} "
@@ -470,10 +478,13 @@ def main():
                         f"| step {iter_num:010d} "
                         f"| val loss {val_loss:.4f}"
                     )
+                    task.log_eval(eval_results, epoch, iter_num, logger)
 
                     # current validation loss
                     if fstats:
                         fstats.loss_eval = val_loss.item()
+                        fstats.f1_val = eval_results.get("f1")
+                        fstats.em_val = eval_results.get("exact_match")
                         fstats.report()
 
                 is_best = val_loss < best_val_loss
@@ -551,10 +562,10 @@ def main():
                     else nullcontext()
                 ):
                     loss = task.forward_and_backward(
-                        model, (X, Y), config, config.gradient_accumulation_steps
+                        model, batch, config, config.gradient_accumulation_steps
                     )
             else:
-                loss = task.forward_and_backward(model, (X, Y), config, None)
+                loss = task.forward_and_backward(model, batch, config, None)
             if (iter_num + 1) % config.gradient_accumulation_steps == 0:
                 sync_manager.on_big_step()
 
@@ -573,9 +584,11 @@ def main():
                 if sync_manager.should_sync():
                     sync_manager.sync(model, global_sync_model, iter_num)
 
-                    # Increment sync round count and exit if reached max
+                    # Increment sync round count and exit if reached max (a task may first write the
+                    # sync checkpoint of that last round)
                     sync_round_count += 1
-                    if args.max_sync_rounds >= 0 and sync_round_count >= args.max_sync_rounds:
+                    last_round = args.max_sync_rounds >= 0 and sync_round_count >= args.max_sync_rounds
+                    if last_round and not task.checkpoint_last_sync_round:
                         break
 
                     if args.save_on_sync and master_process:
@@ -604,11 +617,23 @@ def main():
                         sync_checkpoint_manager.save_checkpoint(
                             checkpoint, sync_checkpoint_name, is_best=False
                         )
+
+                    if last_round:
+                        if master_process:
+                            print_color(
+                                f"Reached max_sync_rounds={args.max_sync_rounds} at iter {iter_num}, stopping",
+                                "yellow",
+                            )
+                            logger.info(
+                                f"Reached max_sync_rounds={args.max_sync_rounds} at iter {iter_num}, stopping"
+                            )
+                        break
             # timing and logging
             t1 = time.time()
             dt = t1 - t0
             t0 = t1
-            if (iter_num + 1) % config.log_interval == 0:
+            log_now = task.log_step_now(iter_num, config)
+            if log_now:
                 if dist_training:
                     # get loss as float. note: this is a CPU-GPU sync point
                     # scale up to undo the division above, approximating the true total loss (exact would have been a sum)
@@ -619,7 +644,7 @@ def main():
                     # earlier and shifts the CUDA caching allocator's reserved memory in the step line.
                     # The exporter gets a float below.
                     lossf = loss
-            if (iter_num + 1) % config.log_interval == 0 and master_process:
+            if log_now and master_process:
                 # Capture the max GPU memory usage (zeros without a visible GPU)
                 reserved_memory, allocated_memory, peak_allocated, max_reserved = cuda_memory_mb()
 
@@ -643,7 +668,7 @@ def main():
                     f"| peak allocated memory {peak_allocated:.2f} MB"
                     f"| max reserved memory {max_reserved:.2f} MB"
                 )
-            elif (iter_num + 1) % config.log_interval == 0:
+            elif log_now:
                 # Capture the max GPU memory usage (zeros without a visible GPU)
                 reserved_memory, allocated_memory, peak_allocated, max_reserved = cuda_memory_mb()
 

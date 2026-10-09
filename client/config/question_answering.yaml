@@ -1,0 +1,24 @@
+# Finetuning: extractive question answering on SQuAD with GPT-2 (GPT2ForQuestionAnswering).
+# Data: python client/data/squad/prepare.py (writes client/data/squad/{train,val}_gpt2.bin).
+# Run: see docs/finetuning.md (PS: python -m server.parameter_server --task_type finetune ...).
+task_type: finetune
+finetune_task: question_answering
+adaptation: lora   # lora | ravan | hybrid_lora (or a mapping with `method` and settings)
+init_from: hf      # the Hugging Face GPT-2 weights; the QA head is new
+run_name: question_answering
+
+model:
+  name: gpt2
+  block_size: 384
+
+# Dataset Configuration
+dataset: 'squad'  # Dataset to be used for training and evaluation
+
+# Training Configuration
+batch_size: 32  # Batch size for training
+num_epochs: 10  # Number of epochs to train
+
+# Evaluation Configuration
+eval_batch_size: 32  # Batch size for evaluation
+eval_interval: 500  # Interval for evaluation during training
+eval_iters: -1  # Number of iterations for evaluation; -1 means evaluate all

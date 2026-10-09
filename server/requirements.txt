@@ -5,3 +5,5 @@ protobuf
 torch
 numpy
 pydantic
+transformers
+peft

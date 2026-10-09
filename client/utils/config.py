@@ -2,9 +2,9 @@ import os
 import pickle
 from dataclasses import dataclass
 from pathlib import Path
-from pydantic import BaseModel, Field, PrivateAttr, model_validator
+from pydantic import AliasChoices, BaseModel, Field, PrivateAttr, field_validator, model_validator
 import yaml
-from typing import Optional
+from typing import List, Optional, Union
 from enum import Enum
 import torch
 
@@ -22,10 +22,44 @@ class InitFromEnum(str, Enum):
     pretrain = "pretrain"
     gpt2 = "gpt2"
     llama = "llama"
+    hf = "hf"           # finetuning: the Hugging Face pretrained weights of the model (GPT-2 or LLaMA)
 
 class TaskTypeEnum(str, Enum):
     pretrain = "pretrain"
     finetune = "finetune"
+
+class FinetuneTaskEnum(str, Enum):
+    """What a finetuning run trains (``finetune_task``)."""
+    text_generation = "text_generation"
+    question_answering = "question_answering"
+
+class AdaptationEnum(str, Enum):
+    """Parameter-efficient adaptation of a finetuning run (``adaptation.method``)."""
+    lora = "lora"
+    ravan = "ravan"
+    hybrid_lora = "hybrid_lora"
+
+class AdaptationConfig(BaseModel):
+    """Adapter settings of a finetuning run. The YAML may give the method alone (``adaptation: ravan``).
+
+    The defaults are the values the finetuning branch hard-coded (rank 8, alpha 32, dropout 0.1; RAVAN:
+    4 heads, B variance 0, R and A variance 0.02, random-normal initialisation)."""
+    method: AdaptationEnum = Field(AdaptationEnum.lora, description="lora | ravan | hybrid_lora")
+    r: int = Field(8, description="Adapter rank")
+    lora_alpha: Union[int, float] = Field(32, description="Adapter scaling numerator (scaling = lora_alpha / r)")
+    lora_dropout: float = Field(0.1, description="Dropout on the adapter input")
+    target_modules: Optional[List[str]] = Field(
+        None, description="Modules to adapt (full paths or PEFT-style suffixes). Default: by model and task, "
+                          "see client/tasks/finetune/adapters.py")
+    ravan_num_heads: int = Field(4, description="RAVAN: number of heads")
+    ravan_b_var: float = Field(0.0, description="RAVAN: initial variance of B")
+    ravan_r_var: float = Field(0.02, description="RAVAN: initial variance of R")
+    ravan_a_var: float = Field(0.02, description="RAVAN: initial variance of A")
+    ravan_init_scheme: str = Field("random_normal", description="RAVAN: initialisation scheme")
+
+class HybridLoraConfig(BaseModel):
+    """Hybrid LoRA: alternate between training the LoRA adapters and the backbone."""
+    lora_phase_iters: int = Field(5, description="Big steps of the LoRA phase after every parameter-server sync; the backbone (LLM) phase follows until the next sync")
 
 class ModelTypeEnum(str, Enum):
     gpt2 = "gpt2"
@@ -61,6 +95,18 @@ class RunPaths:
 
 class TrainingConfig(BaseModel):
     task_type: TaskTypeEnum = Field(TaskTypeEnum.pretrain, description="Task type: pretrain or finetune")
+    # Finetuning (task_type: finetune); ignored by pretraining, which refuses adaptation / hybrid_lora
+    finetune_task: FinetuneTaskEnum = Field(
+        FinetuneTaskEnum.text_generation,
+        validation_alias=AliasChoices("finetune_task", "task"),
+        description="Finetuning task: text_generation | question_answering (the old key `task` is accepted)")
+    adaptation: Optional[AdaptationConfig] = Field(
+        None, description="Finetuning adapter (lora | ravan | hybrid_lora, or a mapping with `method` and settings). "
+                          "Unset: the ADAPTATION_METHOD environment variable, else lora")
+    hybrid_lora: Optional[HybridLoraConfig] = Field(None, description="Hybrid LoRA phase settings (adaptation hybrid_lora)")
+    hf_model_id: Optional[str] = Field(
+        None, description="Finetuning, init_from hf: Hugging Face model id or local snapshot directory. Default by "
+                          "model.name (gpt2, meta-llama/Llama-3.2-1B, meta-llama/Llama-3.1-8B)")
     init_from: InitFromEnum = Field(InitFromEnum.scratch, description="Where to init from")
     run_name: Optional[str] = Field(
         None,
@@ -109,6 +155,22 @@ class TrainingConfig(BaseModel):
 
     # Runtime output paths (not YAML fields): set by resolve_run_paths()
     _run_paths: Optional[RunPaths] = PrivateAttr(default=None)
+
+    @field_validator("adaptation", mode="before")
+    @classmethod
+    def _adaptation_shorthand(cls, value):
+        # `adaptation: ravan` is short for `adaptation: {method: ravan}`
+        if isinstance(value, (str, AdaptationEnum)):
+            return {"method": value}
+        return value
+
+    @model_validator(mode="after")
+    def _finetune_keys_need_finetune(self):
+        if self.task_type != TaskTypeEnum.finetune:
+            given = [k for k in ("adaptation", "hybrid_lora", "hf_model_id") if getattr(self, k) is not None]
+            if given:
+                raise ValueError(f"{', '.join(given)} need task_type: finetune (got task_type: {self.task_type.value})")
+        return self
 
     @model_validator(mode="before")
     @classmethod

@@ -1,0 +1,36 @@
+# P3 gate scenarios E9a/E9b: Llama-3.2-1B(-Instruct) from the Hugging Face weights (init_from: hf, offline cache),
+# text generation on tiny-shakespeare tokenised with the Llama tokenizer (client/data/shakespeare_llama, linked).
+# No output paths (the harness adds --runs_root). No evaluation (the test-accuracy pass would run over the whole
+# validation split).
+task_type: finetune
+finetune_task: text_generation
+init_from: hf
+# The base Llama-3.2-1B weights are not in the offline cache (gated; no Hugging Face token on the server);
+# the cached Llama-3.2-1B-Instruct snapshot (same architecture and tokenizer) is used instead.
+hf_model_id: /research/nfs_liu_1736/william/hf_cache/transformers/models--meta-llama--Llama-3.2-1B-Instruct/snapshots/9213176726f574b556790deb65791e0c5aa438b6
+model:
+  name: llama_1b
+  block_size: 256
+dataset: shakespeare_llama
+num_epochs: 1
+batch_size: 8
+eval_batch_size: 8
+equivalent_batch_size: 32
+eval_interval: 100000000
+eval_iters: 10
+log_interval: 1
+learning_rate: 0.0002
+weight_decay: 0.1
+beta1: 0.9
+beta2: 0.95
+grad_clip: 1.0
+decay_lr: true
+warmup_iters: 10
+lr_decay_iters: 1000
+min_lr: 0.00002
+device: cuda
+backend: nccl
+sharding_strategy: full_shard
+always_save_checkpoint: false
+max_checkpoints: 1
+wandb_log: false

@@ -54,24 +54,30 @@ class ParameterClient:
     def close(self):
         self.channel.close()
 
-    def _serialize_gradients(self, grads, big_steps, model_version):
+    def _serialize_gradients(self, grads, big_steps, model_version, names=None):
         if self.codec.enabled:
+            if names is not None:
+                raise ValueError("--payload_compression is not supported for named (finetuning) gradients")
             buffer, self.last_send_stats = self.codec.encode_gradients(grads, big_steps, model_version, self.dtype)
             return buffer, buffer.getvalue()
-        buffer = io.BytesIO()
-        torch.save({
+        payload = {
             'grads': [g.to(self.dtype) for g in grads],
             'big_steps': big_steps,
             'model_version': model_version
-        }, buffer)
+        }
+        if names is not None:
+            # finetuning: the parameter name of every tensor; the finetuning PS applies each delta by name
+            payload['names'] = list(names)
+        buffer = io.BytesIO()
+        torch.save(payload, buffer)
         return buffer, buffer.getvalue()
 
-    def send_gradients(self, grads, big_steps, model_version):
+    def send_gradients(self, grads, big_steps, model_version, names=None):
         if self.tracer:
             with self.tracer.start_as_current_span("serialize_local_model_to_buffer"):
-                buffer, serialized_grads = self._serialize_gradients(grads, big_steps, model_version)
+                buffer, serialized_grads = self._serialize_gradients(grads, big_steps, model_version, names)
         else:
-            buffer, serialized_grads = self._serialize_gradients(grads, big_steps, model_version)
+            buffer, serialized_grads = self._serialize_gradients(grads, big_steps, model_version, names)
         
         def grad_generator():
             for i in range(0, len(serialized_grads), GRPC_CHUNK_SIZE):
@@ -161,6 +167,60 @@ class ParameterClient:
             except grpc.RpcError as e:
                 if attempt == MAX_RETRY_ATTEMPTS - 1:
                     raise Exception(f"Failed to get updated parameters after {MAX_RETRY_ATTEMPTS} attempts: {e}")
+                print(f"Attempt {attempt + 1} failed. Retrying...")
+                time.sleep(5)  # Wait for 5 second before retrying
+
+    def send_ravan_state(self, ravan_state, big_steps, version):
+        """Send a RAVAN state (the products s_i * R_i of the trainable R parameters) to the finetuning PS
+        (``ReceiveRavanState``); returns the payload size in MB."""
+        buffer = io.BytesIO()
+        torch.save({
+            'ravan_state': {k: v.to(self.dtype) for k, v in ravan_state.items()},
+            'big_steps': big_steps,
+            'version': version
+        }, buffer)
+        serialized_state = buffer.getvalue()
+
+        def state_generator():
+            for i in range(0, len(serialized_state), GRPC_CHUNK_SIZE):
+                yield parameter_server_pb2.RavanStateChunk(payload=serialized_state[i:i+GRPC_CHUNK_SIZE])
+
+        for attempt in range(MAX_RETRY_ATTEMPTS):
+            try:
+                self.stub.ReceiveRavanState(state_generator())
+                break
+            except grpc.RpcError as e:
+                if attempt == MAX_RETRY_ATTEMPTS - 1:
+                    raise Exception(f"Failed to send the RAVAN state after {MAX_RETRY_ATTEMPTS} attempts: {e}")
+                print(f"Attempt {attempt + 1} failed. Retrying...")
+                time.sleep(5)  # Wait for 5 second before retrying
+
+        data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
+        self.total_data_sent += data_size
+
+        return data_size
+
+    def get_ravan_update(self):
+        """Receive the aggregated RAVAN state (``SendRavanUpdate``); returns (state, version, size in MB)."""
+        for attempt in range(MAX_RETRY_ATTEMPTS):
+            try:
+                buffer = io.BytesIO()
+                for response in self.stub.SendRavanUpdate(parameter_server_pb2.EmptyRequest()):
+                    buffer.write(response.payload)
+
+                buffer.seek(0)
+                data = torch.load(buffer, weights_only=False)
+
+                data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
+                self.total_data_received += data_size
+
+                # Notify the server that the update was received successfully
+                self.stub.NotifyParametersReceived(parameter_server_pb2.EmptyRequest())
+
+                return data['ravan_state'], data['version'], data_size
+            except grpc.RpcError as e:
+                if attempt == MAX_RETRY_ATTEMPTS - 1:
+                    raise Exception(f"Failed to get the RAVAN update after {MAX_RETRY_ATTEMPTS} attempts: {e}")
                 print(f"Attempt {attempt + 1} failed. Retrying...")
                 time.sleep(5)  # Wait for 5 second before retrying
 

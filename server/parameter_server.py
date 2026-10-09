@@ -471,6 +471,9 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
 
 # Multi-PS all-reduce is pretraining-only infrastructure: these flags are accepted only with
 # --task_type pretrain (finetuning tasks decide their own aggregation strategy).
+# --task_type finetune starts the finetuning PS (server/ravan_ps.py: named pseudo-gradients for
+# lora / hybrid_lora, RAVAN states for ravan); --sync_mode and --adaptation belong to it.
+FINETUNE_ONLY = ('sync_mode', 'adaptation')
 MULTI_PS_DEFAULTS = {
     'ps_rank': 0,
     'num_ps': 1,
@@ -495,6 +498,14 @@ def parse_arguments():
                         help='Task type of the clients (default: pretrain). The multi-PS flags (--num_ps, --ps_rank, --ps_sync_interval, '
                              '--dist_master_addr, --dist_master_port) are accepted only with pretrain: multi-PS all-reduce is '
                              'pretraining-only infrastructure; finetuning tasks decide their own aggregation strategy.')
+    # Finetuning PS arguments (--task_type finetune only)
+    parser.add_argument('--sync_mode', type=str, choices=['async', 'sync'], default=None,
+                        help="Finetuning PS only (default async): 'async' = clients poll CheckSyncStatus (time-based, "
+                             "--sync_interval seconds); 'sync' = clients sync every N big steps (client --sync_mode sync) "
+                             "and the PS answers an update request only after the round is aggregated.")
+    parser.add_argument('--adaptation', type=str, choices=['lora', 'ravan', 'hybrid_lora'], default=None,
+                        help='Finetuning PS only, informational: the adapter of the clients (logged). The finetuning PS '
+                             'serves named pseudo-gradients (lora, hybrid_lora) and RAVAN states (ravan).')
     # Distributed PS arguments (pretraining only; defaults in MULTI_PS_DEFAULTS, None = not given)
     parser.add_argument('--ps_rank', type=int, default=None, help='Rank of this PS in distributed group (0, 1, 2, ...)')
     parser.add_argument('--num_ps', type=int, default=None, help='Total number of PSs in the system')
@@ -507,9 +518,16 @@ def parse_arguments():
         parser.error(f"{', '.join(given)}: the multi-PS flags are accepted only with --task_type pretrain "
                      f"(got --task_type {args.task_type}). Multi-PS all-reduce is pretraining-only infrastructure; "
                      f"finetuning tasks decide their own aggregation strategy.")
+    if args.task_type == 'finetune' and args.payload_compression != 'off':
+        parser.error("--payload_compression: the finetuning PS (--task_type finetune) does not compress payloads (v1)")
+    given_ft = [f"--{name}" for name in FINETUNE_ONLY if getattr(args, name) is not None]
+    if given_ft and args.task_type != 'finetune':
+        parser.error(f"{', '.join(given_ft)}: accepted only with --task_type finetune (got --task_type {args.task_type}).")
     for name, default in MULTI_PS_DEFAULTS.items():
         if getattr(args, name) is None:
             setattr(args, name, default)
+    if args.sync_mode is None:
+        args.sync_mode = 'async'
     return args
 
 def serve(rpc_master_port, rpc_num_workers, sync_interval, log_folder, use_low_precision,
@@ -533,6 +551,11 @@ def serve(rpc_master_port, rpc_num_workers, sync_interval, log_folder, use_low_p
 def main():
     args = parse_arguments()
     args.log_folder = os.path.join(args.log_folder, str(args.rpc_master_port))
+    if args.task_type == 'finetune':
+        from server.ravan_ps import serve_finetune
+        serve_finetune(args.rpc_master_port, args.rpc_num_workers, args.sync_interval, args.log_folder,
+                       args.use_low_precision, sync_mode=args.sync_mode, adaptation=args.adaptation)
+        return
     serve(args.rpc_master_port, args.rpc_num_workers, args.sync_interval, args.log_folder, args.use_low_precision,
           args.ps_rank, args.num_ps, args.ps_sync_interval, args.dist_master_addr, args.dist_master_port,
           payload_compression=args.payload_compression, quantization_mode=args.quantization_mode)

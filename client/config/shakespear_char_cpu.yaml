@@ -8,7 +8,6 @@ eval_interval: 250 # keep frequent because we'll overfit
 eval_iters: 200
 log_interval: 1 # don't print too too often
 
-gradient_accumulation_steps: 1 # good for memory, but bad for speed, so keep it low
 
 # we expect to overfit on this small dataset, so only save when val improves
 always_save_checkpoint: False

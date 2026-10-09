@@ -208,5 +208,10 @@ CLAUDE.md
 runs/
 client/data/squad_subset/
 
+# Finetuning (refactor-phase2): local environments, results, site settings of the hybrid-LoRA demo scripts
+venv*/
+results/
+*.pth
+scripts/finetune/sites/.env
 # site settings (copy of sites.env.example)
 sites.env

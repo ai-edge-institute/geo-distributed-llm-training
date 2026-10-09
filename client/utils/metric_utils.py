@@ -73,8 +73,9 @@ class FluxdbExporter:
         self.comp_ratio = None              # compressed / uncompressed payload size
         self.skew_factor = None             # skew of the quantised values (-1 without Huffman coding)
         
-        # self.f1_val = -1.0
-        # self.em_val = -1.0
+        # metrics: evaluation of question-answering finetuning (None = not reported)
+        self.f1_val = None
+        self.em_val = None
     
     def _is_finite(self, x: Optional[float]) -> bool:
         return (x is not None) and isinstance(x, (int, float)) and math.isfinite(float(x))
@@ -126,6 +127,10 @@ class FluxdbExporter:
             points.append(self._base_point("loss_train").field("value", float(self.loss_train)))
         if self._is_finite(self.loss_eval):
             points.append(self._base_point("loss_eval").field("value", float(self.loss_eval)))
+        if self._is_finite(self.f1_val):
+            points.append(self._base_point("f1_val").field("value", float(self.f1_val)))
+        if self._is_finite(self.em_val):
+            points.append(self._base_point("em_val").field("value", float(self.em_val)))
 
         points.append(self._base_point("mem_curr").field("value", float(self.mem_curr)))
         points.append(self._base_point("mem_peak").field("value", float(self.mem_peak)))
