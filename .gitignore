@@ -44,3 +44,5 @@ out*
 results/*
 *.pth
 *.bin
+# site settings of the hybrid-LoRA demo scripts
+scripts/finetune/sites/.env
