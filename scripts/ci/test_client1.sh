@@ -1,4 +1,5 @@
 #!/bin/bash
+cd "$(dirname "$(readlink -f "$0")")/../.."   # jump to repo root regardless of caller's CWD; readlink -f resolves symlinks so PATH-based invocation works too
 
 # Start Client 1 connecting to PS1
 # Client 1 -> PS1 (port 60002)
@@ -10,7 +11,7 @@ echo "Client 1 -> PS1 (localhost:60002)"
 echo ""
 
 echo "Starting Client 1 (PS1 - port 60002)..."
-python -m client.train \
+python -m client.main \
     --config client/config/openwebtext_gpt.yaml \
     --rpc_master_addr localhost \
     --rpc_master_port 60002 \

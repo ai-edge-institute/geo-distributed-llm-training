@@ -1,0 +1,29 @@
+{
+  "_doc": "Comparator tolerances per profile (read by compare.py). fsdp: checked against the P0-B noise floor (_noise_floor_fsdp below); feature: provisional until P2; fedavg: E4/E6, from _noise_floor_fedavg. Trainer losses are printed with 4 decimals, so loss_abs below 1e-4 means 'identical printed value'; the tensor-wise state check is the precise one. null = not used. A step passes when |d| <= loss_abs or |d| <= loss_rel*|golden|; with both null it must be exact. mb_rel applies to sync/PS payload sizes (printed in MB with 2 decimals). params_atol applies to the parameter samples printed by print_layer_params (4 decimals). state_atol is the max |d| per tensor element; for E-tier stats the sum/abs_sum bound is state_atol*numel.",
+  "cpu":     {"loss_abs": 0.0,  "loss_rel": null, "loss_rmse": null, "eval_abs": 0.0,  "eval_rel": null, "state_atol": 0.0,  "params_atol": 0.0,    "mb_rel": 0.0},
+  "gpu":     {"loss_abs": 1e-5, "loss_rel": null, "loss_rmse": null, "eval_abs": 1e-5, "eval_rel": null, "state_atol": 1e-6, "params_atol": 1e-4,   "mb_rel": 0.0},
+  "fsdp":    {"loss_abs": null, "loss_rel": 1e-3, "loss_rmse": 1e-3, "eval_abs": null, "eval_rel": 1e-3, "state_atol": 1e-4, "params_atol": 1e-3,   "mb_rel": 0.0,
+              "_note": "P0-B noise floor: 10x the measured E1 spread is below every plan default, so the defaults are kept (rule: max(10 x spread, default))"},
+  "feature": {"loss_abs": null, "loss_rel": 1e-2, "loss_rmse": 1e-2, "eval_abs": null, "eval_rel": 1e-2, "state_atol": 1e-2, "params_atol": 1e-2,   "mb_rel": 0.01,
+              "_note": "provisional placeholder for P2 (quantised payloads): replace with the measured quantisation error of the source branch's golden"},
+  "fedavg":  {"loss_abs": null, "loss_rel": 0.035, "loss_rmse": 0.051, "eval_abs": 0.057, "eval_rel": 1e-3, "state_atol": 0.0035, "params_atol": 1e-3, "mb_rel": 0.0,
+              "_note": "E4/E6 (three GPT-2 clients, bf16, PS sums three terms in arrival order, Flash Attention backward non-deterministic): not reproducible within fsdp even at the same code. 3 x the largest same-code spread in _noise_floor_fedavg (step rel 0.01155 -> 0.035, step RMSE 0.01686 -> 0.051, eval abs 0.0187 -> 0.057, state max/min 0.00114 -> 0.0035); everything else as fsdp"},
+  "_noise_floor_fedavg": {
+    "measured": "2026-10-09 UTC by validation/p1/t1.5/envelope.py (output validation/p1/t1.5/envelope_E4.json), scenario E4, seed 4096, 3 x 719 steps, 2 evals and 4 checkpoints (state_stats) per client",
+    "runs": {"golden": "validation/golden/baseline-harness/E4 (baseline-harness e521715, cards 0,1,3)",
+             "baseline_repeat": "validation/p1/t1.5/noise/E4-baseline-repeat (baseline-harness e521715, cards 0,1,2)",
+             "gate": "validation/candidate/refactor-phase1/9a0b5ab/E4 (refactor-phase1 9a0b5ab, cards 0,1,3)"},
+    "baseline_repeat_vs_golden": {"step_loss_max_abs": 0.0937, "step_loss_max_rel": 0.01142, "step_loss_rmse": 0.01686, "eval_loss_max_abs": 0.0172, "state_stats_max_min_abs": 0.00104, "state_stats_sum_abs_sum_per_element": 5.22e-06},
+    "gate_vs_baseline_repeat": {"step_loss_max_abs": 0.0937, "step_loss_max_rel": 0.01155, "step_loss_rmse": 0.01668, "eval_loss_max_abs": 0.0187, "state_stats_max_min_abs": 0.00114, "state_stats_sum_abs_sum_per_element": 7.13e-06},
+    "for_information": {"gate_vs_golden": {"step_loss_max_rel": 0.01142, "step_loss_rmse": 0.01783, "eval_loss_max_abs": 0.0031, "state_stats_max_min_abs": 0.00136},
+                        "E6_gate_vs_E4_golden": {"step_loss_max_rel": 0.02054, "step_loss_rmse": 0.02038, "eval_loss_max_abs": 0.0047, "state_stats_max_min_abs": 0.000674},
+                        "E6_gate_vs_E4_gate": {"step_loss_max_rel": 0.02054, "step_loss_rmse": 0.02259, "eval_loss_max_abs": 0.0062, "state_stats_max_min_abs": 0.00125}},
+    "caveat": "the first differences appear before the first PS sync (iter 205-209, sync at 239) as one bf16 step of the printed loss (e.g. 9.0 vs 9.0469); the clients warn 'Flash Attention defaults to a non-deterministic algorithm'. Three samples only; widen from more repeats if a same-code pair ever exceeds these bounds"
+  },
+  "_noise_floor_fsdp": {
+    "measured": "2026-10-09 UTC, validation/golden/baseline-harness/E1 vs validation/p0/noise/E1-repeat (same seed 4096, baseline-harness e521715, GPT-2 124M FSDP nproc 2 on cards 1,2, 191 steps, 2 rounds)",
+    "step_loss_max_abs": 0.0, "step_loss_max_rel": 0.0, "step_loss_rmse": 0.0, "eval_loss_max_abs": 0.0,
+    "state_stats_max_min_abs": 3.2e-07, "state_stats_sum_abs_sum_per_element": 9.2e-09,
+    "caveat": "losses are printed with 4 decimals, so the loss spread is below print resolution; E-tier state is compared through state_stats.json (max/min/sum/abs-sum per tensor), not element-wise; E1 is 191 steps, much shorter than the plan's 20-30 min"
+  }
+}

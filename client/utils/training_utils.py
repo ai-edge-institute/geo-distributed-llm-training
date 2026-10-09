@@ -24,9 +24,36 @@ def seed_everything(seed):
     random.seed(seed)
     np.random.seed(seed)
 
-def initialize_model(init_from, model_config: ModelConfig, print_info=False):
+def seed_term(cli_seed=None):
+    """The run-specific term of the per-process seeds (RANDOM_SEED * rpc_worker_rank + dist_rank + term).
+
+    Precedence: --seed (cli_seed) > the GDLT_SEED environment variable > int(time.time()) % (2**32 - 1).
+    Without --seed and GDLT_SEED the term is time-based, as before, so two runs never match.
+    """
+    if cli_seed is not None:
+        return int(cli_seed)
+    env_seed = os.environ.get("GDLT_SEED")
+    if env_seed:
+        return int(env_seed)
+    return int(time.time()) % (2**32 - 1)
+
+def configure_determinism(enabled=False):
+    """Turn on deterministic algorithms when --deterministic is given or GDLT_DETERMINISTIC=1.
+
+    Sets CUBLAS_WORKSPACE_CONFIG=:4096:8 when it is unset or empty (cuBLAS needs it for deterministic
+    GEMMs; an explicit value is kept) and calls torch.use_deterministic_algorithms(True, warn_only=True):
+    ops without a deterministic kernel warn instead of failing. Returns whether it was enabled.
+    """
+    if not (enabled or os.environ.get("GDLT_DETERMINISTIC") == "1"):
+        return False
+    if not os.environ.get("CUBLAS_WORKSPACE_CONFIG"):
+        os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"
+    torch.use_deterministic_algorithms(True, warn_only=True)
+    return True
+
+def initialize_model(init_from, model_config: ModelConfig, print_info=False, out_dir=None):
+    """out_dir: checkpoint directory (TrainingConfig.out_dir); needed for init_from=resume (ckpt.pt)."""
     model_args = model_config.dict()
-    out_dir = model_config.out_dir
     if init_from == InitFromEnum.scratch:
         if model_config.name == ModelTypeEnum.gpt2:
             print_color("Initializing a new model from scratch", 'yellow') if print_info else None
@@ -54,6 +81,8 @@ def initialize_model(init_from, model_config: ModelConfig, print_info=False):
         else:
             raise NotImplementedError(f"Unknown model type: {model_config.name}")
     elif init_from == InitFromEnum.resume:
+        if out_dir is None:
+            raise ValueError("init_from=resume needs the checkpoint directory (out_dir)")
         if model_config.name == ModelTypeEnum.gpt2:
             print_color(f"Resuming training from {out_dir}", 'yellow')
             ckpt_path = os.path.join(out_dir, 'ckpt.pt')

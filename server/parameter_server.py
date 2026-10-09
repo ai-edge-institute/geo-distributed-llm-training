@@ -17,6 +17,8 @@ import io
 
 from shared.config import GRPC_CHUNK_SIZE
 
+from server import multi_ps
+
 from enum import Enum, auto
 
 
@@ -147,71 +149,39 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             assert direction == DataCategory.SEND, "Invalid data category"
             self.log_and_print(f"Sent {size_str} of data. Total data sent: {total_size_str}")
 
+    # Multi-PS all-reduce: thin delegates to server/multi_ps.py (the servicer keeps the phase
+    # machine, the counters and the log lines)
     def setup_pytorch_distributed(self):
         """Initialize PyTorch distributed process group for PS all-reduce"""
-        # Set environment variables for distributed setup
-        os.environ['MASTER_ADDR'] = self.master_addr
-        os.environ['MASTER_PORT'] = str(self.master_port)
-        os.environ['WORLD_SIZE'] = str(self.num_ps)
-        os.environ['RANK'] = str(self.ps_rank)
-        
-        # Initialize process group with Gloo backend (CPU communication)
-        dist.init_process_group(
-            backend='gloo',  # CPU backend
-            rank=self.ps_rank,
-            world_size=self.num_ps
-        )
-        
+        multi_ps.setup_pytorch_distributed(self.ps_rank, self.num_ps, self.master_addr, self.master_port)
         self.log_and_print(f"PS rank {self.ps_rank} initialized distributed group (world_size={self.num_ps})")
 
     def perform_model_allreduce(self):
         """Perform all-reduce on model parameters using PyTorch distributed"""
         # Note: phase already set to ALLREDUCE_SYNC by caller
-        torch.distributed.barrier() # Block until all PSs are ready
-        self.log_and_print(f"PS rank {self.ps_rank}: Starting model parameter all-reduce (round {self.client_ps_round_counter})")
-        
-        # Get current model parameters
-        model_params = []
-        for param in self.model.parameters():
-            # Ensure CPU tensor for Gloo backend
-            param_cpu = param.data.cpu()
-            model_params.append(param_cpu)
-        
-        # Perform all-reduce on each model parameter
-        for i, param_tensor in enumerate(model_params):
-            # All-reduce with SUM operation, then manually average
-            dist.all_reduce(param_tensor, op=dist.ReduceOp.SUM)
-            # Divide by number of PSs to get average
-            param_tensor /= self.num_ps
-        self.log_and_print(f"PS rank {self.ps_rank}: All-reduced model parameters")
-        
-        # Update model with all-reduced parameters
-        for param, avg_param in zip(self.model.parameters(), model_params):
-            param.data.copy_(avg_param.to(param.device))
+        multi_ps.perform_model_allreduce(
+            self.model, self.num_ps,
+            after_barrier=lambda: self.log_and_print(f"PS rank {self.ps_rank}: Starting model parameter all-reduce (round {self.client_ps_round_counter})"),
+            after_allreduce=lambda: self.log_and_print(f"PS rank {self.ps_rank}: All-reduced model parameters"),
+        )
 
     def cleanup_distributed(self):
         """Cleanup distributed process group"""
         if self.enable_ps_allreduce and dist.is_initialized():
-            dist.destroy_process_group()
+            multi_ps.cleanup_distributed()
             self.log_and_print(f"PS rank {self.ps_rank}: Cleaned up distributed process group")
 
     def _receive_initial_model_from_ps0(self):
         """Non-zero PS ranks wait for PS0 to broadcast the initial model, then initialize locally and switch to INIT_SENDING."""
         try:
             self.log_and_print(f"PS rank {self.ps_rank}: Waiting to receive initial model from PS0 ...")
-            obj_list = [None]
-            # Blocks until PS0 broadcasts the serialized initial model bytes
-            dist.broadcast_object_list(obj_list, src=0)
-            serialized_model = obj_list[0]
-            assert isinstance(serialized_model, (bytes, bytearray)), "Expected serialized model bytes from PS0"
-
-            buffer = io.BytesIO(serialized_model)
-            model = torch.load(buffer, map_location='cpu', weights_only=False)
+            stats = {}
+            model = multi_ps.receive_initial_model_from_ps0(stats=stats)
 
             with self.init_condition:
                 self.model = model
                 self.optimizer = torch.optim.SGD(self.model.parameters(), lr=1.0)
-                data_size = len(serialized_model)
+                data_size = stats["bytes"]
                 self.total_data_received += data_size
                 self.log_data_size(data_size, DataCategory.RECEIVE)
                 self.latest_model_state = copy.deepcopy(self.model.state_dict())
@@ -482,20 +452,42 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         allowed = (self.ps_rank == 0) and (request.worker_rank == 0)
         return parameter_server_pb2.NegotiationResponse(allowed=allowed)
 
+# Multi-PS all-reduce is pretraining-only infrastructure: these flags are accepted only with
+# --task_type pretrain (finetuning tasks decide their own aggregation strategy).
+MULTI_PS_DEFAULTS = {
+    'ps_rank': 0,
+    'num_ps': 1,
+    'ps_sync_interval': 1,
+    'dist_master_addr': 'localhost',
+    'dist_master_port': 29500,
+}
+
 def parse_arguments():
     parser = argparse.ArgumentParser(description="Parameter Server")
     parser.add_argument('--rpc_master_port', type=int, default=4242, help='Port of the RPC master node (the parameter server).')
     parser.add_argument('--rpc_num_workers', type=int, default=1, help='Number of workers for training, excluding the parameter server.')
     parser.add_argument('--sync_interval', type=int, default=60, help='Synchronization interval in seconds.')
-    parser.add_argument('--log_folder', type=str, default='ps_logs', help='Folder to store log files.')
+    parser.add_argument('--log_folder', type=str, default='runs_ps', help='Parent folder of the PS logs; the log goes to <log_folder>/<rpc_master_port>/parameter_server.log.')
     parser.add_argument('--use_low_precision', action='store_true', help='Use low precision (BF16) for gradient and parameter communication.')
-    # New distributed PS arguments
-    parser.add_argument('--ps_rank', type=int, default=0, help='Rank of this PS in distributed group (0, 1, 2, ...)')
-    parser.add_argument('--num_ps', type=int, default=1, help='Total number of PSs in the system')
-    parser.add_argument('--ps_sync_interval', type=int, default=1, help='Perform PS all-reduce every N client-PS rounds')
-    parser.add_argument('--dist_master_addr', type=str, default='localhost', help='Master address for PyTorch distributed')
-    parser.add_argument('--dist_master_port', type=int, default=29500, help='Master port for PyTorch distributed')
+    parser.add_argument('--task_type', type=str, choices=['pretrain', 'finetune'], default='pretrain',
+                        help='Task type of the clients (default: pretrain). The multi-PS flags (--num_ps, --ps_rank, --ps_sync_interval, '
+                             '--dist_master_addr, --dist_master_port) are accepted only with pretrain: multi-PS all-reduce is '
+                             'pretraining-only infrastructure; finetuning tasks decide their own aggregation strategy.')
+    # Distributed PS arguments (pretraining only; defaults in MULTI_PS_DEFAULTS, None = not given)
+    parser.add_argument('--ps_rank', type=int, default=None, help='Rank of this PS in distributed group (0, 1, 2, ...)')
+    parser.add_argument('--num_ps', type=int, default=None, help='Total number of PSs in the system')
+    parser.add_argument('--ps_sync_interval', type=int, default=None, help='Perform PS all-reduce every N client-PS rounds')
+    parser.add_argument('--dist_master_addr', type=str, default=None, help='Master address for PyTorch distributed')
+    parser.add_argument('--dist_master_port', type=int, default=None, help='Master port for PyTorch distributed')
     args = parser.parse_args()
+    given = [f"--{name}" for name in MULTI_PS_DEFAULTS if getattr(args, name) is not None]
+    if given and args.task_type != 'pretrain':
+        parser.error(f"{', '.join(given)}: the multi-PS flags are accepted only with --task_type pretrain "
+                     f"(got --task_type {args.task_type}). Multi-PS all-reduce is pretraining-only infrastructure; "
+                     f"finetuning tasks decide their own aggregation strategy.")
+    for name, default in MULTI_PS_DEFAULTS.items():
+        if getattr(args, name) is None:
+            setattr(args, name, default)
     return args
 
 def serve(rpc_master_port, rpc_num_workers, sync_interval, log_folder, use_low_precision,
@@ -516,7 +508,7 @@ def serve(rpc_master_port, rpc_num_workers, sync_interval, log_folder, use_low_p
 
 def main():
     args = parse_arguments()
-    args.log_folder = args.log_folder + "-" + str(args.rpc_master_port)
+    args.log_folder = os.path.join(args.log_folder, str(args.rpc_master_port))
     serve(args.rpc_master_port, args.rpc_num_workers, args.sync_interval, args.log_folder, args.use_low_precision,
           args.ps_rank, args.num_ps, args.ps_sync_interval, args.dist_master_addr, args.dist_master_port)
 

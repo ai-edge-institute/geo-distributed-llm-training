@@ -62,6 +62,7 @@ class IterableTextDataset(IterableDataset):
         worker_info = torch.utils.data.get_worker_info()
         if worker_info is None:  # single-process data loading
             start, end = 0, self.data_len
+            worker_id = "main"  # used by the shuffle log line below
         else:  # in a worker process
             per_worker = int(math.ceil(self.data_len / float(worker_info.num_workers)))
             worker_id = worker_info.id
