@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""influx_tool.py - local InfluxDB helper for the telemetry scenarios (Q5, E6). Standard library only.
+
+  influx_tool.py env                 print `export VIS_INFLUX_*=...` lines for eval in the driver
+                                     (never written to a file; the token is not logged)
+  influx_tool.py ensure-bucket       create the scratch bucket once if it does not exist
+  influx_tool.py count --start ISO --stop ISO [--measurement pretraining]
+                                     JSON {"types": {type: n}, "clients": {client: n}, "by": {"type|client": n}}
+
+Connection data come from the visualisation stack's config.env (Makefile syntax: `$$` is `$`,
+`#` starts a comment): INFLUXDB_PORT, INFLUXDB_ORG, INFLUXDB_TOKEN. Bucket: $GDLT_INFLUX_BUCKET
+(default gdlt_refactor_test). Override the file with $GDLT_VIS_CONFIG.
+"""
+import csv
+import io
+import json
+import os
+import shlex
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+CONFIG = os.environ.get("GDLT_VIS_CONFIG",
+                        "/research/nfs_liu_1736/william/problem3_yr5/shared/aiedge_e2e_visualization/config.env")
+BUCKET = os.environ.get("GDLT_INFLUX_BUCKET", "gdlt_refactor_test")
+
+
+def read_config():
+    cfg = {}
+    with open(CONFIG) as f:
+        for line in f:
+            line = line.split("#", 1)[0].strip()
+            if not line or "=" not in line:
+                continue
+            k, _, v = line.partition("=")
+            k = k.strip().rstrip(":?").strip()
+            cfg[k] = v.strip().replace("$$", "$")
+    url = f"http://localhost:{cfg.get('INFLUXDB_PORT', '18086')}"
+    return url, cfg["INFLUXDB_ORG"], cfg["INFLUXDB_TOKEN"]
+
+
+def request(method, url, token, body=None, ctype="application/json", accept="application/json"):
+    data = body.encode() if isinstance(body, str) else body
+    req = urllib.request.Request(url, data=data, method=method,
+                                 headers={"Authorization": f"Token {token}", "Content-Type": ctype, "Accept": accept})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return r.read().decode()
+
+
+def ensure_bucket():
+    url, org, token = read_config()
+    q = urllib.parse.urlencode({"name": BUCKET, "org": org})
+    try:
+        found = json.loads(request("GET", f"{url}/api/v2/buckets?{q}", token)).get("buckets", [])
+    except urllib.error.HTTPError as e:   # InfluxDB 2.7 answers a name filter without a match with 404
+        if e.code != 404:
+            raise
+        found = []
+    if found:
+        print(f"bucket {BUCKET} exists")
+        return
+    orgs = json.loads(request("GET", f"{url}/api/v2/orgs?{urllib.parse.urlencode({'org': org})}", token)).get("orgs", [])
+    if not orgs:
+        sys.exit(f"org {org} not found")
+    body = json.dumps({"orgID": orgs[0]["id"], "name": BUCKET, "retentionRules": [{"type": "expire", "everySeconds": 30 * 86400}],
+                       "description": "GDLT refactor harness scratch bucket (Q5/E6)"})
+    request("POST", f"{url}/api/v2/buckets", token, body)
+    print(f"bucket {BUCKET} created (retention 30 d)")
+
+
+def count(start, stop, measurement):
+    url, org, token = read_config()
+    flux = (f'from(bucket: "{BUCKET}") |> range(start: {start}, stop: {stop}) '
+            f'|> filter(fn: (r) => r._measurement == "{measurement}") '
+            f'|> group(columns: ["type", "client"]) |> count() |> keep(columns: ["type", "client", "_value"])')
+    out = request("POST", f"{url}/api/v2/query?{urllib.parse.urlencode({'org': org})}", token, flux,
+                  ctype="application/vnd.flux", accept="application/csv")
+    by, types, clients = {}, {}, {}
+    for row in csv.DictReader(io.StringIO(out)):
+        if not row.get("_value") or not row.get("type"):
+            continue
+        n = int(row["_value"])
+        by[f"{row['type']}|{row.get('client', '')}"] = n
+        types[row["type"]] = types.get(row["type"], 0) + n
+        clients[row.get("client", "")] = clients.get(row.get("client", ""), 0) + n
+    print(json.dumps({"bucket": BUCKET, "measurement": measurement, "start": start, "stop": stop,
+                      "types": dict(sorted(types.items())), "clients": dict(sorted(clients.items())), "by": dict(sorted(by.items()))}))
+
+
+def main(argv):
+    if len(argv) < 2:
+        sys.exit(__doc__)
+    cmd = argv[1]
+    try:
+        if cmd == "env":
+            url, org, token = read_config()
+            for k, v in (("VIS_INFLUX_URL", url), ("VIS_INFLUX_ORG", org), ("VIS_INFLUX_TOKEN", token), ("VIS_INFLUX_BUCKET", BUCKET)):
+                print(f"export {k}={shlex.quote(v)}")
+        elif cmd == "ensure-bucket":
+            ensure_bucket()
+        elif cmd == "count":
+            start = argv[argv.index("--start") + 1]
+            stop = argv[argv.index("--stop") + 1]
+            meas = argv[argv.index("--measurement") + 1] if "--measurement" in argv else "pretraining"
+            count(start, stop, meas)
+        else:
+            sys.exit(__doc__)
+    except urllib.error.HTTPError as e:
+        sys.exit(f"influx_tool: HTTP {e.code} on {e.url.split('?')[0]}")
+    except urllib.error.URLError as e:
+        sys.exit(f"influx_tool: cannot reach InfluxDB ({e.reason})")
+
+
+if __name__ == "__main__":
+    main(sys.argv)

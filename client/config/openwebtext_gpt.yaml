@@ -1,0 +1,6 @@
+batch_size: 20  # set for the 3090s
+dataset: openwebtext_gpt
+
+run_name: 'openwebtext_gpt'
+
+model: {}  # ModelConfig defaults (GPT-2 124M)

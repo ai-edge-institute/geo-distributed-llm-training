@@ -8,6 +8,8 @@ import torch
 class CheckpointManager:
     def __init__(self, out_dir, max_checkpoints):
         self.out_dir = out_dir
+        os.makedirs(out_dir, exist_ok=True)
+        print(f"Checkpoint directory: {out_dir}")
         self.max_checkpoints = max_checkpoints
         self.recent_checkpoints = []
         self.best_checkpoints = []
@@ -20,12 +22,18 @@ class CheckpointManager:
             self.best_checkpoints.append(checkpoint_path)
             if len(self.best_checkpoints) > self.max_checkpoints:
                 oldest_checkpoint = self.best_checkpoints.pop(0)
-                os.remove(oldest_checkpoint)
+                try:
+                    os.remove(oldest_checkpoint)
+                except:
+                    print(f"Error removing oldest checkpoint: {oldest_checkpoint}. The checkpoint may already be removed.")
         else:
             self.recent_checkpoints.append(checkpoint_path)
             if len(self.recent_checkpoints) > self.max_checkpoints:
                 oldest_checkpoint = self.recent_checkpoints.pop(0)
-                os.remove(oldest_checkpoint)
+                try:
+                    os.remove(oldest_checkpoint)
+                except:
+                    print(f"Error removing oldest checkpoint: {oldest_checkpoint}. The checkpoint may already be removed.")
 
 
 #===============================================================================

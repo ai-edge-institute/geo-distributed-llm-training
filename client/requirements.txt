@@ -1,0 +1,15 @@
+grpcio
+grpcio-tools
+protobuf
+torch
+tqdm
+influxdb-client
+nvidia-ml-py3
+pyyaml
+pydantic
+pydantic-settings
+grpcio-observability
+pynvml
+transformers
+peft
+datasets

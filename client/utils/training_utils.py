@@ -7,43 +7,93 @@ import math
 sys.path.append('../')
 from client.utils.utils import print_color
 
+from transformers import LlamaConfig
+
 from client.model.gpt2 import GPT
 from client.model.gpt2 import GPTConfig
+from client.model.llama import Llama
 
-from client.utils.config import TrainingConfig, ModelConfig, FineTuningTask
-
-from transformers import GPT2ForQuestionAnswering
+from client.utils.config import TrainingConfig, ModelConfig, InitFromEnum, ModelTypeEnum
 
 import random
 import numpy as np
+import time
 
 def seed_everything(seed):
     torch.manual_seed(seed)
     random.seed(seed)
     np.random.seed(seed)
 
-def initialize_model(init_from, model_config: ModelConfig, device, training_task: FineTuningTask, print_info=False):
-    model_args = model_config.model_dump()
-    out_dir = model_config.out_dir
-    if training_task == FineTuningTask.TEXT_GENERATION:
-        if init_from == 'scratch':
+def seed_term(cli_seed=None):
+    """The run-specific term of the per-process seeds (RANDOM_SEED * rpc_worker_rank + dist_rank + term).
+
+    Precedence: --seed (cli_seed) > the GDLT_SEED environment variable > int(time.time()) % (2**32 - 1).
+    Without --seed and GDLT_SEED the term is time-based, as before, so two runs never match.
+    """
+    if cli_seed is not None:
+        return int(cli_seed)
+    env_seed = os.environ.get("GDLT_SEED")
+    if env_seed:
+        return int(env_seed)
+    return int(time.time()) % (2**32 - 1)
+
+def configure_determinism(enabled=False):
+    """Turn on deterministic algorithms when --deterministic is given or GDLT_DETERMINISTIC=1.
+
+    Sets CUBLAS_WORKSPACE_CONFIG=:4096:8 when it is unset or empty (cuBLAS needs it for deterministic
+    GEMMs; an explicit value is kept) and calls torch.use_deterministic_algorithms(True, warn_only=True):
+    ops without a deterministic kernel warn instead of failing. Returns whether it was enabled.
+    """
+    if not (enabled or os.environ.get("GDLT_DETERMINISTIC") == "1"):
+        return False
+    if not os.environ.get("CUBLAS_WORKSPACE_CONFIG"):
+        os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"
+    torch.use_deterministic_algorithms(True, warn_only=True)
+    return True
+
+def initialize_model(init_from, model_config: ModelConfig, print_info=False, out_dir=None):
+    """out_dir: checkpoint directory (TrainingConfig.out_dir); needed for init_from=resume (ckpt.pt)."""
+    model_args = model_config.dict()
+    if init_from == InitFromEnum.scratch:
+        if model_config.name == ModelTypeEnum.gpt2:
             print_color("Initializing a new model from scratch", 'yellow') if print_info else None
             if model_args['vocab_size'] is None:
                 print("defaulting to vocab_size of GPT-2 to 50304 (50257 rounded up for efficiency)") if print_info else None
                 model_args['vocab_size'] = 50304
             gptconf = GPTConfig(**model_args) # Update the model configuration based on the provided arguments
-            model = GPT(gptconf.model_dump())
-        elif init_from == 'resume':
-            print_color(f"Resuming training from {out_dir}", 'yellow') if print_info else None
+            model = GPT(gptconf)
+        elif model_config.name == ModelTypeEnum.llama_1b:
+            print_color("Initializing a new model from scratch", 'yellow') if print_info else None
+            config = LlamaConfig.from_pretrained("meta-llama/Llama-3.2-1B")
+            print_color(f"Starting to initialize LLaMA model from scratch", 'yellow') if print_info else None
+            loading_start_time = time.time()
+            model = Llama(config)
+            loading_end_time = time.time()
+            print_color(f"LLaMA model loaded in {loading_end_time - loading_start_time} seconds", 'yellow')
+        elif model_config.name == ModelTypeEnum.llama_8b:
+            print_color("Initializing a new model from scratch", 'yellow') if print_info else None
+            config = LlamaConfig.from_pretrained("meta-llama/Llama-3.1-8B")
+            print_color(f"Starting to initialize LLaMA model from scratch", 'yellow') if print_info else None
+            loading_start_time = time.time()
+            model = Llama(config)
+            loading_end_time = time.time()
+            print_color(f"LLaMA model loaded in {loading_end_time - loading_start_time} seconds", 'yellow')
+        else:
+            raise NotImplementedError(f"Unknown model type: {model_config.name}")
+    elif init_from == InitFromEnum.resume:
+        if out_dir is None:
+            raise ValueError("init_from=resume needs the checkpoint directory (out_dir)")
+        if model_config.name == ModelTypeEnum.gpt2:
+            print_color(f"Resuming training from {out_dir}", 'yellow')
             ckpt_path = os.path.join(out_dir, 'ckpt.pt')
-            checkpoint = torch.load(ckpt_path, map_location=device)
+            checkpoint = torch.load(ckpt_path, map_location="cpu", weights_only=False)
             checkpoint_model_args = checkpoint['model_args']
             # force these config attributes to be equal otherwise we can't even resume training
             # the rest of the attributes (e.g. dropout) can stay as desired from command line
             for k in ['n_layer', 'n_head', 'n_embd', 'block_size', 'bias', 'vocab_size']:
                 model_args[k] = checkpoint_model_args[k]
             gptconf = GPTConfig(**model_args)
-            model = GPT(gptconf.model_dump())
+            model = GPT(gptconf)
             state_dict = checkpoint['model']
             # fix the keys of the state dictionary :(
             # honestly no idea how checkpoints sometimes get this prefix, have to debug more
@@ -52,42 +102,42 @@ def initialize_model(init_from, model_config: ModelConfig, device, training_task
                 if k.startswith(unwanted_prefix):
                     state_dict[k[len(unwanted_prefix):]] = state_dict.pop(k)
             model.load_state_dict(state_dict)
-        elif (hasattr(init_from, "value") and init_from.value.startswith('gpt2')) or str(init_from).startswith('gpt2'):
+        elif model_config.name == ModelTypeEnum.llama_1b or model_config.name == ModelTypeEnum.llama_8b:
+            print_color(f"Resuming training from {out_dir}", 'yellow')
+            ckpt_path = os.path.join(out_dir, 'ckpt.pt')
+            checkpoint = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+            if model_config.name == ModelTypeEnum.llama_1b:
+                config = LlamaConfig.from_pretrained("meta-llama/Llama-3.2-1B")
+            elif model_config.name == ModelTypeEnum.llama_8b:
+                config = LlamaConfig.from_pretrained("meta-llama/Llama-3.1-8B")
+            model = Llama(config)
+            model.load_state_dict(checkpoint['model'])
+        else:
+            raise NotImplementedError(f"Unknown model type: {model_config.name}")
+    elif init_from == InitFromEnum.pretrain:
+        if model_config.name == ModelTypeEnum.gpt2:
             print_color(f"Initializing from OpenAI GPT-2 weights: {init_from}", 'yellow') if print_info else None
             override_args = dict(dropout=model_args['dropout'])
-            model = GPT.from_pretrained(init_from.value, override_args)
+            model = GPT.from_pretrained(init_from, override_args)
             # read off the created config params, so we can store them into checkpoint correctly
             for k in ['n_layer', 'n_head', 'n_embd', 'block_size', 'bias', 'vocab_size']:
-                model_args[k] = model.config[k] if isinstance(model.config, dict) else getattr(model.config, k)
+                model_args[k] = getattr(model.config, k)
+        elif model_config.name == ModelTypeEnum.llama_1b or model_config.name == ModelTypeEnum.llama_8b:
+            print_color(f"Initializing from Meta AI's LLaMA weights: {init_from}", 'yellow') if print_info else None
+            # TODO: Implement LLaMA initialization from Meta AI's weights
+            raise NotImplementedError(f"LLaMA initialization from Meta AI's weights is not implemented yet")
         else:
-            raise ValueError("Unknown value for init_from")
+            raise NotImplementedError(f"Unknown model type: {model_config.name}")
+    else:
+        raise ValueError("Unknown value for init_from")
+    if model_config.name == ModelTypeEnum.gpt2:
         # crop down the bock size (i.e., context length) if necessary
         block_size = model_args['block_size']
-        if block_size < model_config.block_size:
+        if block_size < model.config.block_size:
             model.crop_block_size(block_size)
             model_args['block_size'] = block_size
-        model.to(device)
 
-        return model, checkpoint if init_from == 'resume' else None
-    elif training_task == FineTuningTask.QUESTION_ANSWERING:
-        if init_from == 'scratch':
-            # Get the pre-trained model from HuggingFace
-            if model_config.name == "gpt2":
-                model = GPT2ForQuestionAnswering.from_pretrained("gpt2")
-            else:
-                raise ValueError("Unknown model name")
-            
-
-            model.to(device)
-            return model, None
-        elif init_from == "resume":
-            # TODO: Implement resume from checkpoint for question answering task
-            raise NotImplementedError("Resume from checkpoint is not implemented for question answering task")
-        else:
-            raise ValueError("Unknown init_from value")
-        
-    else:
-        raise ValueError("Unknown task")
+    return model, checkpoint if init_from == InitFromEnum.resume else None
 
 def print_layer_params(model, rpc_worker_rank, logger, layer_idx=1, log_only=False):
     """
@@ -221,148 +271,3 @@ def initialize_training(backend):
     torch.cuda.set_device(device)
 
     return dist_rank, dist_local_rank, dist_world_size, device
-
-def set_requires_grad(model, lora=True, llm=True):
-    """
-    Toggle which parameter group is trainable (hybrid LoRA alternates between them).
-
-    LoRA adapter parameters (name contains 'lora') and the question-answering head
-    (name contains 'qa_output', i.e. GPT2ForQuestionAnswering.qa_outputs, which is not
-    pretrained and therefore always trains together with the adapters) get
-    requires_grad=lora; every other (backbone) parameter gets requires_grad=llm.
-    """
-    for name, param in model.named_parameters():
-        if 'lora' in name or 'qa_output' in name:
-            param.requires_grad = lora
-        else:
-            param.requires_grad = llm
-
-
-def calculate_adaptation_parameters(model, adaptation_method):
-    """Calculate trainable parameter counts for computational cost metric"""
-    total_params = 0
-    trainable_params = 0
-    adaptation_params = 0
-    
-    for name, param in model.named_parameters():
-        param_count = param.numel()
-        total_params += param_count
-        
-        if param.requires_grad:
-            trainable_params += param_count
-            
-            # Count adaptation-specific parameters
-            if adaptation_method in ('lora', 'hybrid_lora'):
-                if any(lora_key in name for lora_key in ['lora_A', 'lora_B']):
-                    adaptation_params += param_count
-            elif adaptation_method == 'ravan':
-                if any(ravan_key in name for ravan_key in ['lora_A_', 'lora_R_', 'lora_B_', 'lora_scaling_']):
-                    adaptation_params += param_count
-    
-    return {
-        'total_parameters': total_params,
-        'trainable_parameters': trainable_params,
-        'adaptation_parameters': adaptation_params,
-        'adaptation_ratio': adaptation_params / total_params if total_params > 0 else 0.0
-    }
-
-
-def qa_span_metrics(outputs, batch):
-    """
-    Token-span exact match and F1 for extractive QA (SQuAD-style start/end positions).
-
-    The predicted span is [min(argmax start, argmax end), max(...)]; EM requires both
-    boundaries to match the gold span, F1 is the token-overlap F1 between the spans.
-    Returns (exact_match_sum, f1_sum, num_examples) for the batch.
-    """
-    pred_s_raw = outputs.start_logits.argmax(dim=-1)
-    pred_e_raw = outputs.end_logits.argmax(dim=-1)
-    s = torch.minimum(pred_s_raw, pred_e_raw)
-    e = torch.maximum(pred_s_raw, pred_e_raw)
-
-    gold_s = batch["start_positions"]
-    gold_e = batch["end_positions"]
-
-    em = ((s == gold_s) & (e == gold_e)).float()
-
-    overlap = (torch.minimum(e, gold_e) - torch.maximum(s, gold_s) + 1).clamp(min=0)
-    pred_len = (e - s + 1).clamp(min=1)
-    gold_len = (gold_e - gold_s + 1).clamp(min=1)
-    prec = overlap / pred_len
-    rec = overlap / gold_len
-    f1 = (2 * prec * rec) / (prec + rec).clamp(min=1e-8)
-
-    return em.sum().item(), f1.sum().item(), s.size(0)
-
-
-def calculate_test_accuracy(model, test_dataloader, config, device):
-    """Calculate testing accuracy based on task type"""
-    model.eval()
-    total_samples = 0
-    correct_predictions = 0
-    total_loss = 0.0
-    
-    device_type = "cuda" if "cuda" in device else "cpu"
-    
-    with torch.no_grad():
-        for batch in test_dataloader:
-            if config.task == FineTuningTask.TEXT_GENERATION:
-                X, Y = batch
-                if device_type == "cuda":
-                    X, Y = X.to(device, non_blocking=True), Y.to(device, non_blocking=True)
-                else:
-                    X, Y = X.to(device), Y.to(device)
-                
-                logits, loss = model(X, Y)
-                
-                # Next-token prediction accuracy
-                predictions = torch.argmax(logits, dim=-1)
-                mask = (Y != -100)  # Ignore padding tokens
-                correct_predictions += (predictions == Y)[mask].sum().item()
-                total_samples += mask.sum().item()
-                
-            elif config.task == FineTuningTask.QUESTION_ANSWERING:
-                if device_type == 'cuda':
-                    batch = {k: v.to(device, non_blocking=True) for k, v in batch.items()}
-                else:
-                    batch = {k: v.to(device) for k, v in batch.items()}
-                
-                outputs = model(**batch)
-                loss = outputs.loss
-                
-                # Exact match accuracy for QA
-                start_logits = outputs.start_logits
-                end_logits = outputs.end_logits
-                
-                start_predictions = torch.argmax(start_logits, dim=-1)
-                end_predictions = torch.argmax(end_logits, dim=-1)
-                
-                start_correct = (start_predictions == batch['start_positions'])
-                end_correct = (end_predictions == batch['end_positions'])
-                exact_match = (start_correct & end_correct)
-                
-                correct_predictions += exact_match.sum().item()
-                total_samples += batch['input_ids'].size(0)
-            
-            total_loss += loss.item()
-    
-    accuracy = correct_predictions / total_samples if total_samples > 0 else 0.0
-    avg_loss = total_loss / len(test_dataloader) if len(test_dataloader) > 0 else 0.0
-    
-    model.train()
-    
-    return {
-        'test_accuracy': accuracy,
-        'test_loss': avg_loss,
-        'total_samples': total_samples
-    }
-
-
-def log_epoch_metrics(epoch, train_loss, val_loss, test_accuracy, param_info, logger):
-    print(
-        f"EPOCH {epoch:03d} | "
-        f"Train: {train_loss:.4f} | "
-        f"Val: {val_loss:.4f} | "
-        f"Test Acc: {test_accuracy:.4f} | "
-        f"Params: {param_info['trainable_parameters']:,}"
-    )

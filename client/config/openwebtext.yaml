@@ -1,7 +1,0 @@
-batch_size: 20  # set for the 3090s
-dataset: openwebtext
-
-log_dir: 'out'
-
-model:
-  out_dir: 'out'
