@@ -1,0 +1,121 @@
+{
+ "scenario": "Q1c",
+ "scenario_file": "/research/nfs_liu_1736/william/problem3_refactor/worktrees/p6-ci/scripts/ci/scenarios/Q1c.sh",
+ "scenario_sha256": "625eeb0dc2d7ff4c6205e29e4cf614649678d3698f38b96d92d231e6bc4b3941",
+ "scenario_files": {
+  "Q1c.sh": "e0b2a0d726eb4ac2377f0b38a5d188be888f4257753fe9129908733260f451eb"
+ },
+ "profile": "cpu",
+ "tier": "Q",
+ "scenario_params": {
+  "gpus": 0,
+  "ps": 1,
+  "clients": 1,
+  "nproc": 0,
+  "config": "client/config/shakespear_char.yaml",
+  "sync_interval": 5,
+  "rounds": 3,
+  "ps_sync_interval": 1,
+  "save_on_sync": 1,
+  "dataloader_workers": 8,
+  "note": "CI variant of Q1c: CPU only, 2 threads, AVX2 code paths pinned (scripts/ci/scenarios/Q1c.sh)"
+ },
+ "yaml_overrides": [
+  "device=cpu",
+  "log_interval=1",
+  "eval_interval=10",
+  "eval_iters=5",
+  "max_checkpoints=2",
+  "max_sync_checkpoints=100"
+ ],
+ "ref": "origin/main",
+ "sha": "7088a8e8e1010f012367dff82a9b58fc8f999005",
+ "worktree": "/research/nfs_liu_1736/william/problem3_refactor/worktrees/ref-origin-main",
+ "worktree_dirty": "",
+ "harness_sha": "7088a8e8e1010f012367dff82a9b58fc8f999005",
+ "harness_dirty_files": "0",
+ "seed": 4096,
+ "deterministic": true,
+ "gpus": "",
+ "gpus_used": "",
+ "gpu_select": "none",
+ "gpu_check": null,
+ "ports": {
+  "ps": [
+   "39134"
+  ],
+  "dist": "20464"
+ },
+ "budget_s": 480,
+ "tmux_session": "eq-Q1c-Q1c",
+ "invocation": "scripts/dev/equiv/run.sh --scenario Q1c --scenario-dir /research/nfs_liu_1736/william/problem3_refactor/worktrees/p6-ci/scripts/ci/scenarios --ref origin/main --seed 4096 --out /research/nfs_liu_1736/william/problem3_refactor/validation/p6/ci/golden/Q1c ",
+ "commands": [
+  {
+   "name": "ps0",
+   "cuda_visible_devices": "<none>",
+   "cmd": "/local/scratch/william/env/conda_envs/conda/envs/e2e_main/bin/python -m server.parameter_server --rpc_master_port 39134 --rpc_num_workers 1 --sync_interval 60 --log_folder /research/nfs_liu_1736/william/problem3_refactor/validation/p6/ci/golden/Q1c/work/ps0/ps_logs "
+  },
+  {
+   "name": "client0",
+   "cuda_visible_devices": "<none>",
+   "cmd": "/local/scratch/william/env/conda_envs/conda/envs/e2e_main/bin/python -m client.main --config /research/nfs_liu_1736/william/problem3_refactor/validation/p6/ci/golden/Q1c/work/c0/config.yaml --rpc_master_addr localhost --rpc_master_port 39134 --rpc_worker_rank 0 --rpc_num_workers 1 --sync_mode sync --sync_interval 5 --max_sync_rounds 3 --save_on_sync --runs_root /research/nfs_liu_1736/william/problem3_refactor/validation/p6/ci/golden/Q1c/work/c0/runs --seed 4096 --deterministic  "
+  }
+ ],
+ "env": [
+  "CUBLAS_WORKSPACE_CONFIG=:4096:8",
+  "GDLT_DETERMINISTIC=1",
+  "GDLT_SEED=4096",
+  "HF_HUB_CACHE=/research/nfs_liu_1736/william/hf_cache/hub",
+  "HF_HUB_OFFLINE=1",
+  "MKL_CBWR=AVX2",
+  "MKL_NUM_THREADS=2",
+  "OMP_NUM_THREADS=2",
+  "OPENBLAS_NUM_THREADS=2",
+  "PYTHONHASHSEED=0",
+  "TMPDIR=/tmp",
+  "TRANSFORMERS_CACHE=/research/nfs_liu_1736/william/hf_cache/hub"
+ ],
+ "env_fingerprint": {
+  "hostname": "<recording host>",
+  "python": "3.10.20",
+  "executable": "/local/scratch/william/env/conda_envs/conda/envs/e2e_main/bin/python",
+  "torch": "2.5.1",
+  "cuda": "12.4",
+  "cudnn": 90100,
+  "nccl": "2.21.5",
+  "numpy": "2.2.6",
+  "grpc": "1.80.0",
+  "google.protobuf": "5.29.3",
+  "pydantic": "2.13.2",
+  "transformers": "4.44.2",
+  "peft": "0.12.0",
+  "yaml": "6.0.3",
+  "nvidia_driver": "555.42.06",
+  "hash": "b9a053f5aebf14b3"
+ },
+ "start_utc": "2026-10-09T15:02:37Z",
+ "driver": {
+  "driver_start": "2026-10-09T15:02:37Z",
+  "driver_end": "2026-10-09T15:03:17Z",
+  "timeout": 0,
+  "abort": "",
+  "exit": {
+   "client0": 0,
+   "ps0": 143
+  },
+  "final_clients": {
+   "0": "client0"
+  }
+ },
+ "end_utc": "2026-10-09T15:03:21Z",
+ "exit_codes": {
+  "client0": 0,
+  "ps0": 143
+ },
+ "final_clients": {
+  "0": "client0"
+ },
+ "check": null,
+ "problems": [],
+ "run_exit": 0
+}
