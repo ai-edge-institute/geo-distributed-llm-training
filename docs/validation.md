@@ -178,6 +178,7 @@ E-tier state is compared through `state_stats.json`, not element-wise, and the l
 | Q1c | Q1 on CPU only (`device: cpu`, no visible card; refs from T1.4 on) | 0 | cpu |
 | Q5 | Q2 + `--enable_stats_upload` to the local InfluxDB, bucket `gdlt_refactor_test` | 1 | gpu |
 | Q6 | Q2 with `--payload_compression quant --quantization_mode minmax_uint16` on clients and PS; golden from `golden-commopt` (CommOpt-multi-ps + seed overlay, its boolean flags) | 1 | feature |
+| Q5c | Q5 with `--payload_compression quant --quantization_mode minmax_uint16`; check: contract-v1 types plus `comp_time_quant`, `comp_time_encode`, `comp_payload_sz`, `comp_overhead_pct`, `comp_ratio`, `skew_factor` for both clients (`checks.py telemetry --require`) | 1 | feature (check only) |
 | E1 | GPT-2 124M FSDP, 1 PS + 1 client x nproc 2, 2 rounds x 8 big steps | 2 | fsdp |
 | E2 | Llama-3.2-1B from scratch, 1 PS + 2 clients, 2 rounds x 1 big step, no checkpoints | 2 | fsdp |
 | E3 | GPT-2 124M, 2 PS x 1 client, 3 rounds; check: PS states equal | 2 | fsdp |

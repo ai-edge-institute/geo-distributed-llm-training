@@ -155,6 +155,11 @@ shared/compression/
   `SyncManager.sync` logs one line per direction. The PS logs one line per decode and per send.
   The branch's stdout prints in the hot path are gone.
 - `--use_low_precision` (bf16 payloads) cannot be combined with compression (the client refuses at start).
+- Telemetry (`--enable_stats_upload`, compression on): after the first compressed sync every report carries
+  `comp_time_quant` (s), `comp_time_encode` (s, -1 without Huffman), `comp_payload_sz` (MB), `comp_overhead_pct`,
+  `comp_ratio` (compressed / uncompressed) and `skew_factor` (-1 without Huffman) of the last gradient upload
+  (from vis-main-compression; `FluxdbExporter.set_compression_stats`). With compression off none is written.
+- Site launchers of the 2025 two-PS compression experiment: `scripts/pretrain/sites/` (settings in `sites.env`).
 - Changed from the branch: `--payload_compression` takes a mode instead of being a switch, and
   `--huffman_coding` is folded into `quant_huffman`; the decoded `big_steps` / versions are Python ints.
 
