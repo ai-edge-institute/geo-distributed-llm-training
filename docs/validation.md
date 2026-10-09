@@ -176,15 +176,15 @@ E-tier state is compared through `state_stats.json`, not element-wise, and the l
 | Q3 | 2 PS (gloo) x 1 client, ps_sync_interval 1, 2 rounds; check: PS states equal | 1 | gpu |
 | Q4 | Q2, client 1 killed after round 1 and restored; check: restored == PS, 3 rounds | 1 | gpu |
 | Q1c | Q1 on CPU only (`device: cpu`, no visible card; refs from T1.4 on) | 0 | cpu |
-| Q5 | Q2 + `--enable_stats_upload` to the local InfluxDB, bucket `gdlt_refactor_test` | 1 | gpu |
+| Q5 | Q2 + `--enable_stats_upload` on clients and PS to the local InfluxDB, bucket `gdlt_refactor_test`; check: telemetry contract v2 (`docs/telemetry.md`): every client and PS type, tags, one timestamp per report (`checks.py telemetry`); settings in `scenarios/_telemetry.sh` | 1 | gpu |
 | Q6 | Q2 with `--payload_compression quant --quantization_mode minmax_uint16` on clients and PS; golden from `golden-commopt` (CommOpt-multi-ps + seed overlay, its boolean flags) | 1 | feature |
-| Q5c | Q5 with `--payload_compression quant --quantization_mode minmax_uint16`; check: contract-v1 types plus `comp_time_quant`, `comp_time_encode`, `comp_payload_sz`, `comp_overhead_pct`, `comp_ratio`, `skew_factor` for both clients (`checks.py telemetry --require`) | 1 | feature (check only) |
+| Q5c | Q5 with `--payload_compression quant --quantization_mode minmax_uint16` and `VIS_LEGACY_MEASUREMENT=1`; check: Q5's plus `comp_time_quant`, `comp_time_encode`, `comp_payload_sz`, `comp_overhead_pct`, `comp_ratio`, `skew_factor` for both clients, PS `comp_ratio`, and the contract-v1 measurement `pretraining` (`checks.py telemetry --require --ps-require --legacy`) | 1 | feature (check only) |
 | E1 | GPT-2 124M FSDP, 1 PS + 1 client x nproc 2, 2 rounds x 8 big steps | 2 | fsdp |
 | E2 | Llama-3.2-1B from scratch, 1 PS + 2 clients, 2 rounds x 1 big step, no checkpoints | 2 | fsdp |
 | E3 | GPT-2 124M, 2 PS x 1 client, 3 rounds; check: PS states equal | 2 | fsdp |
 | E4 | GPT-2 124M FedAvg configs, 1 PS + 3 clients, 3 rounds x 20 big steps | 3 | fedavg |
 | E5 | E1 topology with a kill and restore after round 1, 3 rounds | 2 | fsdp |
-| E6 | E4 + upload to the local stack (compare with E4 runs: `--scenario-alias E6=E4`) | 3 | fedavg |
+| E6 | E4 + upload (clients and PS, contract v2) to the local stack (compare with E4 runs: `--scenario-alias E6=E4`); `GDLT_INFLUX_BUCKET=gdlt_backbone GDLT_RUN_TAG=<tag> GDLT_SITES="osu utaustin umich"` makes it a dashboard run | 3 | fedavg |
 | E7 | E1 topology with `--payload_compression quant --quantization_mode minmax_uint16` on client and PS; golden from `golden-commopt` (flag style picked from the ref) | 2 | fsdp |
 | L1 | smoke test (check only, no golden): Llama-3.2-1B from scratch, 1 PS + 1 client without torchrun, 8 iterations, 2 syncs, no checkpoints | 1 | - |
 | Q8 | P3 finetuning: LoRA, GPT2ForQuestionAnswering, SQuAD subset 2000/400, 1 PS + 2 clients on one card, 10 big steps x 2 rounds, eval every 10 (`_p3_ft.sh`) | 1 | gpu |
@@ -433,7 +433,8 @@ Other sources of nondeterminism on `main`, and how the harness handles them:
   matching `venv|site-packages|node_modules|.pt|.bin|.safetensors|.npy|.log|wandb/|.ipynb_checkpoints`
   across all refs; exit 1 when anything is listed.
 - `scripts/dev/equiv/state.py equal a.pt b.pt [--atol X]`: tensor-wise comparison of two checkpoints.
-- `scripts/dev/equiv/influx_tool.py ensure-bucket | count --start --stop`: the local InfluxDB helper.
+- `scripts/dev/equiv/influx_tool.py ensure-bucket | env | count --start --stop [--run TAG] [--measurement M] | times`:
+  the local InfluxDB helper (contract v2 by default; `--measurement pretraining` counts the v1 layout).
 
 ## RFC criterion: `scripts/ci/test_*.sh`
 

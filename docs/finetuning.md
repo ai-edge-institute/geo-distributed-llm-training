@@ -78,8 +78,11 @@ The data are split across the RPC workers (`--rpc_worker_rank` of `--rpc_num_wor
 
 Every `eval_interval` iterations: validation loss on `eval_iters` batches (question answering adds `val f1` and
 `val em`), a test-accuracy pass over the whole validation split, the line `EPOCH ... | Val: ... | Test Acc: ...`.
-With `--enable_stats_upload` (and `VIS_INFLUX_URL/ORG/TOKEN/BUCKET`) the client uploads to the measurement
-`finetuning` (`f1_val`, `em_val` for question answering). `VIS_INFLUX_MEASUREMENT` is not read any more.
+With `--enable_stats_upload` (and `VIS_INFLUX_URL/ORG/TOKEN/BUCKET`) the client uploads telemetry contract v2
+(`docs/telemetry.md`: measurement `backbone`, tags `task=finetune`, `method=<adaptation>`; `eval_f1`, `eval_em`
+for question answering); the finetuning PS writes its per-round points with `--enable_stats_upload --run_name
+<run>`. `VIS_LEGACY_MEASUREMENT=1` adds the v1 measurement `finetuning` (`f1_val`, `em_val`).
+`VIS_INFLUX_MEASUREMENT` is not read any more.
 
 ## FSDP
 

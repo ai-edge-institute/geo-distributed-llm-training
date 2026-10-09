@@ -28,7 +28,9 @@ Owns everything that does not depend on what is trained:
 - the trainer logger, the GPU utilisation logger thread, the InfluxDB exporter (`--enable_stats_upload`);
 - task dispatch (`create_task`) on the YAML key `task_type` (`TaskTypeEnum`, default `pretrain`, so
   existing YAMLs keep working): `pretrain` -> `PretrainTask`; `finetune` -> `FinetuneTask`;
-- the InfluxDB exporter writes to the measurement the task names: `FluxdbExporter(measurement=task.measurement)`;
+- the InfluxDB exporter (`client/utils/telemetry.py`, contract v2, `docs/telemetry.md`) tags every point with the
+  run, site, rank, role, task and method; the task's `measurement` is the v1 measurement it also writes with
+  `VIS_LEGACY_MEASUREMENT=1`;
 - the distributed set-up, the parameter-server connection and the initial model exchange
   (upload by worker 0, download otherwise, `--restore_from_failure`);
 - `global_sync_model`, the CPU copy of the last global model (master process only, `None` on other
@@ -232,10 +234,11 @@ shared/compression/
   `SyncManager.sync` logs one line per direction. The PS logs one line per decode and per send.
   The branch's stdout prints in the hot path are gone.
 - `--use_low_precision` (bf16 payloads) cannot be combined with compression (the client refuses at start).
-- Telemetry (`--enable_stats_upload`, compression on): after the first compressed sync every report carries
+- Telemetry (`--enable_stats_upload`, compression on): every sync report carries
   `comp_time_quant` (s), `comp_time_encode` (s, -1 without Huffman), `comp_payload_sz` (MB), `comp_overhead_pct`,
   `comp_ratio` (compressed / uncompressed) and `skew_factor` (-1 without Huffman) of the last gradient upload
-  (from vis-main-compression; `FluxdbExporter.set_compression_stats`). With compression off none is written.
+  (from vis-main-compression; `TelemetryExporter.set_compression_stats`), and the PS writes `comp_ratio` per
+  round (`docs/telemetry.md`). With compression off none is written.
 - Site launchers of the 2025 two-PS compression experiment: `scripts/pretrain/sites/` (settings in `sites.env`).
 - Changed from the branch: `--payload_compression` takes a mode instead of being a switch, and
   `--huffman_coding` is folded into `quant_huffman`; the decoded `big_steps` / versions are Python ints.
