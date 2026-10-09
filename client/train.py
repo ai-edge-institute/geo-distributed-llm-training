@@ -729,11 +729,14 @@ def main():
     seed_everything(
         RANDOM_SEED * args.rpc_worker_rank + dist_rank
     )
+    if os.environ.get("GDLT_DETERMINISTIC") == "1":  # equivalence runs only (scripts/dev/equiv)
+        assert os.environ.get("CUBLAS_WORKSPACE_CONFIG") == ":4096:8", "GDLT_DETERMINISTIC=1 needs CUBLAS_WORKSPACE_CONFIG=:4096:8"
+        torch.use_deterministic_algorithms(True, warn_only=True)
 
     # Initialize DataLoader
     if args.restore_from_failure:
         base_seed = (
-            RANDOM_SEED * args.rpc_worker_rank + dist_rank + int(time.time()) % (2**32 - 1)
+            RANDOM_SEED * args.rpc_worker_rank + dist_rank + (int(os.environ["GDLT_SEED"]) if os.environ.get("GDLT_SEED") else int(time.time()) % (2**32 - 1))
         )
     else:
         base_seed = RANDOM_SEED * args.rpc_worker_rank + dist_rank
