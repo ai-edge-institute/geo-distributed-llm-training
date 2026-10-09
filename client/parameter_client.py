@@ -45,23 +45,24 @@ class ParameterClient:
     def close(self):
         self.channel.close()
 
-    def send_gradients(self, grads, big_steps, model_version):
+    def send_gradients(self, grads, big_steps, model_version, names=None):
+        """Send pseudo-gradients. ``names`` (finetuning) gives the parameter name of every tensor; the
+        payload then carries them under ``'names'`` and the finetuning PS applies each delta by name."""
+        payload = {
+            'grads': [g.to(self.dtype) for g in grads],
+            'big_steps': big_steps,
+            'model_version': model_version
+        }
+        if names is not None:
+            payload['names'] = list(names)
         if self.tracer:
             with self.tracer.start_as_current_span("serialize_local_model_to_buffer"):
                 buffer = io.BytesIO()
-                torch.save({
-                    'grads': [g.to(self.dtype) for g in grads],
-                    'big_steps': big_steps,
-                    'model_version': model_version
-                }, buffer)
+                torch.save(payload, buffer)
                 serialized_grads = buffer.getvalue()
         else:
             buffer = io.BytesIO()
-            torch.save({
-                'grads': [g.to(self.dtype) for g in grads],
-                'big_steps': big_steps,
-                'model_version': model_version
-            }, buffer)
+            torch.save(payload, buffer)
             serialized_grads = buffer.getvalue()
         
         def grad_generator():

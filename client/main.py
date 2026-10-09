@@ -105,7 +105,16 @@ def create_task(config: TrainingConfig, *, logger, dist_training, master_process
             device=device,
         )
     if config.task_type == TaskTypeEnum.finetune:
-        raise NotImplementedError("task_type 'finetune' is not implemented yet (P3)")
+        from client.tasks.finetune import FinetuneTask  # PEFT / transformers only when finetuning
+        return FinetuneTask(
+            config,
+            logger=logger,
+            dist_training=dist_training,
+            master_process=master_process,
+            device=device,
+            rpc_worker_rank=rpc_worker_rank,
+            rpc_num_workers=rpc_num_workers,
+        )
     raise ValueError(f"Unknown task_type: {config.task_type}")
 
 class ProgramArguments(BaseSettings):
