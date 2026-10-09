@@ -32,7 +32,8 @@ from client.utils.training_utils import (
     seed_everything,
     calculate_adaptation_parameters,
     calculate_test_accuracy, 
-    log_epoch_metrics
+    log_epoch_metrics,
+    set_requires_grad,
 )
 
 from client.utils.IterableTextDataset import IterableTextDataset
@@ -58,7 +59,7 @@ from client.utils.training_utils import get_lr, setup_distributed_training
 
 from peft import LoraConfig, get_peft_model
 
-from client.utils.config import TrainingConfig, FineTuningTask, RANDOM_SEED
+from client.utils.config import TrainingConfig, FineTuningTask, RANDOM_SEED, HybridLoraConfig
 from client.utils.metric_utils import FluxdbExporter
 
 from pydantic import Field
@@ -474,8 +475,9 @@ def handle_parameter_synchronization(
     data_sent = 0.0
     data_received = 0.0
     
-    if adaptation_method.lower() == 'lora':
-        # LoRA synchronization logic (unchanged)
+    if adaptation_method.lower() in ('lora', 'hybrid_lora'):
+        # LoRA synchronization logic (unchanged); hybrid LoRA syncs the same way,
+        # i.e. the parameters of the current phase (requires_grad=True)
         grads = [p.grad for p in raw_model.parameters() if p.requires_grad and p.grad is not None]
         data_sent = parameter_client.send_gradients(grads, big_steps_since_last_sync, model_version)
         updated_params, new_version, data_received = parameter_client.get_updated_parameters()
@@ -767,14 +769,53 @@ def main():
 
     # Optimizer must be created after the model is wrapped with FSDP
     device_type = "cuda" if "cuda" in device else "cpu"
-    local_optimizer = configure_optimizers(
-        model,
-        config.weight_decay,
-        config.learning_rate,
-        (config.beta1, config.beta2),
-        device_type,
-        print_info=True,
-    )
+    if adaptation_method == 'hybrid_lora':
+        if dist_training:
+            raise NotImplementedError(
+                "hybrid_lora toggles requires_grad between parameter groups and has not been "
+                "validated with FSDP (torchrun); run it with one process per client"
+            )
+        # Hybrid LoRA: one optimizer per parameter group. The LoRA phase trains the
+        # adapters (and the QA head) with the backbone frozen; the LLM phase trains
+        # the backbone with the adapters frozen.
+        lora_phase_iters = (
+            config.hybrid_lora.lora_phase_iters
+            if config.hybrid_lora is not None
+            else HybridLoraConfig().lora_phase_iters
+        )
+        set_requires_grad(model, lora=False, llm=True)
+        llm_optimizer = configure_optimizers(
+            model,
+            config.weight_decay,
+            config.learning_rate,
+            (config.beta1, config.beta2),
+            device_type,
+            print_info=True,
+        )
+        set_requires_grad(model, lora=True, llm=False)
+        lora_optimizer = configure_optimizers(
+            model,
+            config.weight_decay,
+            config.learning_rate,
+            (config.beta1, config.beta2),
+            device_type,
+            print_info=True,
+        )
+        local_optimizer = lora_optimizer
+        hybrid_phase_iter = 0  # big steps since the last PS sync
+        print_color(
+            f"Hybrid LoRA: {lora_phase_iters} big steps of LoRA phase after every sync, then LLM phase",
+            "yellow",
+        )
+    else:
+        local_optimizer = configure_optimizers(
+            model,
+            config.weight_decay,
+            config.learning_rate,
+            (config.beta1, config.beta2),
+            device_type,
+            print_info=True,
+        )
     
     if checkpoint is not None:
         local_optimizer.load_state_dict(checkpoint["optimizer"])
@@ -873,6 +914,21 @@ def main():
                     batch = {k: v.to(device) for k, v in batch.items()}
             else:
                 raise ValueError("Unknown task")
+
+            # Hybrid LoRA: pick the phase at the start of every big step
+            if adaptation_method == 'hybrid_lora' and iter_num % config.gradient_accumulation_steps == 0:
+                if hybrid_phase_iter == 0:
+                    set_requires_grad(model, lora=True, llm=False)
+                    local_optimizer = lora_optimizer
+                    if master_process:
+                        print_color(f"Hybrid LoRA phase: lora (adapters train, backbone frozen) at iter {iter_num}", "cyan")
+                        logger.info(f"Hybrid LoRA phase: lora at iter {iter_num}")
+                elif hybrid_phase_iter == lora_phase_iters:
+                    set_requires_grad(model, lora=False, llm=True)
+                    local_optimizer = llm_optimizer
+                    if master_process:
+                        print_color(f"Hybrid LoRA phase: llm (backbone trains, adapters frozen) at iter {iter_num}", "cyan")
+                        logger.info(f"Hybrid LoRA phase: llm at iter {iter_num}")
 
             # Set learning rate for this iteration
             lr = (
@@ -1001,6 +1057,8 @@ def main():
                 
                 local_optimizer.step()
                 local_optimizer.zero_grad(set_to_none=True)
+                if adaptation_method == 'hybrid_lora':
+                    hybrid_phase_iter += 1
 
                 # Check if it's time to sync with the parameter server
                 should_sync = False
@@ -1049,6 +1107,9 @@ def main():
                         
                         # Reset counter
                         big_steps_since_last_sync = 0
+                        if adaptation_method == 'hybrid_lora':
+                            # A new LoRA phase starts after every PS sync
+                            hybrid_phase_iter = 0
                         
                     except Exception as e:
                         print_color(f"Parameter synchronization failed: {e}", "red")
