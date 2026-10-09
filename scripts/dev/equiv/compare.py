@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""compare.py <golden-dir> <candidate-dir> --profile cpu|gpu|fsdp|feature [--md] [--normalise-paths]
+"""compare.py <golden-dir> <candidate-dir> --profile cpu|gpu|fsdp|fedavg|feature [--md] [--normalise-paths]
                                           [--rename-map FILE] [--tolerances FILE] [--no-state]
+                                          [--scenario-alias CAND=GOLDEN]
 
 Compares two harness run directories and prints one row per check: metric, golden, candidate,
 max |d|, tolerance, pass/fail. Exit 1 on any failure, 2 on a usage error.
@@ -15,6 +16,8 @@ payload MB), initial model, restored-worker sends, outdated gradients; per check
 --rename-map FILE   JSON object {regex: replacement} applied to candidate checkpoint names and state
                     keys before matching (for documented renames, e.g. T1.1b run directories).
 --normalise-paths   strip the run directories (and .../work|runs/... prefixes) from compared strings.
+--scenario-alias    CAND=GOLDEN: a candidate of scenario CAND may be compared with a golden of scenario GOLDEN
+                    (a scenario that only adds to another, e.g. E6=E4: E4 plus the telemetry upload).
 Tolerances come from tolerances.json next to this file (or --tolerances).
 """
 import argparse
@@ -421,7 +424,9 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("golden")
     ap.add_argument("candidate")
-    ap.add_argument("--profile", required=True, choices=["cpu", "gpu", "fsdp", "feature"])
+    ap.add_argument("--profile", required=True, choices=["cpu", "gpu", "fsdp", "fedavg", "feature"])
+    ap.add_argument("--scenario-alias", action="append", default=[], metavar="CAND=GOLDEN",
+                    help="accept candidate scenario CAND against golden scenario GOLDEN (e.g. E6=E4)")
     ap.add_argument("--md", action="store_true")
     ap.add_argument("--normalise-paths", "--normalize-paths", dest="normalise", action="store_true")
     ap.add_argument("--rename-map")
@@ -445,7 +450,11 @@ def main(argv=None):
     t = Table()
     gm, cm = G["meta"], C["meta"]
     if gm.get("scenario") or cm.get("scenario"):
-        t.add("scenario", gm.get("scenario"), cm.get("scenario"), None, "same", gm.get("scenario") == cm.get("scenario"))
+        alias = dict(x.split("=", 1) for x in a.scenario_alias)
+        g_scn, c_scn = gm.get("scenario"), cm.get("scenario")
+        aliased = c_scn != g_scn and alias.get(c_scn) == g_scn
+        t.add("scenario", g_scn, f"{c_scn} (as {g_scn})" if aliased else c_scn, None,
+              f"same (alias {c_scn}={g_scn})" if aliased else "same", g_scn == c_scn or aliased)
         t.add("seed (informational)", gm.get("seed"), cm.get("seed"), None, "-", True)
     for r in sorted(set(G["clients"]) | set(C["clients"])):
         if r not in C["clients"] or r not in G["clients"]:

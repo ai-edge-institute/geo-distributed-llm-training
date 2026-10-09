@@ -54,7 +54,7 @@ scn_defaults
 source "$SCENARIO_FILE"
 [[ -n "$SCN_TIER" ]] || SCN_TIER=${SCENARIO:0:1}
 [[ -n "$BUDGET" ]] || BUDGET=$SCN_BUDGET
-case "$SCN_PROFILE" in cpu|gpu|fsdp|feature) ;; *) gdlt_die "bad SCN_PROFILE $SCN_PROFILE" ;; esac
+case "$SCN_PROFILE" in cpu|gpu|fsdp|fedavg|feature) ;; *) gdlt_die "bad SCN_PROFILE $SCN_PROFILE" ;; esac
 
 # ---- the output directory
 mkdir -p "$OUT"
