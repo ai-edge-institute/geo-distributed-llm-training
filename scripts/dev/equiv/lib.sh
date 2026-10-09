@@ -197,16 +197,30 @@ gdlt_launch_client() {
     CUR[$r]=$name
 }
 
-# gdlt_stop <name> [signal]: signal the process group, wait up to 20 s, then SIGKILL; records EXIT[name]
+# gdlt_tree <pid>: the pid and all its descendants (depth first). torchrun starts every worker rank with
+# start_new_session=True, so the ranks are neither in the client's process group nor in its session.
+gdlt_tree() { local c; echo "$1"; for c in $(ps -o pid= --ppid "$1" 2>/dev/null); do gdlt_tree "$c"; done; }
+
+# gdlt_stop <name> [signal]: signal the process, its group and every descendant (and their groups),
+# wait up to 20 s, then SIGKILL whatever is left. The tree is taken before signalling, because killed
+# parents leave their children orphaned (E5 run 1: the FSDP ranks of a SIGKILLed torchrun kept training).
 gdlt_stop() {
-    local name=$1 sig=${2:-TERM} pid=${PIDS[$1]} i
-    if gdlt_alive "$pid"; then
-        kill -s "$sig" -- "-$pid" 2>/dev/null || kill -s "$sig" "$pid" 2>/dev/null
-        for ((i = 0; i < 20; i++)); do gdlt_alive "$pid" || break; sleep 1; done
-        gdlt_alive "$pid" && { kill -s KILL -- "-$pid" 2>/dev/null || kill -s KILL "$pid" 2>/dev/null; sleep 1; }
-    fi
-    # leftover members of the session (torchrun children, dataloader workers)
-    pkill -KILL -s "$pid" 2>/dev/null || true
+    local name=$1 sig=${2:-TERM} pid=${PIDS[$1]} i p left tree
+    tree=$(gdlt_tree "$pid")
+    gdlt_log "stopping $name with $sig (tree: $(echo $tree))"
+    for p in $tree; do kill -s "$sig" -- "-$p" 2>/dev/null || kill -s "$sig" "$p" 2>/dev/null; done
+    for ((i = 0; i < 20; i++)); do
+        left=""; for p in $tree; do gdlt_alive "$p" && left+=" $p"; done
+        [[ -z "$left" ]] && break; sleep 1
+    done
+    for p in $tree; do
+        gdlt_alive "$p" && { kill -s KILL -- "-$p" 2>/dev/null || kill -s KILL "$p" 2>/dev/null; }
+        # leftover members of each session (dataloader workers)
+        pkill -KILL -s "$p" 2>/dev/null || true
+    done
+    sleep 1
+    left=""; for p in $tree; do gdlt_alive "$p" && left+=" $p"; done
+    [[ -n "$left" ]] && gdlt_log "warning: still alive after stopping $name:$left"
     wait "$pid" 2>/dev/null; EXIT[$name]=$?
     gdlt_log "stopped $name (exit ${EXIT[$name]})"
 }
