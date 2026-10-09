@@ -33,8 +33,10 @@ for wd in "$OUT"/work/c*; do
         cp "$f" "logs/$name.$(basename "$f")"
     done
 done
-for d in "$OUT"/work/ps*/ps_logs*; do
-    [[ -d "$d" ]] && for f in "$d"/*.log; do [[ -f "$f" ]] && cp "$f" "logs/$(basename "$(dirname "$d")").$(basename "$f")"; done
+# PS log files: <ps-dir>/ps_logs-<port>/*.log (old refs) or <ps-dir>/ps_logs/<port>/*.log (T1.1b on)
+for d in "$OUT"/work/ps*; do
+    [[ -d "$d" ]] || continue
+    while IFS= read -r f; do cp "$f" "logs/$(basename "$d").$(basename "$f")"; done < <(find "$d" -path '*ps_logs*' -name '*.log' -type f 2>/dev/null | sort)
 done
 
 # ---- trace, state

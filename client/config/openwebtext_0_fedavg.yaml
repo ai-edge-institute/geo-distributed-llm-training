@@ -1,7 +1,6 @@
 batch_size: 40
 dataset: openwebtext
 
-log_dir: 'fedavg_0'
+run_name: 'openwebtext_0_fedavg'
 
-model:
-  out_dir: 'fedavg_0'
+model: {}  # ModelConfig defaults (GPT-2 124M)
