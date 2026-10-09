@@ -267,6 +267,34 @@ def calculate_adaptation_parameters(model, adaptation_method):
     }
 
 
+def qa_span_metrics(outputs, batch):
+    """
+    Token-span exact match and F1 for extractive QA (SQuAD-style start/end positions).
+
+    The predicted span is [min(argmax start, argmax end), max(...)]; EM requires both
+    boundaries to match the gold span, F1 is the token-overlap F1 between the spans.
+    Returns (exact_match_sum, f1_sum, num_examples) for the batch.
+    """
+    pred_s_raw = outputs.start_logits.argmax(dim=-1)
+    pred_e_raw = outputs.end_logits.argmax(dim=-1)
+    s = torch.minimum(pred_s_raw, pred_e_raw)
+    e = torch.maximum(pred_s_raw, pred_e_raw)
+
+    gold_s = batch["start_positions"]
+    gold_e = batch["end_positions"]
+
+    em = ((s == gold_s) & (e == gold_e)).float()
+
+    overlap = (torch.minimum(e, gold_e) - torch.maximum(s, gold_s) + 1).clamp(min=0)
+    pred_len = (e - s + 1).clamp(min=1)
+    gold_len = (gold_e - gold_s + 1).clamp(min=1)
+    prec = overlap / pred_len
+    rec = overlap / gold_len
+    f1 = (2 * prec * rec) / (prec + rec).clamp(min=1e-8)
+
+    return em.sum().item(), f1.sum().item(), s.size(0)
+
+
 def calculate_test_accuracy(model, test_dataloader, config, device):
     """Calculate testing accuracy based on task type"""
     model.eval()

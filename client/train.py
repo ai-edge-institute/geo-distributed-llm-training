@@ -34,6 +34,7 @@ from client.utils.training_utils import (
     calculate_test_accuracy, 
     log_epoch_metrics,
     set_requires_grad,
+    qa_span_metrics,
 )
 
 from client.utils.IterableTextDataset import IterableTextDataset
@@ -205,7 +206,12 @@ def set_fsdp_config(config):
 
 
 @torch.no_grad()
-def estimate_loss(model, eval_iters, config: TrainingConfig, val_dataloader, dist_training):
+def estimate_loss(model, eval_iters, config: TrainingConfig, val_dataloader, dist_training, qa_metrics=None):
+    """Mean validation loss over eval_iters batches.
+
+    For question answering (single-process path) pass a dict as qa_metrics: it is filled
+    with 'f1' and 'exact_match' (percentages) computed on the same batches.
+    """
     model.eval()
     eval_iters = len(val_dataloader) if eval_iters == -1 else eval_iters
     device_type = "cuda" if "cuda" in config.device else "cpu"
@@ -244,6 +250,7 @@ def estimate_loss(model, eval_iters, config: TrainingConfig, val_dataloader, dis
             print(f"Validation Loss: {val_loss:.4f}")
     else:
         inner_pbar = tqdm(range(eval_iters), colour="green", desc="Validation Epoch")
+        em_sum, f1_sum, n_qa = 0.0, 0.0, 0
         with torch.no_grad():
             for batch_idx, batch in tqdm(enumerate(val_dataloader)):
                 if batch_idx >= eval_iters:
@@ -263,6 +270,11 @@ def estimate_loss(model, eval_iters, config: TrainingConfig, val_dataloader, dis
                         batch = {k: v.to(config.device) for k, v in batch.items()}
                     outputs = model(**batch)
                     loss = outputs.loss
+                    if qa_metrics is not None:
+                        b_em, b_f1, b_n = qa_span_metrics(outputs, batch)
+                        em_sum += b_em
+                        f1_sum += b_f1
+                        n_qa += b_n
 
                 losses[0] += loss.item()
                 losses[1] += 1
@@ -271,6 +283,9 @@ def estimate_loss(model, eval_iters, config: TrainingConfig, val_dataloader, dis
         val_loss = losses[0] / losses[1]
         inner_pbar.close()
         print(f"Validation Loss: {val_loss:.4f}")
+        if qa_metrics is not None and config.task == FineTuningTask.QUESTION_ANSWERING:
+            qa_metrics["exact_match"] = 100.0 * em_sum / max(n_qa, 1)
+            qa_metrics["f1"] = 100.0 * f1_sum / max(n_qa, 1)
 
     model.train()
     return val_loss
@@ -950,9 +965,19 @@ def main():
 
             # Evaluate loss and save checkpoints
             if (iter_num + 1) % config.eval_interval == 0:
+                qa_metrics = {} if config.task == FineTuningTask.QUESTION_ANSWERING else None
                 val_loss = estimate_loss(
-                    model, config.eval_iters, config, val_loader, dist_training
+                    model, config.eval_iters, config, val_loader, dist_training,
+                    qa_metrics=qa_metrics,
                 )
+                if qa_metrics and master_process:
+                    for line in (
+                        f"epoch {epoch:05d} | step {iter_num:010d} | val loss {val_loss:.4f}",
+                        f"epoch {epoch:05d} | step {iter_num:010d} | val f1 {qa_metrics['f1']:.2f}",
+                        f"epoch {epoch:05d} | step {iter_num:010d} | val em {qa_metrics['exact_match']:.2f}",
+                    ):
+                        print(line)
+                        logger.info(line)
                 if fstats:
                     fstats.loss_eval = val_loss.item()
                     fstats.report()
