@@ -59,6 +59,33 @@ def load_trace(run):
     return clients, ps
 
 
+RE_SOURCE = re.compile(r'^\s*(?:source|\.)\s+"\$\(dirname "\$\{BASH_SOURCE\[0\]\}"\)/([^"]+)"', re.M)
+
+
+def scenario_files(path, seen=None):
+    """The scenario file and the helper files it sources from its own directory (recursively):
+    {name: sha256}. Recognises `source "$(dirname "${BASH_SOURCE[0]}")/<file>"` and the `.` form."""
+    seen = {} if seen is None else seen
+    if not path or not os.path.exists(path) or os.path.basename(path) in seen:
+        return seen
+    data = open(path, "rb").read()
+    seen[os.path.basename(path)] = hashlib.sha256(data).hexdigest()
+    for name in RE_SOURCE.findall(data.decode("utf-8", "replace")):
+        scenario_files(os.path.join(os.path.dirname(path), name), seen)
+    return seen
+
+
+def scenario_sha256(path):
+    """sha256 over the scenario file and every helper it sources (name and content, in sourcing order)."""
+    files = scenario_files(path)
+    if not files:
+        return None
+    h = hashlib.sha256()
+    for name, digest in files.items():
+        h.update(f"{name} {digest}\n".encode())
+    return h.hexdigest()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("run")
@@ -104,7 +131,8 @@ def main():
 
     meta = {
         "scenario": env.get("SCENARIO"), "scenario_file": env.get("SCENARIO_FILE"),
-        "scenario_sha256": hashlib.sha256(open(env["SCENARIO_FILE"], "rb").read()).hexdigest() if os.path.exists(env.get("SCENARIO_FILE", "")) else None,
+        "scenario_sha256": scenario_sha256(env.get("SCENARIO_FILE", "")),
+        "scenario_files": scenario_files(env.get("SCENARIO_FILE", "")),
         "profile": a.profile, "tier": a.tier, "scenario_params": json.loads(a.scn), "yaml_overrides": a.yaml.split(),
         "ref": env.get("REF"), "sha": env.get("SHA"), "worktree": env.get("WT"), "worktree_dirty": env.get("DIRTY") or "",
         "harness_sha": env.get("HARNESS_SHA"), "harness_dirty_files": env.get("HARNESS_DIRTY"),

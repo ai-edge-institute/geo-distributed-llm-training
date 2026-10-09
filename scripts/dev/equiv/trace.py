@@ -46,6 +46,7 @@ RE_INIT_SENT = re.compile(r"Sent initial model \(version (\d+), (" + N + r") MB\
 RE_INIT_RECV = re.compile(r"Received initial model \(version (\d+), (" + N + r") MB\)")
 RE_SYNC_CKPT = re.compile(r"sync-model_version-(\d+)-iter-(\d+)-epoch-(\d+)\.pt$")
 RE_NUMS = re.compile(N)
+RE_TENSOR_END = re.compile(r"device='[^']*'\)\s*$")
 
 # PS
 RE_PS_GRAD = re.compile(r"Received gradients \(version (-?\d+)\) from worker\. Current update size: (\d+)/(\d+)\. Big steps: (\d+)")
@@ -158,10 +159,14 @@ def parse_client(lines):
             continue
         m = RE_RAVAN_SYNC.search(t)
         if m:
-            sync_seq += 1
-            cur_sync = {"kind": "sync", "seq": sync_seq, "iter": None, "version": int(m.group(3)),
-                        "sent_mb": fnum(m.group(1)), "recv_mb": fnum(m.group(2)), "rtt_ms": None, "load_s": None, "_t0": ts}
-            ev["sync"].append(cur_sync)
+            if cur_sync is not None and cur_sync["version"] is None and cur_sync["sent_mb"] is None and cur_sync["recv_mb"] is None:
+                # completes the sync opened by "Global sync at iter N" (step-based sync on the vis-ravan lineage)
+                cur_sync.update(version=int(m.group(3)), sent_mb=fnum(m.group(1)), recv_mb=fnum(m.group(2)))
+            else:
+                sync_seq += 1
+                cur_sync = {"kind": "sync", "seq": sync_seq, "iter": None, "version": int(m.group(3)),
+                            "sent_mb": fnum(m.group(1)), "recv_mb": fnum(m.group(2)), "rtt_ms": None, "load_s": None, "_t0": ts}
+                ev["sync"].append(cur_sync)
             i += 1
             continue
         m = RE_SAVE_SYNC.search(t)
@@ -193,7 +198,9 @@ def parse_client(lines):
             name = m.group(1)
             block = [t.split(" - parameters", 1)[1]]
             j = i + 1
-            while "requires_grad=True)" not in block[-1] and j < n and lines[j][0] is None:
+            # the tensor print ends with "requires_grad=True)" or, for a frozen parameter, "device='...')"
+            while ("requires_grad=True)" not in block[-1] and not RE_TENSOR_END.search(block[-1])
+                   and j < n and lines[j][0] is None):
                 block.append(lines[j][1])
                 j += 1
             text = " ".join(s.strip() for s in block)
@@ -216,10 +223,27 @@ def parse_client(lines):
 
 
 def merge_sources(train, stdout):
-    """Per kind: the trainer log file when it has events of that kind, else stdout."""
+    """Per kind: the trainer log file when it has events of that kind, else stdout. Sync events are merged
+    field by field: a field the log file leaves empty is taken from the stdout event of the same sync
+    (matched by iteration, in order), e.g. the MB of vis-ravan's stdout-only "Synchronized ..." line."""
     out = {}
     for k in set(train) | set(stdout):
         out[k] = train.get(k) or stdout.get(k) or []
+    if train.get("sync") and stdout.get("sync"):
+        pool = {}
+        for e in stdout["sync"]:
+            pool.setdefault(e.get("iter"), []).append(e)
+        merged = []
+        for e in train["sync"]:
+            e = dict(e)
+            cands = pool.get(e.get("iter")) if e.get("iter") is not None else None
+            if cands:
+                o = cands.pop(0)
+                for f, v in o.items():
+                    if e.get(f) is None and v is not None:
+                        e[f] = v
+            merged.append(e)
+        out["sync"] = merged
     return out
 
 
