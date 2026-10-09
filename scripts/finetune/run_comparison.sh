@@ -1,3 +1,4 @@
+cd "$(dirname "$(readlink -f "$0")")/../.."   # jump to repo root regardless of caller's CWD; readlink -f resolves symlinks so PATH-based invocation works too
 cat > run_comparison.sh << 'EOF'
 #!/bin/bash
 # run_comparison.sh - Script to run both LoRA and RAVAN experiments

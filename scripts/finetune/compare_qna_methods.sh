@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+cd "$(dirname "$(readlink -f "$0")")/../.."   # jump to repo root regardless of caller's CWD; readlink -f resolves symlinks so PATH-based invocation works too
 set -euo pipefail
 
 # ---- Find repo root reliably ----
@@ -368,14 +369,14 @@ echo "== Both training runs complete =="
 if [[ "$RAVAN_SUCCESS" = true && "$LORA_SUCCESS" = true ]]; then
   echo "Analyzing results and creating comparison plot..."
   
-  if [[ -f "tools/plot_compare_qna.py" ]]; then
-    python tools/plot_compare_qna.py \
+  if [[ -f "scripts/finetune/tools/plot_compare_qna.py" ]]; then
+    python scripts/finetune/tools/plot_compare_qna.py \
       --ravan "$BASE_RESULTS/ravan/training.log" \
       --lora "$BASE_RESULTS/lora/training.log" \
       --out "$BASE_RESULTS/live_federated_ravan_vs_lora.png"
     echo "✓ Comparison plot created"
   else
-    echo "⚠️  Plot script not found: tools/plot_compare_qna.py"
+    echo "⚠️  Plot script not found: scripts/finetune/tools/plot_compare_qna.py"
   fi
 else
   echo "⚠️  Skipping comparison plot due to failed runs"
