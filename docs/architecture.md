@@ -1,5 +1,165 @@
 # Architecture
 
+This document describes how the backbone is put together: the components and how one training round flows
+through them, the gRPC protocol, then each module in detail. Usage is in `README.md`, finetuning in
+`docs/finetuning.md`, the test harness in `docs/validation.md`. The overview sections are seeded from the
+branch study written before the 2026 consolidation and corrected to the merged code.
+
+## Overview
+
+```
+ site A (one node)                                   site B (one node)
+ +--------------------------------------+            +-----------------------+
+ | client: python -m client.main        |            | client (rank 1)       |
+ |   or torchrun ... -m client.main     |            |  ...                  |
+ |  main.py      generic loop           |            +-----------+-----------+
+ |  task         PretrainTask |         |                        |
+ |               FinetuneTask           |                        |
+ |  sync_manager when / how to sync     |                        |
+ |  parameter_client  gRPC stub         |                        |
+ +------------------+-------------------+                        |
+                    | gRPC, 64 KiB chunks (pseudo-gradients up, global model down)
+                    v                                            v
+ +---------------------------------------------------------------------------+
+ | parameter server: python -m server.parameter_server                       |
+ |   pretrain: ParameterServer  (phases, averaging, SGD lr 1, restore)        |
+ |   finetune: RavanParameterServer (server/ravan_ps.py)                      |
+ +-------------------------------------+-------------------------------------+
+                                       | --num_ps >= 2 (pretraining only):
+                                       | gloo all-reduce every --ps_sync_interval rounds
+                                       v
+                       other parameter servers (server/multi_ps.py)
+```
+
+- A **client** is one site. It trains on its share of the data (`--rpc_worker_rank` of `--rpc_num_workers`),
+  on one GPU (plain `python -m client.main`), on several GPUs of one node (`torchrun`, FSDP; rank 0 talks to the
+  parameter server), or on the CPU (`device: cpu`).
+- A **task** holds everything that depends on what is trained: data loaders, model, loss, evaluation and the
+  synchronised payload. `PretrainTask` sends full pseudo-gradients; `FinetuneTask` sends named adapter deltas
+  (LoRA, hybrid LoRA) or RAVAN products.
+- The **parameter server** owns the global model. After every round it averages the clients' payloads and
+  sends the new model back. It keeps the latest model so that a restarted client can rejoin.
+- With several parameter servers (pretraining), each serves its own clients and the servers all-reduce their
+  models over a gloo process group.
+
+### One round
+
+1. **Initial model.** Worker 0 of PS rank 0 negotiates the upload (`NegotiateInitialUpload`) and sends its freshly
+   initialised model (`ReceiveInitialModel`); PS rank 0 broadcasts it to the other parameter servers; every
+   other client downloads it (`SendInitialModel`, `NotifyInitialModelReceived`). A client started with
+   `--restore_from_failure` downloads the server's latest model instead (`GetLatestModelState`).
+2. **Local training.** The loop in `client/main.py` runs micro-steps with gradient accumulation up to
+   `equivalent_batch_size`; one optimizer step is a "big step". `global_sync_model` (a CPU copy of the last
+   global model, master process only) stays untouched.
+3. **Sync decision** (`SyncManager.should_sync`): `--sync_mode sync` after `--sync_interval` big steps (all FSDP
+   ranks agree with an all-reduce MIN); `--sync_mode async` when the parameter server answers `CheckSyncStatus`
+   with yes (time-based, `--sync_interval` seconds on the server).
+4. **Upload.** The task builds the payload (`sync_payload`): for pretraining `global_sync_model - local` per
+   parameter. It is serialised with `torch.save` (or the compression codec) and streamed (`ReceiveGradients`)
+   with the number of big steps and the model version it is based on.
+5. **Aggregation.** When all workers of the round have sent, the server divides the summed pseudo-gradients by
+   the number of contributors and applies them with SGD at learning rate 1: the new global model is the mean of
+   the local models (FedAvg). A gradient based on an outdated model version is discarded. Every
+   `--ps_sync_interval` rounds the parameter servers all-reduce (average) their models.
+6. **Download.** Each client fetches the new model (`SendUpdatedParameters`, `NotifyParametersReceived`), the task
+   loads it into the model and `global_sync_model` (`apply_sync`), the model version advances, and with
+   `--save_on_sync` a sync checkpoint is written.
+
+### Parameter-server phases (pretraining)
+
+```
+INIT_RECEIVING --(initial model from worker 0, or from PS rank 0)--> INIT_SENDING
+INIT_SENDING   --(every worker acknowledged the initial model)-----> RECEIVING
+RECEIVING      --(all workers of the round sent)--> ALLREDUCE_SYNC (multi-PS round) --> SENDING
+                                                 \--------------------------------> SENDING
+SENDING        --(every worker acknowledged the new model)---------> RECEIVING
+GetLatestModelState (restore) is served in any phase from latest_model_state.
+```
+
+## gRPC protocol (`shared/grpc_parameter_server/parameter_server.proto`)
+
+| RPC | Direction | Purpose |
+|---|---|---|
+| `NegotiateInitialUpload` | client -> PS | may this worker upload the initial model (worker 0 of PS rank 0) |
+| `ReceiveInitialModel` | client -> PS, stream | initial model upload |
+| `SendInitialModel` / `NotifyInitialModelReceived` | PS -> client, stream / ack | initial model download |
+| `CheckSyncStatus` | client -> PS | time-based sync decision (`--sync_mode async`) |
+| `ReceiveGradients` | client -> PS, stream | pseudo-gradients (pretraining; named deltas for LoRA / hybrid LoRA) |
+| `SendUpdatedParameters` / `NotifyParametersReceived` | PS -> client, stream / ack | new global model |
+| `GetLatestModelState` / `NotifyModelStateReceived` | PS -> client, stream / ack | restore after a failure |
+| `ReceiveRavanState` / `SendRavanUpdate` | client -> PS / PS -> client, streams | RAVAN products (finetuning, `server/ravan_ps.py`) |
+
+Payloads are `torch.save` dicts (or `np.savez` archives with `--payload_compression`) streamed in chunks of
+`GRPC_CHUNK_SIZE` = 64 KiB (`shared/config.py`). `--use_low_precision` casts payloads to bf16. The stubs are
+generated by `compile_grpc.sh` with grpcio-tools 1.66.0; the CI checks that they match the `.proto`.
+
+## Repository layout
+
+```
+client/
+  main.py                 entry point and generic loop (see "Client entry and tasks")
+  sync_manager.py         SyncManager: sync decision and round trip
+  parameter_client.py     ParameterClient: gRPC calls, chunking, byte counters, PayloadCodec
+  train.py                deprecated shim -> client.main
+  tasks/
+    base_task.py          BaseTask, SyncPayload (Gradients, State)
+    pretrain_task.py      PretrainTask
+    finetune/             FinetuneTask: task.py, adapters.py, data.py, evaluation.py
+  model/                  gpt2.py (nanoGPT: GPT, Block, CausalSelfAttention, MLP), llama.py (LlamaForCausalLM wrapper)
+  utils/
+    config.py             TrainingConfig, ModelConfig, AdaptationConfig, enums, run paths
+    training_utils.py     initialize_model, configure_optimizers, get_lr, seed_term, configure_determinism,
+                          setup_distributed_training
+    IterableTextDataset.py  memory-mapped token stream split by rank and dataloader worker
+    fsdp_utils.py         bf16 support check, mixed-precision policies
+    metric_utils.py       FluxdbExporter (InfluxDB)
+    ravan_integration.py  RAVAN layers and their application to a model
+    utils.py              CheckpointManager, YAML loading, colour printing
+  config/                 YAML configurations
+  data/<dataset>/         prepare.py per dataset
+  sample_gpt.py, sample_llama.py, sample_qa.py
+server/
+  parameter_server.py     ParameterServer servicer, phases, counters, CLI (dispatches --task_type finetune)
+  multi_ps.py             multi-PS functions (gloo)
+  ravan_ps.py             RavanParameterServer (finetuning)
+shared/
+  config.py               GRPC_CHUNK_SIZE
+  compression/            PayloadCodec, quantisation, Huffman coding
+  grpc_parameter_server/  .proto and generated stubs
+scripts/
+  pretrain/ (sites/), ps/, finetune/ (sites/, tools/), sample/   launchers
+  dev/equiv/              equivalence harness; dev/smoke_pretrain.sh, dev/compression_selftest.py
+  ci/                     repo_hygiene.sh, test_ps{0,1}.sh / test_client{0,1}.sh
+docs/                     architecture.md, finetuning.md, validation.md, colosseum.md
+runs/<run_name>/          client outputs: logs/, ckpt/rank<N>/, artifacts/rank<N>/ (git-ignored)
+runs_ps/<port>/           parameter-server log (git-ignored)
+```
+
+## Data, models, checkpoints
+
+- **Data** (`IterableTextDataset`): `client/data/<dataset>/{train,val}.bin` are packed token ids, read with
+  `np.memmap` (uint16 for GPT-2, uint32 for LLaMA). The stream is split by RPC worker and FSDP rank, then by
+  dataloader worker (8 workers); each worker shuffles its range with a seeded generator; samples are windows of
+  `block_size + 1` tokens split into input and shifted target. Finetuning loaders are in `client/tasks/finetune/data.py`.
+- **Models**: `client/model/gpt2.py` (nanoGPT GPT-2; `init_from: gpt2` loads the GPT-2 weights);
+  `client/model/llama.py` (Hugging Face `LlamaForCausalLM`; `llama_1b` = Llama-3.2-1B, `llama_8b` = Llama-3.1-8B;
+  the model shifts the labels itself). Finetuning adds PEFT LoRA, RAVAN layers and the Hugging Face QA heads.
+- **Checkpoints** (`CheckpointManager`, `client/utils/utils.py`): under `runs/<run_name>/ckpt/rank<N>/`, `ckpt.pt`
+  (latest, for `init_from: resume`), `best-*.pt` when the validation loss improves, `<iter>-<epoch>-<val_loss>.pt`
+  (at most `max_checkpoints`), and with `--save_on_sync` `sync-model_version-<v>-iter-<i>-epoch-<e>.pt` (at most
+  `max_sync_checkpoints`). A checkpoint holds the model and optimizer state, the model arguments, the iteration,
+  the best validation loss and the config.
+
+## Telemetry
+
+`--enable_stats_upload` creates `FluxdbExporter` (`client/utils/metric_utils.py`) on the master process. It reads
+`VIS_INFLUX_URL`, `VIS_INFLUX_ORG`, `VIS_INFLUX_TOKEN`, `VIS_INFLUX_BUCKET`, writes to the measurement the task
+names (`pretraining`, `finetuning`) with the tags `type` (metric) and `client` (`Worker <rank>`, or
+`--stats_upload_rank`), and reports progress, losses, GPU memory, the round-trip time, the bytes exchanged with
+the parameter server and, with compression, the compression statistics. A GPU-utilisation thread reports
+`gpu_util` once per second. The unified exporter of telemetry contract v2 (clients and parameter servers) is
+specified in issue #14.
+
 ## Client entry and tasks
 
 Since T1.2 (issue #6) the client is split into an entry point with the generic loop, a sync manager and
