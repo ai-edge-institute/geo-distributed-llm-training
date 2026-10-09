@@ -25,8 +25,9 @@ Owns everything that does not depend on what is trained:
 - arguments (`ProgramArguments`, a pydantic-settings model: unprefixed environment variables such as
   `SEED` act as defaults), the YAML config and the run directories;
 - the trainer logger, the GPU utilisation logger thread, the InfluxDB exporter (`--enable_stats_upload`);
-- task dispatch (`create_task`): pretraining only; a `finetune` task raises `NotImplementedError` until P3
-  (`TrainingConfig` has no `task_type` key yet, so the dispatch always picks pretraining);
+- task dispatch (`create_task`) on the YAML key `task_type` (`TaskTypeEnum`, default `pretrain`, so
+  existing YAMLs keep working): `pretrain` -> `PretrainTask`; `finetune` raises `NotImplementedError` until P3;
+- the InfluxDB exporter writes to the measurement the task names: `FluxdbExporter(measurement=task.measurement)`;
 - the distributed set-up, the parameter-server connection and the initial model exchange
   (upload by worker 0, download otherwise, `--restore_from_failure`);
 - `global_sync_model`, the CPU copy of the last global model (master process only, `None` on other
@@ -74,7 +75,15 @@ subclasses, so they serialise like the containers they replace.
 
 Behaviour kept from the original `train.py` on purpose (candidates for later tasks, not changed here):
 on a single process (no `torchrun`) the loss is not divided by the accumulation steps and the model is
-called with the GPT-2 signature only; `device: cpu` does not run (see `docs/validation.md`).
+called with the GPT-2 signature only.
+
+Changed in T1.4 (declared fixes of baseline defects):
+- the step loss is converted to a Python float on both paths (`loss.item()`, times the accumulation steps
+  under FSDP); before, a single-process client kept a tensor and the exporter dropped every `loss_train` point;
+- `device: cpu` runs without a visible GPU: the CPU loaders are built like the CUDA ones (same worker count,
+  so the same data order, and `eval_batch_size`) without pinned memory, `persistent_workers` only with
+  workers; the CUDA memory statistics of the step line are zeros and the peak reset is skipped when no GPU
+  is visible. With a card visible every log line is unchanged.
 
 Adding a task (P3, finetuning): implement `BaseTask` in `client/tasks/<name>_task.py`, return it from
 `create_task` in `client/main.py`; the loop and the sync manager stay unchanged.
@@ -106,3 +115,6 @@ model parameters" lines), and `receive_initial_model_from_ps0(stats=d)` sets `d[
 size for the received-data counter. PS rank 0 still broadcasts the initial model from `ReceiveInitialModel`.
 
 Multi-PS all-reduce is pretraining-only infrastructure: every PS averages full model parameters.
+The server accepts `--task_type pretrain|finetune` (default `pretrain`); the multi-PS flags (`--num_ps`,
+`--ps_rank`, `--ps_sync_interval`, `--dist_master_addr`, `--dist_master_port`) are refused with any other
+task type (exit 2, the message names the flags given). Finetuning tasks decide their own aggregation strategy.

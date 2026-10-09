@@ -186,6 +186,14 @@ The parameter server writes its log to `<log_folder>/<port>/parameter_server.log
 to `runs_ps`. Before T1.1b the folder was `<log_folder>-<port>/` with the default `ps_logs`, so an explicit
 `--log_folder ps_logs_rank0` now writes to `ps_logs_rank0/<port>/`.
 
+### Task type
+
+The YAML key `task_type` (`pretrain` or `finetune`, default `pretrain`) picks the client task; `finetune`
+is not implemented yet. The parameter server takes `--task_type` (default `pretrain`) as well: multi-PS
+all-reduce (`--num_ps`, `--ps_rank`, `--ps_sync_interval`, `--dist_master_addr`, `--dist_master_port`) is
+pretraining-only infrastructure, and those flags are refused with any other task type, since finetuning
+tasks decide their own aggregation strategy.
+
 ## 🛠️ **Create Custom Containers for Colosseum**
 
 ### Working on a Container Locally For Running on Colosseum SRNs
