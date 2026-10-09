@@ -7,7 +7,9 @@ Extracted from ``client/train.py`` (issue #6, T1.2) without behaviour changes:
   all-reduces the readiness with ``MIN`` across the FSDP ranks;
 * the round trip: build the payload (``task.sync_payload``), send it, receive the updated parameters,
   apply them to the local model and to ``global_sync_model`` (``task.apply_sync``), timing and telemetry
-  fields.
+  fields. A ``Gradients`` payload goes through ``send_gradients`` / ``get_updated_parameters`` (with the
+  parameter names when the task gives them), a ``State`` payload through the state RPCs
+  (``send_ravan_state`` / ``get_ravan_update``, issue #12).
 
 ``global_sync_model`` is owned by the entry point and passed in; it is ``None`` on non-master ranks.
 """
@@ -20,6 +22,7 @@ import torch.distributed as dist
 
 from client.utils.utils import print_color
 from client.utils.training_utils import print_layer_params
+from client.tasks.base_task import State
 
 
 class SyncManager:
@@ -99,20 +102,42 @@ class SyncManager:
         if self.master_process:
             parameter_client = self.parameter_client
             round_trip_start_time = time.time()
-            data_sent = parameter_client.send_gradients(
-                grads, self.big_steps_since_last_sync, self.model_version
-            )
-            self.logger.info(
-                f"Sent gradients to parameter server. Data sent: {data_sent:.2f} MB. "
-                f"Total data sent: {parameter_client.total_data_sent:.2f} MB"
-            )
-            updated_params, new_version, data_received = (
-                parameter_client.get_updated_parameters()
-            )
-            self.logger.info(
-                f"Received updated parameters from parameter server. Data received: {data_received:.2f} MB. "
-                f"Total data received: {parameter_client.total_data_received:.2f} MB"
-            )
+            if isinstance(grads, State):
+                data_sent = parameter_client.send_ravan_state(
+                    grads, self.big_steps_since_last_sync, self.model_version
+                )
+                self.logger.info(
+                    f"Sent state to parameter server. Data sent: {data_sent:.2f} MB. "
+                    f"Total data sent: {parameter_client.total_data_sent:.2f} MB"
+                )
+                updated_params, new_version, data_received = (
+                    parameter_client.get_ravan_update()
+                )
+                self.logger.info(
+                    f"Received state update from parameter server. Data received: {data_received:.2f} MB. "
+                    f"Total data received: {parameter_client.total_data_received:.2f} MB"
+                )
+            else:
+                names = getattr(grads, "names", None)
+                if names is None:
+                    data_sent = parameter_client.send_gradients(
+                        grads, self.big_steps_since_last_sync, self.model_version
+                    )
+                else:
+                    data_sent = parameter_client.send_gradients(
+                        grads, self.big_steps_since_last_sync, self.model_version, names=names
+                    )
+                self.logger.info(
+                    f"Sent gradients to parameter server. Data sent: {data_sent:.2f} MB. "
+                    f"Total data sent: {parameter_client.total_data_sent:.2f} MB"
+                )
+                updated_params, new_version, data_received = (
+                    parameter_client.get_updated_parameters()
+                )
+                self.logger.info(
+                    f"Received updated parameters from parameter server. Data received: {data_received:.2f} MB. "
+                    f"Total data received: {parameter_client.total_data_received:.2f} MB"
+                )
             round_trip_duration = int((time.time() - round_trip_start_time) *1000)
             fstats = self.fstats
             if fstats:
@@ -135,12 +160,20 @@ class SyncManager:
         torch.cuda.empty_cache()
 
         if self.master_process:
-            print_color(f"Model parameters after global sync:")
-            print_layer_params(
-                global_sync_model if self.dist_training else model,
-                self.rpc_worker_rank,
-                self.logger,
-            )
+            if self.task.log_sync_summary:
+                print_color(
+                    f"Synchronized with parameter server. "
+                    f"Sent: {data_sent:.2f}MB, Received: {data_received:.2f}MB, "
+                    f"New version: {new_version}",
+                    "cyan",
+                )
+            if self.task.log_params_after_sync:
+                print_color(f"Model parameters after global sync:")
+                print_layer_params(
+                    global_sync_model if self.dist_training else model,
+                    self.rpc_worker_rank,
+                    self.logger,
+                )
             print(
                 f"Time taken to load model parameters: {model_loading_time:.2f} seconds"
             )

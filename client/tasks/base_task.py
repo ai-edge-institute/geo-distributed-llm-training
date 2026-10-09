@@ -1,11 +1,18 @@
-"""The task interface of the client (issue #6, T1.2).
+"""The task interface of the client (issue #6, T1.2; finetuning hooks issue #12, P3b).
 
 A task supplies everything that depends on what is trained; the entry point owns the generic loop
 (LR schedule, gradient accumulation, clipping, eval and checkpoint cadence), ``global_sync_model`` and
 the parameter-server round trip (``client/sync_manager.py``).
+
+The abstract methods are what every task implements. The hooks below them have defaults that are
+exactly the pretraining behaviour of the original ``train.py``; a task overrides a hook only where
+its training loop differed (the finetuning task keeps the behaviour of the finetuning branch).
 """
 
 from abc import ABC, abstractmethod
+
+from client.utils.utils import print_color
+from client.utils.training_utils import configure_optimizers, seed_term
 
 
 class SyncPayload:
@@ -13,9 +20,11 @@ class SyncPayload:
 
     Two kinds, told apart with ``isinstance``:
 
-    * ``Gradients``: a list of tensors, one per parameter of ``global_sync_model`` in
-      ``parameters()`` order (the pseudo-gradient of pretraining);
-    * ``State``: a dict ``name -> tensor`` (a partial or full state, e.g. adapters for finetuning).
+    * ``Gradients``: a list of tensors (pseudo-gradients). Without ``names`` there is one tensor per
+      parameter of ``global_sync_model`` in ``parameters()`` order (pretraining); with ``names`` the
+      i-th tensor belongs to the parameter ``names[i]`` (finetuning sends only trainable parameters);
+    * ``State``: a dict ``name -> tensor`` (a partial state, e.g. the RAVAN products), sent with the
+      state RPCs of the parameter server.
 
     Both are plain ``list`` / ``dict`` subclasses, so they serialise exactly like the containers they
     replace.
@@ -25,9 +34,13 @@ class SyncPayload:
 
 
 class Gradients(SyncPayload, list):
-    """Pseudo-gradients, a ``list`` of tensors."""
+    """Pseudo-gradients, a ``list`` of tensors; ``names`` (optional) gives the parameter of each."""
 
     kind = "gradients"
+
+    def __init__(self, iterable=(), names=None):
+        super().__init__(iterable)
+        self.names = None if names is None else list(names)
 
 
 class State(SyncPayload, dict):
@@ -43,6 +56,15 @@ class BaseTask(ABC):
     """
 
     measurement: str
+
+    # Switches of the generic loop and the sync manager (defaults: pretraining behaviour)
+    log_params_after_sync = True
+    """Print the parameter sample (``print_layer_params``) after every global sync."""
+    log_sync_summary = False
+    """Print ``Synchronized with parameter server. Sent: ..MB, Received: ..MB, New version: v`` after a sync."""
+    checkpoint_last_sync_round = False
+    """Write the ``--save_on_sync`` checkpoint of the round that reaches ``--max_sync_rounds`` (pretraining
+    stops before it)."""
 
     @abstractmethod
     def build_dataloaders(self, config, rank, world_size, seed):
@@ -70,7 +92,7 @@ class BaseTask(ABC):
 
     @abstractmethod
     def evaluate(self, model, val_loader, config):
-        """Return ``{"val_loss": ...}``."""
+        """Return ``{"val_loss": ...}`` (a task may add metrics, e.g. ``f1`` / ``exact_match``)."""
 
     @abstractmethod
     def sync_payload(self, model, global_sync_model):
@@ -79,6 +101,67 @@ class BaseTask(ABC):
     @abstractmethod
     def apply_sync(self, model, global_sync_model, update):
         """Load the update received from the parameter server into ``model`` and ``global_sync_model``."""
+
+    # ------------------------------------------------------------------ hooks with defaults
+
+    def seed_term(self, cli_seed, *, purpose, restore_from_failure):
+        """The run-specific term added to ``RANDOM_SEED * rpc_worker_rank + dist_rank``.
+
+        ``purpose`` is ``"model"`` (``seed_everything``) or ``"data"`` (the dataloader base seed).
+        Default: ``seed_term(--seed)`` for both (``--seed`` > ``GDLT_SEED`` > the time).
+        """
+        return seed_term(cli_seed)
+
+    def on_determinism(self):
+        """Called right after deterministic algorithms were enabled (``--deterministic`` /
+        ``GDLT_DETERMINISTIC=1``); no-op by default."""
+        return None
+
+    def describe_model(self, model):
+        """Print the model size after the initial model exchange."""
+        print_color("number of parameters: %.2fM" % (model.get_num_params() / 1e6,))
+
+    def fsdp_kwargs(self, config):
+        """Extra keyword arguments of the ``FSDP(...)`` wrap (e.g. ``use_orig_params``); none by default."""
+        return {}
+
+    def build_optimizer(self, model, config, device_type):
+        """Return the optimizer (created after the FSDP wrap)."""
+        return configure_optimizers(
+            model,
+            config.weight_decay,
+            config.learning_rate,
+            (config.beta1, config.beta2),
+            device_type,
+            print_info=True,
+        )
+
+    def log_first_batch(self, batch, logger):
+        """Print the first values of the first batch (data-order check); called at iteration 0."""
+        X, Y = batch
+        # Print the first 5 values of X and Y after flattening for verifying that each worker is training with different data
+        print(f"X: {X.flatten()[:5]}")
+        print(f"Y: {Y.flatten()[:5]}")
+        logger.info(f"X: {X.flatten()[:5]}")
+        logger.info(f"Y: {Y.flatten()[:5]}")
+
+    def batch_to_device(self, batch, device, device_type):
+        """Move one batch to the training device."""
+        X, Y = batch
+        if device_type == "cuda":
+            # pin arrays x,y, which allows us to move them to GPU asynchronously (non_blocking=True)
+            X, Y = X.to(device, non_blocking=True), Y.to(device, non_blocking=True)
+        else:
+            X, Y = X.to(device), Y.to(device)
+        return X, Y
+
+    def log_step_now(self, iter_num, config):
+        """Whether iteration ``iter_num`` prints the step line (and computes the loss for telemetry)."""
+        return (iter_num + 1) % config.log_interval == 0
+
+    def log_eval(self, results, epoch, iter_num, logger):
+        """Print task-specific evaluation lines after the ``val loss`` line (master only); none by default."""
+        return None
 
     def on_step(self, iter_num, sync_round):
         """Hook called once per iteration after the step bookkeeping; no-op by default."""
