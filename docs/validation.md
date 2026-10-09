@@ -134,9 +134,20 @@ Checkpoints are read with a tolerant unpickler, so files written by any ref load
 | `feature` | rel 1e-2, RMSE 1e-2 (placeholder) | atol 1e-2 | abs 1e-2 | rel 1 % |
 
 Sync iterations and versions, PS round structure, the first batch and checkpoint names are exact in
-every profile. The fsdp and feature values are provisional until the P0 noise floor (P0-B: Q2 and E1
-twice with the same seed) and the P2 quantisation error replace them; change them only in
-`tolerances.json` and say so in the PR.
+every profile. Change tolerances only in `tolerances.json` and say so in the PR.
+
+Numbers behind the values (P0-B, 2026-10-09, `baseline-harness` e521715, seed 4096, every pair a golden and a
+same-seed repeat; details in `validation/p0/goldens/REPORT.md`):
+
+| Profile | Measured spread | Rule | Result |
+|---|---|---|---|
+| `cpu` | Q1: 59 steps, 6 evals, 5 checkpoints all identical (every tensor max\|d\| 0) | exact | unchanged |
+| `gpu` | Q2, Q3, Q4 on one card: every step, eval and checkpoint tensor identical (max\|d\| 0) | margin for later refs, not noise | unchanged |
+| `fsdp` | E1 (GPT-2 124M, FSDP nproc 2, bf16, 191 steps, 2 rounds): step and eval losses identical as printed (4 decimals); state_stats max/min Δ 3.2e-7, sum/abs-sum Δ 9.2e-9 per element | max(10 x spread, plan default) | defaults kept: loss rel 1e-3, RMSE 1e-3, state atol 1e-4; recorded as `_noise_floor_fsdp` in `tolerances.json` |
+| `feature` | - | P2 quantisation error | provisional |
+
+The fsdp spread was measured on different card pairs (golden 1,2, repeat 0,1) and is far below the defaults;
+E-tier state is compared through `state_stats.json`, not element-wise, and the losses only to print resolution.
 
 ## Scenarios (`scripts/dev/equiv/scenarios/<ID>.sh`)
 
@@ -200,6 +211,37 @@ A golden is recorded once per source ref with a fixed seed (4096) and reused; it
 exact command, sha, env fingerprint and cards. Q-tier goldens keep their checkpoints (a few hundred MB);
 E-tier goldens keep `state_stats.json` only (both volumes are 99 % full).
 
+### Recorded goldens: `baseline-harness` (P0-B, 2026-10-09)
+
+Ref `baseline-harness` = `e521715a68945f04591ddcd50595a21b73638cba` (`pre-refactor-main` + seed overlay); harness
+from `refactor-phase1` `f5beed9` (worktree `p0-goldens`) for Q1-Q4 and E1-E4, `4bdc6e8` for E5 (process-tree stop); Q4
+re-checked with the final harness `fe29d7e`: 33/33 against its golden. Q1-Q4 and E1 were each followed by a second run with the same
+seed into `validation/p0/noise/<ID>-repeat/` and compared against it. Durations are `meta.json` start to end
+(launch to finish, without the wait for idle cards and the `heavy` lock).
+
+Command: `run.sh --scenario <ID> --ref baseline-harness --seed 4096 --keep-state --gpus <card> --out validation/golden/baseline-harness/<ID>`
+(Q-tier, card from `bin/gpu_idle 1`); E-tier without `--keep-state` and `--gpus`, with `--budget 2400`.
+
+| ID | Cards | Golden duration | Repeat duration | Repeat vs golden | Spread measured |
+|---|---|---|---|---|---|
+| Q1 | 1 (card 0) | 23 s | 21 s | `cpu`: 15/15 pass | 59 steps, 6 evals identical; every tensor of 5 checkpoints max\|d\| 0 |
+| Q2 | 1 (card 0) | 26 s | 25 s | `gpu`: 27/27 pass | 2 x 59 steps, 2 x 6 evals identical; 10 checkpoints max\|d\| 0 |
+| Q3 | 1 (card 0) | 25 s | 29 s | `gpu`: 27/27 pass | 2 x 39 steps, 2 x 4 evals identical; 8 checkpoints max\|d\| 0; check: 2 PSs x 2 all-reduce rounds, client models equal |
+| Q4 | 1 (card 0) | 36 s | 158 s (about 120 s of it waiting for the `heavy` lock) | `gpu`: 33/33 pass | 599 + 609 steps, 2 x 12 evals identical; 13 checkpoints max\|d\| 0; check: victim restored at version 1 == PS model |
+| E1 | 2 (1,2) | 96 s | 92 s (cards 0,1) | `fsdp`: 13/13 pass | 191 steps and 1 eval identical as printed; state_stats max/min Δ 3.2e-7, sum/abs-sum Δ 9.2e-9 per element (the noise floor below) |
+| E2 | 2 (0,1) | 284 s | - | - | 2 clients x 119 steps, 2 rounds of 2 workers x 1 big step; no checkpoints by design (Llama-1B, 15 GB each), so no state |
+| E3 | 2 (0,1) | 183 s | - | - | 2 x 287 steps, 2 evals each; 2 PSs x 3 all-reduce rounds; check pass: client models equal at 3 versions |
+| E4 | 3 (0,1,3; three-card window from `gpu_idle 3`, no fallback) | 301 s | - | - | 3 x 719 steps, 2 evals each; 3 rounds of 3 workers x 60 big steps; not expected to be bit-reproducible (3-term PS sum in arrival order) |
+| E5 | 2 (0,1) | 164 s (harness `4bdc6e8`, second attempt) | - | - | victim killed at iter 98 after its round-1 sync (95), relaunched with `--restore_from_failure`: 99 + 191 steps; PS 3 rounds x 1 worker x 8 big steps, 1 restored send, 0 outdated; check pass: restored version 1 == PS model. First attempt failed on the harness stop defect (sharp edge below); its logs are in `validation/p0/goldens/E5-fail1-orphan-ranks/` |
+
+The E-tier runs are much shorter than the plan's 20-30 minutes (step counts above); the scenarios are left as
+they are for now, and the fsdp noise floor is measured on these lengths. Only E1 has a same-seed repeat.
+
+The Q-tier is bit-reproducible on one card: the gpu profile's margins are never used by a same-seed repeat.
+The checkpoint files' sha256 differ between any two runs although every tensor is equal: the pickles embed
+`model_args.out_dir` (the run directory). Compare checkpoints tensor-wise (`compare.py`, `state.py equal`), not by
+file hash; `state_stats.json` keeps the sha only to identify the file.
+
 ## Seed overlay and nondeterminism
 
 `baseline-harness` adds to `client/train.py` of `pre-refactor-main`: when `GDLT_SEED` is set it replaces
@@ -226,6 +268,10 @@ Other sources of nondeterminism on `main`, and how the harness handles them:
 
 ## Sharp edges of the baseline
 
+- torchrun (torch 2.5) starts every worker rank with `start_new_session=True`: killing the torchrun process
+  or its process group leaves the ranks running. `gdlt_stop` therefore signals the whole process tree taken
+  before the signal (fixed after the first E5 golden attempt, in which the "killed" client's ranks kept
+  training next to the relaunched client and the PS rejected the relaunched client's gradient as outdated).
 - `device: cpu` cannot run on `pre-refactor-main`: the CPU branch of `init_dataloader` passes
   `persistent_workers=True` with `num_workers=0` (DataLoader raises), the shuffle log in
   `IterableTextDataset.__iter__` references `worker_id` that only exists in worker processes, and the step
@@ -258,3 +304,16 @@ Other sources of nondeterminism on `main`, and how the harness handles them:
   across all refs; exit 1 when anything is listed.
 - `scripts/dev/equiv/state.py equal a.pt b.pt [--atol X]`: tensor-wise comparison of two checkpoints.
 - `scripts/dev/equiv/influx_tool.py ensure-bucket | count --start --stop`: the local InfluxDB helper.
+
+## RFC criterion: `scripts/ci/test_*.sh`
+
+The four scripts (`test_ps0.sh`, `test_ps1.sh`, `test_client0.sh`, `test_client1.sh`: 2 PSs with gloo all-reduce
+every 3 rounds, one client each, time-based sync every 60 s, `openwebtext_gpt.yaml`) were run once, unchanged,
+from `refactor-phase1` `f5beed9` on one card under `bin/heavy`, time-boxed to 10 minutes
+(`validation/p0/goldens/p0b_ci.sh`, outputs in `validation/p0/goldens/ci/`). The scripts hard-code
+`CUDA_VISIBLE_DEVICES=0` and `=2`; a `python` shim first on `PATH` replaced it with the chosen card for the
+clients and with none for the PSs. Result (2026-10-09, card 2): all four started (PSs 02:01:37Z, clients
+02:01:52Z), each client synced 7 times (first at iteration 23) in 458 steps with no traceback, each PS logged
+9 all-reduce lines, and all four were still running at the time box (02:12:01Z) and stopped on SIGTERM
+(02:12:26Z, no SIGKILL needed). The scripts write `out/` (git-ignored; checkpoints deleted after hashing) and
+`ps_logs_rank<k>-<port>/` into the repo root; the latter is not covered by the `ps_logs/` ignore pattern.
