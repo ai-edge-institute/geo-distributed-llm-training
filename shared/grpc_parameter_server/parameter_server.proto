@@ -13,6 +13,10 @@ service ParameterServer {
   rpc NotifyModelStateReceived (EmptyRequest) returns (EmptyResponse);
   rpc NotifyInitialModelReceived (EmptyRequest) returns (EmptyResponse);
   rpc NegotiateInitialUpload (NegotiationRequest) returns (NegotiationResponse);
+
+  // Finetuning (RAVAN): state-based synchronisation, served by server/ravan_ps.py
+  rpc ReceiveRavanState (stream RavanStateChunk) returns (EmptyResponse);
+  rpc SendRavanUpdate (EmptyRequest) returns (stream RavanUpdateResponse);
 }
 
 message ModelRequest {
@@ -49,4 +53,13 @@ message NegotiationRequest {
 
 message NegotiationResponse {
   bool allowed = 1;
+}
+
+// Finetuning (RAVAN): state-based synchronisation
+message RavanStateChunk {
+  bytes payload = 1;
+}
+
+message RavanUpdateResponse {
+  bytes payload = 1;
 }

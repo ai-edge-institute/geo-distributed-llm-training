@@ -143,6 +143,60 @@ class ParameterClient:
                 print(f"Attempt {attempt + 1} failed. Retrying...")
                 time.sleep(5)  # Wait for 5 second before retrying
 
+    def send_ravan_state(self, ravan_state, big_steps, version):
+        """Send a RAVAN state (the products s_i * R_i of the trainable R parameters) to the finetuning PS
+        (``ReceiveRavanState``); returns the payload size in MB."""
+        buffer = io.BytesIO()
+        torch.save({
+            'ravan_state': {k: v.to(self.dtype) for k, v in ravan_state.items()},
+            'big_steps': big_steps,
+            'version': version
+        }, buffer)
+        serialized_state = buffer.getvalue()
+
+        def state_generator():
+            for i in range(0, len(serialized_state), GRPC_CHUNK_SIZE):
+                yield parameter_server_pb2.RavanStateChunk(payload=serialized_state[i:i+GRPC_CHUNK_SIZE])
+
+        for attempt in range(MAX_RETRY_ATTEMPTS):
+            try:
+                self.stub.ReceiveRavanState(state_generator())
+                break
+            except grpc.RpcError as e:
+                if attempt == MAX_RETRY_ATTEMPTS - 1:
+                    raise Exception(f"Failed to send the RAVAN state after {MAX_RETRY_ATTEMPTS} attempts: {e}")
+                print(f"Attempt {attempt + 1} failed. Retrying...")
+                time.sleep(5)  # Wait for 5 second before retrying
+
+        data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
+        self.total_data_sent += data_size
+
+        return data_size
+
+    def get_ravan_update(self):
+        """Receive the aggregated RAVAN state (``SendRavanUpdate``); returns (state, version, size in MB)."""
+        for attempt in range(MAX_RETRY_ATTEMPTS):
+            try:
+                buffer = io.BytesIO()
+                for response in self.stub.SendRavanUpdate(parameter_server_pb2.EmptyRequest()):
+                    buffer.write(response.payload)
+
+                buffer.seek(0)
+                data = torch.load(buffer, weights_only=False)
+
+                data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
+                self.total_data_received += data_size
+
+                # Notify the server that the update was received successfully
+                self.stub.NotifyParametersReceived(parameter_server_pb2.EmptyRequest())
+
+                return data['ravan_state'], data['version'], data_size
+            except grpc.RpcError as e:
+                if attempt == MAX_RETRY_ATTEMPTS - 1:
+                    raise Exception(f"Failed to get the RAVAN update after {MAX_RETRY_ATTEMPTS} attempts: {e}")
+                print(f"Attempt {attempt + 1} failed. Retrying...")
+                time.sleep(5)  # Wait for 5 second before retrying
+
     def check_sync_status(self):
         for attempt in range(MAX_RETRY_ATTEMPTS):
             try:
