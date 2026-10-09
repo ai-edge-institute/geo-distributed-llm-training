@@ -147,7 +147,7 @@ client_cmd() {
     printf '%s ' \
         "CUDA_VISIBLE_DEVICES=$CUDA_DEV" \
         "torchrun --standalone --nproc_per_node=1" \
-        "-m client.train" \
+        "-m client.main" \
         "--config $CONFIG_PATH" \
         "--rpc_master_addr localhost" \
         "--rpc_master_port $PORT" \

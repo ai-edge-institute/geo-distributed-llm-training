@@ -62,4 +62,4 @@ RUN chmod +x /app/compile_grpc.sh
 
 RUN ./compile_grpc.sh
 
-CMD ["python", "-m", "client.train"]
+CMD ["python", "-m", "client.main"]
