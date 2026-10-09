@@ -1,0 +1,156 @@
+############################### Notes ###############################
+# Common operations for the pretraining demo (from vis-main, tag pretraining_y2025_v1.0).
+#
+#   - view all available commands: make help
+#   - site settings (conda env, hosts, ports, InfluxDB): copy sites.env.example to sites.env
+#     and edit it, or override on the command line (make start_ps PPORT=4262 ...)
+#   - telemetry upload is on when VIS_INFLUX_URL is set (client flag --enable_stats_upload)
+#   - before dataset prep.: export HF_HOME=<your HF cache>
+#####################################################################
+
+############################## Configs ##############################
+
+.SHELLFLAGS := -eu -o pipefail -c
+SHELL := bash
+.DEFAULT_GOAL := help
+
+# Site settings (git-ignored); see sites.env.example
+-include sites.env
+
+CONDA_ENV         ?= e2e_main
+CUDA_ID           ?= 0
+RPC_MASTER_ADDR   ?= localhost
+RPC_MASTER_PORT   ?= 4262
+PS_WORKERS        ?= 2
+PS_SYNC           ?= 1200
+VIS_INFLUX_URL    ?=
+VIS_INFLUX_ORG    ?= aiedge
+VIS_INFLUX_TOKEN  ?=
+VIS_INFLUX_BUCKET ?= e2e3a_pretraining
+
+# Short names used by the 2025 demo targets
+PPORT    ?= $(RPC_MASTER_PORT)
+PWORKERS ?= $(PS_WORKERS)
+PSYNC    ?= $(PS_SYNC)
+
+# Other configs - mainly for testing purposes
+TEST_TMUX_SESSION ?= gdlt_pretraining
+
+# Environment of every client target (the scripts read these names)
+CLIENT_ENV = CUDA_ID="$(CUDA_ID)" RPC_MASTER_PORT="$(PPORT)" \
+	VIS_INFLUX_URL="$(VIS_INFLUX_URL)" VIS_INFLUX_ORG="$(VIS_INFLUX_ORG)" \
+	VIS_INFLUX_TOKEN="$(VIS_INFLUX_TOKEN)" VIS_INFLUX_BUCKET="$(VIS_INFLUX_BUCKET)"
+
+CONDA_ACTIVATE = if [[ -n "$(CONDA_ENV)" ]]; then eval "$$(conda shell.bash hook)"; conda activate "$(CONDA_ENV)"; fi
+
+STATS_FLAG = $(if $(VIS_INFLUX_URL),--enable_stats_upload,)
+
+############################# Utilities #############################
+
+define REQUIRE_TMUX
+	@if [ -z "$${TMUX-}" ]; then \
+		echo "WARNING: $(1)"; \
+		read -p "Continue anyway? (y/N): " ans; \
+		if [ "$$ans" != "y" ]; then \
+			echo "Aborting."; \
+			exit 1; \
+		fi; \
+	fi
+endef
+
+############################# Commands ##############################
+
+.PHONY: help start_ps start_client_osu start_client_utaustin test_local_pipeline_begin test_local_pipeline_end
+
+help:
+	@echo "Common operations for pretraining demo"
+	@echo "--------------------------------------"
+	@echo "Targets:"
+	@echo "  help                      - Show this help message"
+	@echo "  start_ps                  - Start the parameter server (scripts/ps/run_ps.sh)"
+	@echo "  start_client_osu          - Start a client, OSU site settings (scripts/pretrain/run_llama_osu.sh)"
+	@echo "  start_client_utaustin     - Start a client, UT-Austin site settings (scripts/pretrain/run_llama_utaustin.sh)"
+	@echo "  test_local_pipeline_begin - Launch tmux: PS + client + nvitop, then attach"
+	@echo "  test_local_pipeline_end   - Kill the tmux session for testing"
+	@echo
+	@echo "Variables (sites.env or command line):"
+	@echo "  PPORT=<int>             (PS port)                current: $(PPORT)"
+	@echo "  PWORKERS=<int>          (PS num workers)         current: $(PWORKERS)"
+	@echo "  PSYNC=<int>             (PS sync interval, sec)  current: $(PSYNC)"
+	@echo "  CONDA_ENV=<name>        (conda env name)         current: $(CONDA_ENV)"
+	@echo "  CUDA_ID=<ids>           (CUDA_VISIBLE_DEVICES)   current: $(CUDA_ID)"
+	@echo "      Note: CUDA_ID applies to OSU; UT-Austin uses all cards unless it is set in sites.env."
+	@echo "  RPC_MASTER_ADDR=<host>  (PS host)                current: $(RPC_MASTER_ADDR)"
+	@echo "  VIS_INFLUX_URL=<url>    (InfluxDB; empty = off)  current: $(VIS_INFLUX_URL)"
+	@echo "  VIS_INFLUX_BUCKET=<b>   (InfluxDB bucket)        current: $(VIS_INFLUX_BUCKET)"
+	@echo "  TEST_TMUX_SESSION=<nm>  (tmux session name)      current: $(TEST_TMUX_SESSION)"
+	@echo
+	@echo "Examples:"
+	@echo "  make start_ps PPORT=4262 PWORKERS=2 PSYNC=1200 CONDA_ENV=base"
+	@echo "  make start_client_osu PPORT=4262 CUDA_ID=0 RPC_MASTER_ADDR=<ps-host> VIS_INFLUX_URL=http://<influx-host>:8086"
+	@echo "  make start_client_utaustin PPORT=4262 RPC_MASTER_ADDR=<ps-host>"
+
+start_ps:
+	$(call REQUIRE_TMUX,You are not inside a tmux session.)
+	@echo "--------------------------------------------------"
+	@echo "[Demo] Starting parameter server with config:"
+	@echo "  PPORT     = $(PPORT)"
+	@echo "  PWORKERS  = $(PWORKERS)"
+	@echo "  PSYNC     = $(PSYNC) [Unit: seconds]"
+	@echo "--------------------------------------------------"
+	bash -lc '$(CONDA_ACTIVATE) && scripts/ps/run_ps.sh $(PWORKERS) $(PSYNC) $(PPORT)'
+
+start_client_osu:
+	$(call REQUIRE_TMUX,You are not inside a tmux session.)
+	@echo "--------------------------------------------------"
+	@echo "[Demo] Starting client from OSU with config:"
+	@echo "  PPORT            = $(PPORT)"
+	@echo "  CONDA_ENV        = $(CONDA_ENV)"
+	@echo "  CUDA_ID          = $(CUDA_ID)"
+	@echo "--------------------------------------------------"
+	bash -lc '$(CONDA_ACTIVATE) && $(CLIENT_ENV) scripts/pretrain/run_llama_osu.sh 1 "$(RPC_MASTER_ADDR)"'
+
+start_client_utaustin:
+	$(call REQUIRE_TMUX,You are not inside a tmux session.)
+	@echo "--------------------------------------------------"
+	@echo "[Demo] Starting client from UT-Austin with config:"
+	@echo "  PPORT            = $(PPORT)"
+	@echo "  CONDA_ENV        = $(CONDA_ENV)"
+	@echo "--------------------------------------------------"
+	bash -lc '$(CONDA_ACTIVATE) && $(CLIENT_ENV) CUDA_ID= scripts/pretrain/run_llama_utaustin.sh 4 "$(RPC_MASTER_ADDR)"'
+
+test_local_pipeline_begin:
+	@echo "--------------------------------------------------"
+	@echo "[Test] config:"
+	@echo "  TEST_TMUX_SESSION = $(TEST_TMUX_SESSION)"
+	@echo "  CONDA_ENV         = $(CONDA_ENV)"
+	@echo "  CUDA_ID           = $(CUDA_ID)"
+	@echo "--------------------------------------------------"
+	@echo "Starting local tmux session: $(TEST_TMUX_SESSION)"
+	@tmux has-session -t $(TEST_TMUX_SESSION) 2>/dev/null && { \
+		echo "Killing existing tmux session: $(TEST_TMUX_SESSION)"; \
+		tmux kill-session -t "$(TEST_TMUX_SESSION)"; \
+	} || true
+	tmux new-session -d -s "$(TEST_TMUX_SESSION)"
+
+	# pane 0: start the parameter server
+	@tmux send-keys -t "$(TEST_TMUX_SESSION):0.0" \
+	  "bash -lc 'conda activate $(CONDA_ENV) && scripts/ps/run_ps.sh 1 30 $(PPORT)'" C-m
+
+	# pane 1: worker-0
+	@tmux split-window -h -t "$(TEST_TMUX_SESSION):0.0" \
+	  "bash -lc 'conda activate $(CONDA_ENV) && export CUDA_VISIBLE_DEVICES=$(CUDA_ID) VIS_INFLUX_URL=$(VIS_INFLUX_URL) VIS_INFLUX_ORG=$(VIS_INFLUX_ORG) VIS_INFLUX_TOKEN=$(VIS_INFLUX_TOKEN) VIS_INFLUX_BUCKET=$(VIS_INFLUX_BUCKET) && \
+	  torchrun --standalone --nproc_per_node=1 -m client.main --config \"client/config/openwebtext_gpt.yaml\" --rpc_worker_rank 0 --rpc_master_addr=localhost --rpc_master_port=$(PPORT) --save_on_sync $(STATS_FLAG); \
+	  echo \"[Worker-0 exited. Press Enter to close.]\"; \
+	  exec bash -i'"
+
+	# pane 2: gpu resource monitor
+	@tmux split-window -v -t "$(TEST_TMUX_SESSION):0.0" \
+	  "bash -lc 'nvitop'"
+
+	# layout + attach
+	@tmux select-layout -t "$(TEST_TMUX_SESSION)" tiled
+	@tmux attach -t "$(TEST_TMUX_SESSION)"
+
+test_local_pipeline_end:
+	tmux kill-session -t "$(TEST_TMUX_SESSION)"

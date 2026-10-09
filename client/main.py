@@ -40,7 +40,7 @@ from client.sync_manager import SyncManager
 from client.tasks.base_task import BaseTask
 from client.tasks.pretrain_task import PretrainTask
 
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import Field
 from pydantic_settings import BaseSettings
@@ -115,8 +115,11 @@ class ProgramArguments(BaseSettings):
     rpc_master_port: int = Field(default=4242, description="Port of the RPC master node (the parameter server).")
     rpc_num_workers: int = Field(default=1, description="Number of workers for training, excluding the parameter server.")
     rpc_worker_rank: int = Field(..., description="Global RPC worker rank relative to the rpc parameter server. All FSDP workers share the same rpc worker rank. The rank should be an integer between 0 and num_workers-1.")
+    stats_upload_rank: Optional[int] = Field(None, description="Client id of the telemetry (tag client=\"Worker N\") with --enable_stats_upload. Default: --rpc_worker_rank. Set it when several parameter servers number their clients from 0, so that the sites stay apart.")
     restore_from_failure: bool = Field(default=False, description="Attempt to restore the model from the latest state on the parameter server.")
     use_low_precision: bool = Field(default=False, description="Use low precision (BF16) for gradient and parameter communication.")
+    payload_compression: Literal["off", "quant", "quant_huffman"] = Field(default="off", description="Compression of the per-round payloads (gradients out, parameters in); the parameter server must use the same setting. off (default): torch.save payloads; quant: min-max quantisation (--quantization_mode); quant_huffman: quantisation + Huffman coding. Not with --use_low_precision.")
+    quantization_mode: Literal["minmax_uint8", "minmax_uint16"] = Field(default="minmax_uint16", description="Quantisation of --payload_compression quant / quant_huffman: minmax_uint8 or minmax_uint16 (default).")
     save_on_sync: bool = Field(default=False, description="Save a checkpoint at every global synchronization.")
     disable_opentele: bool = Field(default=True, action="store_false", description="Deprecated. This argument is retained for backward compatibility only and currently has no effect. Metrics reporting is disabled by default. To enable it, use `enable_stats_upload` instead.")
     enable_stats_upload: bool = Field(default=False, action="store_true", description="Enable metrics reporting to the visualization server.")
@@ -202,7 +205,7 @@ def main():
     fstats: FluxdbExporter | None = None
     if args.enable_stats_upload:
         fstats = FluxdbExporter(measurement=task.measurement)
-        fstats.this_client_id = args.rpc_worker_rank
+        fstats.this_client_id = args.rpc_worker_rank if args.stats_upload_rank is None else args.stats_upload_rank
         fstats.epoch_tot = config.num_epochs
     
     # Start GPU utilization logging thread on each process
@@ -220,6 +223,8 @@ def main():
         args.rpc_master_port,
         args.rpc_worker_rank,
         use_low_precision=args.use_low_precision,
+        payload_compression=args.payload_compression,
+        quantization_mode=args.quantization_mode,
     )
     parameter_client.connect()
 

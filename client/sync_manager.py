@@ -106,6 +106,8 @@ class SyncManager:
                 f"Sent gradients to parameter server. Data sent: {data_sent:.2f} MB. "
                 f"Total data sent: {parameter_client.total_data_sent:.2f} MB"
             )
+            if parameter_client.last_send_stats is not None:
+                self.logger.info(parameter_client.last_send_stats.encode_line("gradients"))
             updated_params, new_version, data_received = (
                 parameter_client.get_updated_parameters()
             )
@@ -113,9 +115,13 @@ class SyncManager:
                 f"Received updated parameters from parameter server. Data received: {data_received:.2f} MB. "
                 f"Total data received: {parameter_client.total_data_received:.2f} MB"
             )
+            if parameter_client.last_receive_stats is not None:
+                self.logger.info(parameter_client.last_receive_stats.decode_line("parameters"))
             round_trip_duration = int((time.time() - round_trip_start_time) *1000)
             fstats = self.fstats
             if fstats:
+                if parameter_client.last_send_stats is not None:
+                    fstats.set_compression_stats(parameter_client.last_send_stats)
                 fstats.rtt_latest = round_trip_duration
                 fstats.rtt_all += fstats.rtt_latest
                 fstats.rtt_counter += 1
