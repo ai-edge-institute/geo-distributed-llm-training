@@ -363,6 +363,32 @@ every repeat passes the gpu profile with max |Δ| 0 (E8: 26/26, E9: 20/20). E8a/
 path (torchrun nproc 1, bf16, use_orig_params); RAVAN on LLaMA under FSDP is deferred (E9b single process). Record:
 `validation/p3/3b/GATE.md`.
 
+### P5 telemetry contract v2 (issue #14, 2026-10-09): `refactor-phase5-telemetry` @ `a7a05c3`
+
+Candidates `validation/candidate/refactor-phase5-telemetry/a7a05c3/<ID>`, seed 4096, cards from `bin/gpu_idle`.
+Default behaviour (telemetry off) against the existing goldens, every comparison max |Δ| 0:
+
+| Scenario | Golden | Profile | Result |
+|---|---|---|---|
+| Q1 / Q2 / Q3 / Q4 | `golden/phase2-done` | cpu / gpu | 15/15, 27/27, 27/27, 33/33 |
+| Q8 | `golden/refactor-phase2-bef64c4` | gpu | 26/26 |
+| Q9 | `golden/p3a-pre-port-harness-98e3742` | gpu | 24/24 |
+
+Telemetry on (contract v2, `docs/telemetry.md`):
+
+| Scenario | Compared with | Training | Contract check (`checks.py telemetry`) |
+|---|---|---|---|
+| Q5 | `golden/phase2-done/Q5` (contract v1) | 27/27 rows, max \|Δ\| 0 | pass: 1719 points, 27 types, clients 0, 1 and the PS; the scenario-check row differs from the v1 golden by design. **New golden** `golden/refactor-phase5-telemetry-a7a05c3/Q5`; a repeat passes against it 28/28 (point counts included) |
+| Q5c | (check only) | - | pass: 33 types (client and PS compression types) + 1704 points of the v1 measurement `pretraining` (`VIS_LEGACY_MEASUREMENT=1`) |
+| E6 (dashboard run `p5_e6_pretrain_3site_20261009`, `gdlt_backbone`, sites osu/utaustin/umich, cards 0,1,2) | `golden/phase1-done/E6`, fedavg | 36/36 rows within fedavg (step loss max \|Δ\| 0.141 abs, within rel 0.035) | pass: 26722 points, 27 types, 3 clients + PS |
+| E8aT = E8a + telemetry (`p5_e8a_lora_qa_2site_20261009`) | `golden/refactor-phase2-af3367d/E8a`, gpu | 25/25 rows, max \|Δ\| 0 | pass: 5096 points, 29 types incl. `eval_f1`, `eval_em` |
+| E7T = E7 + telemetry (`p5_e7_comp_1site_20261009`) | `golden/phase2-done/E7`, fsdp | 14/14, losses \|Δ\| 0, state 3.57e-07 | pass: 2507 points, 33 types incl. compression (client) and PS `comp_ratio` |
+| E8cT = E8c + telemetry (`p5_e8c_hybrid_qa_2site_20261009`) | `golden/refactor-phase2-af3367d/E8c`, gpu | 25/25 rows, max \|Δ\| 0 | pass: 5115 points, 33 types incl. the hybrid LoRA types |
+
+Dashboard checks of the four runs (`make check PROJECT=backbone`, demo and ops): all queries return data (demo 26/26 each; ops 38/38, 41/41, 45/45, 45/45). E8aT, E7T and E8cT are scenario files outside the repository (`validation/p5/code/scenarios/`, run with
+`--scenario-dir`; they source E8a/E7/E8c and `_telemetry.sh`). Dashboard checks (`make check PROJECT=backbone`) and
+screenshots: `validation/p5/code/REPORT.md`.
+
 ## Seed overlay and nondeterminism
 
 `baseline-harness` adds to `client/train.py` of `pre-refactor-main`: when `GDLT_SEED` is set it replaces
