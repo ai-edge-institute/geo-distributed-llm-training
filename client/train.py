@@ -481,21 +481,29 @@ def handle_parameter_synchronization(
     dist_training,
     device, 
     local_optimizer,
+    fstats=None,
 ):
     """
     Handle parameter synchronization with proper device management.
+
+    When fstats (FluxdbExporter) is given, it records per sync the send time
+    (rtt_latest_ms), the time spent waiting for and receiving the PS update
+    (idle_latest_ms) and the bytes sent/received.
     """
     raw_model = model.module if dist_training else model
 
     data_sent = 0.0
     data_received = 0.0
+    t_send = time.time()
     
     if adaptation_method.lower() in ('lora', 'hybrid_lora'):
         # LoRA synchronization logic (unchanged); hybrid LoRA syncs the same way,
         # i.e. the parameters of the current phase (requires_grad=True)
         grads = [p.grad for p in raw_model.parameters() if p.requires_grad and p.grad is not None]
         data_sent = parameter_client.send_gradients(grads, big_steps_since_last_sync, model_version)
+        t_recv = time.time()
         updated_params, new_version, data_received = parameter_client.get_updated_parameters()
+        t_done = time.time()
         
         for name, param in raw_model.named_parameters():
             if name in updated_params and param.requires_grad:
@@ -523,7 +531,9 @@ def handle_parameter_synchronization(
         )
         
         # Receive from parameter server  
+        t_recv = time.time()
         global_ravan_state, new_version, data_received = parameter_client.get_ravan_update()
+        t_done = time.time()
         global_ravan_state = {k: v.to(device) for k, v in global_ravan_state.items()}
         
         # BEST FIX: Sync optimizer state with model before parameter update
@@ -548,6 +558,17 @@ def handle_parameter_synchronization(
         f"New version: {model_version}",
         "cyan"
     )
+
+    if fstats is not None:
+        fstats.rtt_latest = (t_recv - t_send) * 1000
+        fstats.idle_latest = (t_done - t_recv) * 1000
+        fstats.rtt_all += fstats.rtt_latest
+        fstats.idle_all += fstats.idle_latest
+        fstats.rtt_counter += 1
+        fstats.data_sent_tot += int(data_sent * 1024 * 1024)
+        fstats.data_received_tot += int(data_received * 1024 * 1024)
+        fstats.big_steps_latest = 0
+        fstats.report()
     
     return model_version, local_optimizer
 
@@ -980,6 +1001,9 @@ def main():
                         logger.info(line)
                 if fstats:
                     fstats.loss_eval = val_loss.item()
+                    if qa_metrics:
+                        fstats.f1_val = qa_metrics["f1"]
+                        fstats.em_val = qa_metrics["exact_match"]
                     fstats.report()
                 test_accuracy_info = calculate_test_accuracy(model, val_loader, config, device)
                 
@@ -1084,6 +1108,9 @@ def main():
                 local_optimizer.zero_grad(set_to_none=True)
                 if adaptation_method == 'hybrid_lora':
                     hybrid_phase_iter += 1
+                if master_process and fstats:
+                    fstats.big_steps_latest += 1
+                    fstats.big_steps_all += 1
 
                 # Check if it's time to sync with the parameter server
                 should_sync = False
@@ -1128,6 +1155,7 @@ def main():
                             dist_training,
                             device,
                             local_optimizer,
+                            fstats=fstats if master_process else None,
                         )
                         
                         # Reset counter
