@@ -2,9 +2,11 @@
 # E4 - pretrain FedAvg: GPT-2 124M, client/config/openwebtext_{0,1,2}_fedavg.yaml (batch 40, dataset
 # `openwebtext` -> the GPT-2 bins are linked into client/data/openwebtext/), 1 PS + 3 clients, one card
 # each (torchrun nproc 1), sync every 20 big steps (12 micro-steps) = 240 iterations per round, 3 rounds.
-# fsdp profile. With three clients the PS sums gradients in arrival order; fp32 addition of three terms is
-# order-dependent, so E4 is not expected to be bit-reproducible even on one ref.
-SCN_PROFILE=fsdp
+# fedavg profile (T1.5): with three clients the PS sums gradients in arrival order (fp32 addition of three
+# terms is order-dependent) and the bf16 clients run a non-deterministic Flash Attention backward, so E4 is not
+# reproducible within the fsdp tolerance even on one ref; fedavg = 3 x the measured same-code spread
+# (tolerances.json, _noise_floor_fedavg).
+SCN_PROFILE=fedavg
 SCN_GPUS=3
 SCN_PS=1
 SCN_CLIENTS=3
