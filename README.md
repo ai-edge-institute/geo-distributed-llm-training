@@ -33,7 +33,7 @@ client/
     finetune/            FinetuneTask: LoRA / RAVAN / hybrid LoRA (task_type: finetune)
   model/                 gpt2.py (nanoGPT GPT-2), llama.py (Hugging Face LLaMA)
   utils/                 config (TrainingConfig), training utilities, IterableTextDataset, FSDP policies,
-                         InfluxDB exporter (metric_utils.py), RAVAN layers, checkpoint manager
+                         InfluxDB exporter (telemetry.py), RAVAN layers, checkpoint manager
   config/                YAML configurations (shakespear_char.yaml = the baby GPT-2 used for tests)
   data/<dataset>/        prepare.py per dataset (shakespeare_char, shakespeare, openwebtext_gpt, openwebtext_llama, squad)
   sample_gpt.py, sample_llama.py, sample_qa.py   text generation / QA from a checkpoint
@@ -53,7 +53,7 @@ scripts/
   sample/                generation from checkpoints
   dev/equiv/             equivalence harness (run.sh, compare.py, scenarios/)
   ci/                    repository hygiene scan and the CI steps
-docs/                    architecture.md, finetuning.md, validation.md, colosseum.md
+docs/                    architecture.md, finetuning.md, telemetry.md, validation.md, colosseum.md
 Makefile, sites.env.example   targets of the 2025 multi-site pretraining demo (make help)
 runs/, runs_ps/          run outputs (git-ignored; see "Run directories")
 ```
@@ -182,13 +182,17 @@ not. Not with `--use_low_precision` (bf16 payloads) and not with the finetuning 
 
 ## Telemetry
 
-`--enable_stats_upload` sends the client's metrics to InfluxDB; the connection comes from the environment:
-`VIS_INFLUX_URL`, `VIS_INFLUX_ORG`, `VIS_INFLUX_TOKEN`, `VIS_INFLUX_BUCKET`. Points go to the measurement of the
-task (`pretraining` or `finetuning`) with the tags `type` (metric name) and `client` (`Worker <rank>`, or
-`--stats_upload_rank`): progress (`epoch_*`, `step_*`, `lr_curr`), losses (`loss_train`, `loss_eval`; QA adds
-`f1_val`, `em_val`), GPU memory and utilisation, the round-trip time and the bytes exchanged with the parameter
-server, and, with compression on, the compression timings, sizes and ratio. A unified exporter for clients and
-parameter servers (telemetry contract v2) is specified in issue #14.
+`--enable_stats_upload` on the clients and on the parameter server sends metrics to InfluxDB (telemetry contract
+v2, [`docs/telemetry.md`](docs/telemetry.md)); the connection comes from the environment: `VIS_INFLUX_URL`,
+`VIS_INFLUX_ORG`, `VIS_INFLUX_TOKEN`, `VIS_INFLUX_BUCKET` (real runs: `gdlt_backbone`). Every point is in the
+measurement `backbone` with the tags `run` (the run name: give clients and PS the same `--run_name`), `site`
+(`GDLT_SITE`, default the hostname), `rank`, `role` (`client` | `ps`), `task`, `method` and `type` (metric name).
+Clients report progress, losses (QA adds `eval_f1`, `eval_em`), GPU memory and utilisation, per sync round the
+round trip, the time split `compute_time` / `up_time` / `wait_time` / `down_time` and the bytes moved, plus the
+compression and hybrid-LoRA statistics when those are on; the parameter server reports `round`,
+`aggregated_workers`, `bytes_in`, `bytes_out`, `allreduce_ms` (and `comp_ratio`) per round. The Grafana dashboards
+`backbone-demo` / `backbone-ops` of the visualisation repository read this contract. `VIS_LEGACY_MEASUREMENT=1`
+also writes the earlier layout (measurement `pretraining` / `finetuning`, tag `client="Worker <rank>"`).
 
 ## Reproducible runs (`--seed`, `--deterministic`)
 
@@ -276,6 +280,7 @@ one GPU; exit scenarios (E tier) run the real models on up to three GPUs. See
 |---|---|
 | [`docs/architecture.md`](docs/architecture.md) | components, data and control flow, protocol, tasks, parameter servers, compression |
 | [`docs/finetuning.md`](docs/finetuning.md) | LoRA, RAVAN, hybrid LoRA: YAML keys, launch, FSDP status |
+| [`docs/telemetry.md`](docs/telemetry.md) | telemetry contract v2: tags, metric types, units, cadence, PS metrics, legacy layout |
 | [`docs/validation.md`](docs/validation.md) | equivalence harness, scenarios, tolerance profiles, goldens, phase-gate records |
 | [`docs/colosseum.md`](docs/colosseum.md) | building containers and running on the Colosseum testbed |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | branches, validation protocol, attribution |

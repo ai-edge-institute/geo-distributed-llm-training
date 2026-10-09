@@ -9,6 +9,12 @@ Extracted from ``client/train.py`` (issue #6, T1.2) without behaviour changes:
   apply them to the local model and to ``global_sync_model`` (``task.apply_sync``), timing and telemetry
   fields.
 
+Telemetry (``--enable_stats_upload``, contract v2): the master process reports once per round, after the
+update is loaded, with the round's timing phases (``compute_time`` since the end of the previous round,
+``up_time`` payload build + encode + upload, ``wait_time`` upload done -> first byte of the update,
+``down_time`` first byte -> update parsed and loaded); hybrid LoRA adds the idle time (= ``wait_time``)
+and the big steps of the round.
+
 ``global_sync_model`` is owned by the entry point and passed in; it is ``None`` on non-master ranks.
 """
 
@@ -59,6 +65,8 @@ class SyncManager:
         self.fstats = fstats
         self.model_version = model_version
         self.big_steps_since_last_sync = 0
+        self._round_end = time.time()   # end of the previous round (telemetry compute_time)
+        self._report_hybrid = getattr(getattr(task, "method", None), "value", None) == "hybrid_lora"
 
     def on_big_step(self):
         """Count one optimizer step (a "big step") since the last sync."""
@@ -92,6 +100,7 @@ class SyncManager:
         if self.master_process:
             print_color(f"Global sync at iter {iter_num}", "cyan")
             self.logger.info(f"Global sync at iter {iter_num}")
+        round_start = time.time()
 
         grads = self.task.sync_payload(model, global_sync_model)
 
@@ -151,7 +160,6 @@ class SyncManager:
                 fstats.rtt_counter += 1
                 fstats.data_received_tot = parameter_client.total_data_received
                 fstats.data_sent_tot = parameter_client.total_data_sent
-                fstats.report()
 
         start_time = time.time()
         self.task.apply_sync(model, global_sync_model, updated_params)
@@ -163,6 +171,9 @@ class SyncManager:
         # Memory cleanup
         gc.collect()
         torch.cuda.empty_cache()
+
+        if self.master_process and self.fstats:
+            self._report_round(round_start)
 
         if self.master_process:
             if self.task.log_sync_summary:
@@ -185,4 +196,26 @@ class SyncManager:
             self.logger.info(
                 f"Time taken to load model parameters: {model_loading_time:.2f} seconds"
             )
+        self._end_round()
+
+    def _end_round(self):
         self.big_steps_since_last_sync = 0
+        self._round_end = time.time()
+
+    def _report_round(self, round_start):
+        """Telemetry of one sync round (master process, --enable_stats_upload)."""
+        fstats = self.fstats
+        mark = getattr(self.parameter_client, "last_timing", {}) or {}
+        now = time.time()
+        send_end = mark.get("send_end", round_start)
+        first = mark.get("first_chunk", send_end)
+        wait = max(first - send_end, 0.0)
+        fstats.set_sync_timing(
+            compute_time=max(round_start - self._round_end, 0.0),
+            up_time=max(send_end - round_start, 0.0),
+            wait_time=wait,
+            down_time=max(now - first, 0.0),
+        )
+        if self._report_hybrid:
+            fstats.set_hybrid(wait * 1000.0, self.big_steps_since_last_sync)
+        fstats.report(synced=True)

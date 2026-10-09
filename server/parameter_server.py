@@ -44,8 +44,10 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
                  master_addr='localhost',  # Master node for distributed setup
                  master_port=29500,  # Port for distributed communication
                  payload_compression='off',  # shared/compression: off | quant | quant_huffman
-                 quantization_mode='minmax_uint16'):  # minmax_uint8 | minmax_uint16
+                 quantization_mode='minmax_uint16',  # minmax_uint8 | minmax_uint16
+                 telemetry=None):  # client.utils.telemetry.PSRoundStats (--enable_stats_upload) or None
         self.lock = threading.Lock()
+        self.telemetry = telemetry
         self.init_condition = threading.Condition(self.lock)
         self.grad_condition = threading.Condition(self.lock)
         self.batch_update_size = num_workers
@@ -227,6 +229,11 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             data_size = buffer.getbuffer().nbytes
             self.total_data_received += data_size
             self.log_data_size(data_size, DataCategory.RECEIVE)
+            if self.telemetry is not None:
+                # uncompressed size of a compressed update: its tensors at the wire dtype
+                raw = (sum(g.numel() for g in grads) * (torch.finfo(self.dtype).bits // 8)
+                       if self.codec.enabled else None)
+                self.telemetry.received(data_size, raw)
 
             if worker_model_version != self.latest_model_version:
                 self.log_and_print(f"Received outdated gradients (version {worker_model_version}). Current version: {self.latest_model_version}. Discarding.")
@@ -277,10 +284,15 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
                     all_reduce_end_time = time.time()
                     self.phase = Phase.SENDING
                     self.log_and_print(f"PS all-reduce sync complete. Time taken: {all_reduce_end_time - all_reduce_start_time:.2f} seconds. Switching to SENDING phase.")
+                    if self.telemetry is not None:
+                        self.telemetry.aggregated(self.total_aggregated_worker_num,
+                                                  all_reduce_end_time - all_reduce_start_time)
                 else:
                     # Normal path: RECEIVING → SENDING
                     self.phase = Phase.SENDING
                     self.log_and_print(f"Round {self.client_ps_round_counter}: local update only. Switching to SENDING phase.")
+                    if self.telemetry is not None:
+                        self.telemetry.aggregated(self.total_aggregated_worker_num, 0.0)
 
                 self.latest_model_state = copy.deepcopy(self.model.state_dict())
                 self.latest_model_version += 1
@@ -293,6 +305,8 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             self.curr_update_size -= 1
             self.log_and_print(f"Notified that parameters (version {self.latest_model_version}) were received. Remaining updates: {self.curr_update_size}")
 
+            if self.telemetry is not None:
+                self.telemetry.notified(self.batch_update_size)
             if self.curr_update_size == 0:
                 self.accumulated_grads = None
                 self.total_big_steps = 0
@@ -340,6 +354,8 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
                 }, buffer)
             serialized_state = buffer.getvalue()
             data_size = buffer.getbuffer().nbytes
+            if self.telemetry is not None:
+                self.telemetry.sent(data_size)
 
         start_time = time.time()
         for i in range(0, len(serialized_state), self.chunk_size):
@@ -494,6 +510,13 @@ def parse_arguments():
                              'setting. off (default): torch.save payloads; quant: min-max quantisation; quant_huffman: quantisation + Huffman coding.')
     parser.add_argument('--quantization_mode', choices=list(QUANTIZATION_MODES), default='minmax_uint16',
                         help='Quantisation of --payload_compression quant / quant_huffman (default minmax_uint16).')
+    parser.add_argument('--enable_stats_upload', action='store_true',
+                        help='Write the per-round PS telemetry (contract v2, role ps: round, aggregated_workers, bytes_in, '
+                             'bytes_out, allreduce_ms, comp_ratio; docs/telemetry.md) to InfluxDB (VIS_INFLUX_URL/ORG/TOKEN/BUCKET). '
+                             'Site tag: GDLT_SITE (default the hostname).')
+    parser.add_argument('--run_name', type=str, default=None,
+                        help='Run tag of the PS telemetry: the run name the clients use (--run_name). Default: '
+                             'GDLT_RUN_NAME, else ps-<port>.')
     parser.add_argument('--task_type', type=str, choices=['pretrain', 'finetune'], default='pretrain',
                         help='Task type of the clients (default: pretrain). The multi-PS flags (--num_ps, --ps_rank, --ps_sync_interval, '
                              '--dist_master_addr, --dist_master_port) are accepted only with pretrain: multi-PS all-reduce is '
@@ -532,11 +555,12 @@ def parse_arguments():
 
 def serve(rpc_master_port, rpc_num_workers, sync_interval, log_folder, use_low_precision,
           ps_rank=0, num_ps=1, ps_sync_interval=1, master_addr='localhost', master_port=29500,
-          payload_compression='off', quantization_mode='minmax_uint16'):
+          payload_compression='off', quantization_mode='minmax_uint16', telemetry=None):
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=rpc_num_workers))
     parameter_server = ParameterServer(rpc_num_workers, sync_interval, log_folder, use_low_precision,
                                        ps_rank, num_ps, ps_sync_interval, master_addr, master_port,
-                                       payload_compression=payload_compression, quantization_mode=quantization_mode)
+                                       payload_compression=payload_compression, quantization_mode=quantization_mode,
+                                       telemetry=telemetry)
     parameter_server_pb2_grpc.add_ParameterServerServicer_to_server(parameter_server, server)
     server.add_insecure_port(f'[::]:{rpc_master_port}')
     parameter_server.log_and_print(f"Parameter server starting on [::]:{rpc_master_port}")
@@ -547,18 +571,27 @@ def serve(rpc_master_port, rpc_num_workers, sync_interval, log_folder, use_low_p
         server.wait_for_termination()
     finally:
         parameter_server.cleanup_distributed()
+        if telemetry is not None:
+            telemetry.close()
 
 def main():
     args = parse_arguments()
     args.log_folder = os.path.join(args.log_folder, str(args.rpc_master_port))
+    telemetry = None
+    if args.enable_stats_upload:
+        from client.utils.telemetry import ps_exporter_from_args
+        telemetry = ps_exporter_from_args(args, args.task_type,
+                                          args.adaptation if args.task_type == 'finetune' else 'none')
     if args.task_type == 'finetune':
         from server.ravan_ps import serve_finetune
         serve_finetune(args.rpc_master_port, args.rpc_num_workers, args.sync_interval, args.log_folder,
-                       args.use_low_precision, sync_mode=args.sync_mode, adaptation=args.adaptation)
+                       args.use_low_precision, sync_mode=args.sync_mode, adaptation=args.adaptation,
+                       telemetry=telemetry)
         return
     serve(args.rpc_master_port, args.rpc_num_workers, args.sync_interval, args.log_folder, args.use_low_precision,
           args.ps_rank, args.num_ps, args.ps_sync_interval, args.dist_master_addr, args.dist_master_port,
-          payload_compression=args.payload_compression, quantization_mode=args.quantization_mode)
+          payload_compression=args.payload_compression, quantization_mode=args.quantization_mode,
+          telemetry=telemetry)
 
 if __name__ == "__main__":
     main()

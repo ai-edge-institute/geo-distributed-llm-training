@@ -1,15 +1,22 @@
 #!/usr/bin/env python3
-"""influx_tool.py - local InfluxDB helper for the telemetry scenarios (Q5, E6). Standard library only.
+"""influx_tool.py - local InfluxDB helper for the telemetry scenarios (Q5, Q5c, E6). Standard library only.
 
   influx_tool.py env                 print `export VIS_INFLUX_*=...` lines for eval in the driver
                                      (never written to a file; the token is not logged)
   influx_tool.py ensure-bucket       create the scratch bucket once if it does not exist
-  influx_tool.py count --start ISO --stop ISO [--measurement pretraining]
+  influx_tool.py count --start ISO --stop ISO [--measurement backbone] [--run TAG]
+                                     contract v2 (measurement backbone, the default):
+                                     JSON {"types": {type: n}, "clients": {"role:rank": n},
+                                     "by": {"type|role:rank": n}, "tags": {tag: [values]}, "untagged": n}
+                                     contract v1 (--measurement pretraining|finetuning):
                                      JSON {"types": {type: n}, "clients": {client: n}, "by": {"type|client": n}}
+  influx_tool.py times --start ISO --stop ISO --run TAG --types a,b
+                                     JSON {"rank": {"type": [ns timestamps]}} of the client points (contract v2)
 
 Connection data come from the visualisation stack's config.env (Makefile syntax: `$$` is `$`,
 `#` starts a comment): INFLUXDB_PORT, INFLUXDB_ORG, INFLUXDB_TOKEN. Bucket: $GDLT_INFLUX_BUCKET
-(default gdlt_refactor_test). Override the file with $GDLT_VIS_CONFIG.
+(default gdlt_refactor_test; gdlt_backbone for runs that feed the dashboards; `env` refuses buckets ending
+in _synth, which hold synthetic data only). Override the file with $GDLT_VIS_CONFIG.
 """
 import csv
 import io
@@ -69,13 +76,64 @@ def ensure_bucket():
     print(f"bucket {BUCKET} created (retention 30 d)")
 
 
-def count(start, stop, measurement):
+V2_TAGS = ["run", "site", "rank", "role", "task", "method"]
+
+
+def query(flux):
     url, org, token = read_config()
+    return request("POST", f"{url}/api/v2/query?{urllib.parse.urlencode({'org': org})}", token, flux,
+                   ctype="application/vnd.flux", accept="application/csv")
+
+
+def flux_str(v):
+    return '"' + str(v).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def count_v2(start, stop, run):
+    run_filter = f" and r.run == {flux_str(run)}" if run else ""
+    cols = ["type"] + V2_TAGS
+    flux = (f'from(bucket: "{BUCKET}") |> range(start: {start}, stop: {stop}) '
+            f'|> filter(fn: (r) => r._measurement == "backbone" and r._field == "value"{run_filter}) '
+            f'|> group(columns: {json.dumps(cols)}) |> count() |> keep(columns: {json.dumps(cols + ["_value"])})')
+    by, types, clients, tags, untagged = {}, {}, {}, {t: set() for t in V2_TAGS}, 0
+    for row in csv.DictReader(io.StringIO(query(flux))):
+        if not row.get("_value") or not row.get("type") or row["_value"] == "_value":   # repeated header rows
+            continue
+        n = int(row["_value"])
+        if any(not row.get(t) for t in V2_TAGS):
+            untagged += n
+        for t in V2_TAGS:
+            tags[t].add(row.get(t, ""))
+        who = f"{row.get('role', '')}:{row.get('rank', '')}"
+        key = f"{row['type']}|{who}"
+        by[key] = by.get(key, 0) + n
+        types[row["type"]] = types.get(row["type"], 0) + n
+        clients[who] = clients.get(who, 0) + n
+    print(json.dumps({"bucket": BUCKET, "measurement": "backbone", "run": run, "start": start, "stop": stop,
+                      "types": dict(sorted(types.items())), "clients": dict(sorted(clients.items())),
+                      "by": dict(sorted(by.items())), "tags": {t: sorted(v) for t, v in tags.items()},
+                      "untagged": untagged}))
+
+
+def times(start, stop, run, types_):
+    tf = " or ".join(f"r.type == {flux_str(t)}" for t in types_)
+    flux = (f'from(bucket: "{BUCKET}") |> range(start: {start}, stop: {stop}) '
+            f'|> filter(fn: (r) => r._measurement == "backbone" and r._field == "value" and r.role == "client" '
+            f'and r.run == {flux_str(run)} and ({tf})) '
+            f'|> keep(columns: ["_time", "type", "rank"]) |> group()')
+    out = {}
+    for row in csv.DictReader(io.StringIO(query(flux))):
+        if not row.get("_time") or not row.get("type") or row["_time"] == "_time":
+            continue
+        out.setdefault(row["rank"], {}).setdefault(row["type"], []).append(row["_time"])
+    print(json.dumps(out))
+
+
+def count(start, stop, measurement):
     flux = (f'from(bucket: "{BUCKET}") |> range(start: {start}, stop: {stop}) '
             f'|> filter(fn: (r) => r._measurement == "{measurement}") '
             f'|> group(columns: ["type", "client"]) |> count() |> keep(columns: ["type", "client", "_value"])')
-    out = request("POST", f"{url}/api/v2/query?{urllib.parse.urlencode({'org': org})}", token, flux,
-                  ctype="application/vnd.flux", accept="application/csv")
+    out = query(flux)
     by, types, clients = {}, {}, {}
     for row in csv.DictReader(io.StringIO(out)):
         if not row.get("_value") or not row.get("type"):
@@ -94,6 +152,8 @@ def main(argv):
     cmd = argv[1]
     try:
         if cmd == "env":
+            if BUCKET.endswith("_synth"):
+                sys.exit(f"influx_tool: refusing to point a run at {BUCKET!r}: *_synth buckets hold synthetic data only")
             url, org, token = read_config()
             for k, v in (("VIS_INFLUX_URL", url), ("VIS_INFLUX_ORG", org), ("VIS_INFLUX_TOKEN", token), ("VIS_INFLUX_BUCKET", BUCKET)):
                 print(f"export {k}={shlex.quote(v)}")
@@ -102,8 +162,17 @@ def main(argv):
         elif cmd == "count":
             start = argv[argv.index("--start") + 1]
             stop = argv[argv.index("--stop") + 1]
-            meas = argv[argv.index("--measurement") + 1] if "--measurement" in argv else "pretraining"
-            count(start, stop, meas)
+            meas = argv[argv.index("--measurement") + 1] if "--measurement" in argv else "backbone"
+            run = argv[argv.index("--run") + 1] if "--run" in argv else None
+            if meas == "backbone":
+                count_v2(start, stop, run)
+            else:
+                count(start, stop, meas)
+        elif cmd == "times":
+            start = argv[argv.index("--start") + 1]
+            stop = argv[argv.index("--stop") + 1]
+            run = argv[argv.index("--run") + 1]
+            times(start, stop, run, argv[argv.index("--types") + 1].split(","))
         else:
             sys.exit(__doc__)
     except urllib.error.HTTPError as e:

@@ -129,6 +129,10 @@ tmux has-session -t "$SESSION" 2>/dev/null && SESSION="$SESSION-$$"
     declare -p H OUT SCENARIO SCENARIO_FILE REF SHA WT WT_LOCK DIRTY SUPPORTS SEED GPUS GPU_SELECT CARDS BUDGET KEEP_STATE \
         PS_PORTS DIST_PORT SESSION HARNESS_SHA HARNESS_DIRTY
     echo "START_UTC=$(date -u +%FT%TZ)"
+    # telemetry settings of the caller (scenarios/_telemetry.sh); tmux does not pass the caller's environment
+    for v in GDLT_INFLUX_BUCKET GDLT_RUN_TAG GDLT_SITES GDLT_PS_SITE; do
+        if [[ -n "${!v:-}" ]]; then echo "export $v=$(printf '%q' "${!v}")"; fi
+    done
     echo "ORIG_ARGS=$(printf '%q' "$ORIG_ARGS")"
 } > "$OUT/run.env"
 echo "$ORIG_ARGS" > "$OUT/logs/invocation.txt"
