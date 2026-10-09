@@ -880,6 +880,11 @@ def main():
         out_dir=config.model.out_dir, max_checkpoints=1000000
     )
 
+    # Train-loss print interval: log_interval when set in the YAML, else 50 (as before)
+    loss_print_interval = (
+        config.log_interval if "log_interval" in config.model_fields_set else 50
+    )
+
     # Training loop initialization
     t0 = time.time()
     iter_num = 0
@@ -1231,14 +1236,19 @@ def main():
             dt = t1 - t0
             t0 = t1
             
-            if (iter_num + 1) % config.log_interval == 0 and master_process:
+            # Train-loss line every `log_interval` iterations when the YAML sets it,
+            # otherwise every 50 (the previous fixed interval). The metrics report keeps
+            # its (iter_num + 1) % log_interval schedule.
+            print_now = master_process and iter_num % loss_print_interval == 0
+            report_now = master_process and (iter_num + 1) % config.log_interval == 0
+            if print_now or report_now:
                 if dist_training:
                     lossf = loss.item()
                     lossf *= config.gradient_accumulation_steps
                 else:
                     lossf = loss
 
-                if iter_num % 50 == 0:
+                if print_now:
                     print(
                         f"epoch {epoch:05d} "
                         f"| step {iter_num:010d} "
@@ -1251,7 +1261,7 @@ def main():
                         f"| loss {lossf:.4f} "
                         f"| time {dt * 1000:.2f}ms "
                     )
-                if fstats:
+                if report_now and fstats:
                     fstats.loss_train = lossf
                     fstats.time_train_ms = dt * 1000
                     fstats.report()
