@@ -17,6 +17,8 @@ import io
 
 from shared.config import GRPC_CHUNK_SIZE
 
+from server import multi_ps
+
 from enum import Enum, auto
 
 
@@ -147,71 +149,39 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             assert direction == DataCategory.SEND, "Invalid data category"
             self.log_and_print(f"Sent {size_str} of data. Total data sent: {total_size_str}")
 
+    # Multi-PS all-reduce: thin delegates to server/multi_ps.py (the servicer keeps the phase
+    # machine, the counters and the log lines)
     def setup_pytorch_distributed(self):
         """Initialize PyTorch distributed process group for PS all-reduce"""
-        # Set environment variables for distributed setup
-        os.environ['MASTER_ADDR'] = self.master_addr
-        os.environ['MASTER_PORT'] = str(self.master_port)
-        os.environ['WORLD_SIZE'] = str(self.num_ps)
-        os.environ['RANK'] = str(self.ps_rank)
-        
-        # Initialize process group with Gloo backend (CPU communication)
-        dist.init_process_group(
-            backend='gloo',  # CPU backend
-            rank=self.ps_rank,
-            world_size=self.num_ps
-        )
-        
+        multi_ps.setup_pytorch_distributed(self.ps_rank, self.num_ps, self.master_addr, self.master_port)
         self.log_and_print(f"PS rank {self.ps_rank} initialized distributed group (world_size={self.num_ps})")
 
     def perform_model_allreduce(self):
         """Perform all-reduce on model parameters using PyTorch distributed"""
         # Note: phase already set to ALLREDUCE_SYNC by caller
-        torch.distributed.barrier() # Block until all PSs are ready
-        self.log_and_print(f"PS rank {self.ps_rank}: Starting model parameter all-reduce (round {self.client_ps_round_counter})")
-        
-        # Get current model parameters
-        model_params = []
-        for param in self.model.parameters():
-            # Ensure CPU tensor for Gloo backend
-            param_cpu = param.data.cpu()
-            model_params.append(param_cpu)
-        
-        # Perform all-reduce on each model parameter
-        for i, param_tensor in enumerate(model_params):
-            # All-reduce with SUM operation, then manually average
-            dist.all_reduce(param_tensor, op=dist.ReduceOp.SUM)
-            # Divide by number of PSs to get average
-            param_tensor /= self.num_ps
-        self.log_and_print(f"PS rank {self.ps_rank}: All-reduced model parameters")
-        
-        # Update model with all-reduced parameters
-        for param, avg_param in zip(self.model.parameters(), model_params):
-            param.data.copy_(avg_param.to(param.device))
+        multi_ps.perform_model_allreduce(
+            self.model, self.num_ps,
+            after_barrier=lambda: self.log_and_print(f"PS rank {self.ps_rank}: Starting model parameter all-reduce (round {self.client_ps_round_counter})"),
+            after_allreduce=lambda: self.log_and_print(f"PS rank {self.ps_rank}: All-reduced model parameters"),
+        )
 
     def cleanup_distributed(self):
         """Cleanup distributed process group"""
         if self.enable_ps_allreduce and dist.is_initialized():
-            dist.destroy_process_group()
+            multi_ps.cleanup_distributed()
             self.log_and_print(f"PS rank {self.ps_rank}: Cleaned up distributed process group")
 
     def _receive_initial_model_from_ps0(self):
         """Non-zero PS ranks wait for PS0 to broadcast the initial model, then initialize locally and switch to INIT_SENDING."""
         try:
             self.log_and_print(f"PS rank {self.ps_rank}: Waiting to receive initial model from PS0 ...")
-            obj_list = [None]
-            # Blocks until PS0 broadcasts the serialized initial model bytes
-            dist.broadcast_object_list(obj_list, src=0)
-            serialized_model = obj_list[0]
-            assert isinstance(serialized_model, (bytes, bytearray)), "Expected serialized model bytes from PS0"
-
-            buffer = io.BytesIO(serialized_model)
-            model = torch.load(buffer, map_location='cpu', weights_only=False)
+            stats = {}
+            model = multi_ps.receive_initial_model_from_ps0(stats=stats)
 
             with self.init_condition:
                 self.model = model
                 self.optimizer = torch.optim.SGD(self.model.parameters(), lr=1.0)
-                data_size = len(serialized_model)
+                data_size = stats["bytes"]
                 self.total_data_received += data_size
                 self.log_data_size(data_size, DataCategory.RECEIVE)
                 self.latest_model_state = copy.deepcopy(self.model.state_dict())
