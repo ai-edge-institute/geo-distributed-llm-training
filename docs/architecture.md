@@ -156,7 +156,9 @@ then the LLM phase until the next sync; the phase is chosen at the start of a bi
 
 Under FSDP (`torchrun`) the model is wrapped with `use_orig_params=True` (GPT-2 blocks / `GPT2Block` /
 `LlamaDecoderLayer`), the payload is computed from the full state dict and loaded back with the
-distributed-checkpoint broadcast. `hybrid_lora` under FSDP raises `NotImplementedError`.
+distributed-checkpoint broadcast (a copy of the partial dict: `set_model_state_dict` fills it with every key); the
+RAVAN scalings are 1-element tensors (FSDP refuses scalar parameters). `hybrid_lora` under FSDP raises
+`NotImplementedError`; RAVAN on LLaMA under FSDP is deferred (docs/finetuning.md, "FSDP").
 
 ## Parameter server
 

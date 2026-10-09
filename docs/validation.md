@@ -191,8 +191,8 @@ E-tier state is compared through `state_stats.json`, not element-wise, and the l
 | Q8b | P3: LoRA text generation, GPT-2 124M (HF weights), shakespeare_char, 10 x 2 | 1 | gpu |
 | Q9 | P3: RAVAN text generation (4 heads), 25 x 4; check: PS RAVAN aggregations | 1 | gpu |
 | Q10 | P3: hybrid LoRA text generation (`lora_phase_iters 5`), 10 x 2; check: LoRA / LLM phase lines | 1 | gpu |
-| E8a/E8b/E8c | P3 gate: LoRA / RAVAN / hybrid LoRA, GPT2ForQuestionAnswering on the full SQuAD v1.1, 1 PS + 2 clients (one card each), equivalent batch 32, 25 big steps x 2 rounds (`_p3_e8.sh`) | 2 | gpu |
-| E9a/E9b | P3 gate: Llama-3.2-1B (HF weights) LoRA / RAVAN text generation on openwebtext_llama, 1 PS + 2 clients (one card each), 10 big steps x 2 rounds (`_p3_e9.sh`); first goldens | 2 | gpu |
+| E8a/E8b/E8c | P3 gate: LoRA / RAVAN (torchrun nproc 1, FSDP + PEFT) / hybrid LoRA (single process), GPT2ForQuestionAnswering on the full SQuAD v1.1, 1 PS + 2 clients (one card each), equivalent batch 32, 25 big steps x 2 rounds (`_p3_e8.sh`) | 2 | gpu |
+| E9a/E9b | P3 gate: Llama-3.2-1B-Instruct weights (`hf_model_id`), LoRA (torchrun nproc 1) / RAVAN (single process), text generation on tiny-shakespeare with Llama tokens, 1 PS + 2 clients (one card each), 12 big steps x 2 rounds (`_p3_e9.sh`) | 2 | gpu |
 
 Q-tier scenarios share `_q_baby.sh` (shakespear_char.yaml, batch 2, equivalent batch 8, `log_interval 1`,
 eval every 10 iterations on 5 batches); the GPT-2 E-tier scenarios share `_e_gpt2.sh`.
@@ -356,6 +356,13 @@ phase2-done), harness `4bf78d6`, seed 4096, one card from `bin/gpu_idle 1`; ever
 
 Report: `validation/p3/3b/REPORT.md`.
 
+### P3 gate (2026-10-09): `refactor-phase2` @ `af3367d`
+
+First goldens `golden/refactor-phase2-af3367d/{E8a,E8b,E8c,E9a,E9b}`, each repeated once on cards 0,1 (`gpu_idle 2`);
+every repeat passes the gpu profile with max |Δ| 0 (E8: 26/26, E9: 20/20). E8a/E8b and E9a execute the FSDP finetuning
+path (torchrun nproc 1, bf16, use_orig_params); RAVAN on LLaMA under FSDP is deferred (E9b single process). Record:
+`validation/p3/3b/GATE.md`.
+
 ## Seed overlay and nondeterminism
 
 `baseline-harness` adds to `client/train.py` of `pre-refactor-main`: when `GDLT_SEED` is set it replaces
@@ -416,6 +423,7 @@ Other sources of nondeterminism on `main`, and how the harness handles them:
 | `shakespeare_char` | `client/data/shakespeare_char/prepare.py`, run once in `worktrees/p0-harness`; linked (`GDLT_DATA_SHAKESPEARE`) | Q1-Q5 |
 | `openwebtext_gpt` / `openwebtext` | GPT-2-token bins already prepared in `old/e2e3a_main_ckp202601/client/data/openwebtext_gpt` (18 GB, `GDLT_DATA_OWT_GPT`); linked | E1, E3-E6 |
 | `openwebtext_llama` | `e2e3a_main/client/data/openwebtext_llama` (32 GB, `GDLT_DATA_OWT_LLAMA`); linked | E2 |
+| `shakespeare_llama` | `scripts/dev/equiv/prepare_shakespeare_llama.py input.txt <dir>` (tiny-shakespeare, Llama-3.2-1B tokenizer, uint32), `validation/p3/data/shakespeare_llama` | E9 |
 | `squad_full` | `scripts/dev/equiv/prepare_squad_subset_ft.py <dir> 87599 10570` (all of SQuAD v1.1, tokenised like `client/data/squad/prepare.py`), `validation/p3/data/squad_full` | E8 |
 | `squad_subset` | `scripts/dev/equiv/prepare_squad_subset.py --root <repo>` from the cached `datasets--squad` (2000 train / 200 val, seed 4096) | P3 (Q8, E8) |
 

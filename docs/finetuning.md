@@ -41,8 +41,9 @@ log to `runs_ps/<port>/parameter_server.log`.
 | `hybrid_lora.lora_phase_iters` | big steps of the LoRA phase after every sync | 5 |
 | `init_from` | `hf` (Hugging Face weights), `gpt2` (nanoGPT GPT-2 with the GPT-2 weights, text generation), `scratch`, `resume` | `scratch` |
 | `model.name` | `gpt2`, `llama_1b`, `llama_8b` | `gpt2` |
+| `hf_model_id` | Hugging Face id or local snapshot directory for `init_from: hf` | by `model.name` (`gpt2`, `meta-llama/Llama-3.2-1B`, `meta-llama/Llama-3.1-8B`) |
 
-`adaptation` and `hybrid_lora` are refused unless `task_type` is `finetune`.
+`adaptation`, `hybrid_lora` and `hf_model_id` are refused unless `task_type` is `finetune`.
 
 | Model / task | `init_from` | Model class | Default target modules |
 |---|---|---|---|
@@ -82,8 +83,18 @@ With `--enable_stats_upload` (and `VIS_INFLUX_URL/ORG/TOKEN/BUCKET`) the client 
 
 ## FSDP
 
-`torchrun --nproc_per_node K -m client.main ...` wraps the model with `use_orig_params=True`; the sync payload
-is computed from the full state dict. `hybrid_lora` under FSDP raises `NotImplementedError`.
+`torchrun --nproc_per_node K -m client.main ...` wraps the model with `use_orig_params=True` and bf16 mixed
+precision; the sync payload is computed from the full state dict and the update is loaded with the
+distributed-checkpoint broadcast; QA F1 / EM are all-reduced over the ranks. The RAVAN scalings become 1-element
+tensors under FSDP (FSDP refuses scalar parameters).
+
+| Adapter | Single process | torchrun / FSDP |
+|---|---|---|
+| lora | yes | yes (P3 gate E8a: GPT-2 QA; E9a: Llama-3.2-1B, nproc 1) |
+| ravan | yes | GPT-2: yes (E8b, nproc 1). LLaMA: deferred: with the trainable tied embedding / lm_head, torch 2.5 FSDP (use_orig_params, bf16) fails in the first forward after an optimizer step (bf16 gradient assigned to an fp32 parameter in `_use_sharded_grad_views`) |
+| hybrid_lora | yes | `NotImplementedError` |
+
+Only one rank per client has been run (nproc 1).
 
 ## Scripts
 
@@ -95,6 +106,7 @@ environment (`ADAPTATION_METHOD`, `NUM_EPOCHS`, `ALWAYS_SAVE_CHECKPOINT`, `RUN_T
 
 ## Equivalence scenarios
 
-`scripts/dev/equiv/scenarios/`: Q8 (LoRA QA), Q8b (LoRA text generation), Q9 (RAVAN), Q10 (hybrid LoRA); E8a/E8b/E8c
-(LoRA / RAVAN / hybrid LoRA on GPT-2 SQuAD, two cards), E9a/E9b (LLaMA-3.2-1B LoRA / RAVAN text generation, two
-cards). See `docs/validation.md`.
+`scripts/dev/equiv/scenarios/`: Q8 (LoRA QA), Q8b (LoRA text generation), Q9 (RAVAN), Q10 (hybrid LoRA); E8a/E8b
+(LoRA / RAVAN on GPT-2 SQuAD under torchrun nproc 1), E8c (hybrid LoRA, single process), E9a (Llama-3.2-1B(-Instruct)
+LoRA under torchrun) and E9b (RAVAN, single process) on tiny-shakespeare tokenised with the Llama tokenizer
+(`scripts/dev/equiv/prepare_shakespeare_llama.py`); two cards each. See `docs/validation.md`.
