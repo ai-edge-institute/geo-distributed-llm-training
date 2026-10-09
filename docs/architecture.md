@@ -1,0 +1,80 @@
+# Architecture
+
+## Client entry and tasks
+
+Since T1.2 (issue #6) the client is split into an entry point with the generic loop, a sync manager and
+a task. The start command is `python -m client.main` (`torchrun ... -m client.main` for FSDP);
+`python -m client.train` still works: `client/train.py` is a deprecated shim that calls
+`client.main.main()`. Command-line arguments, YAML keys, defaults, log lines and checkpoint names are
+the same as before the split.
+
+```
+client/
+  main.py              entry point and generic loop
+  sync_manager.py      sync decision + parameter-server round trip
+  tasks/
+    base_task.py       BaseTask interface, SyncPayload / Gradients / State
+    pretrain_task.py   PretrainTask (GPT-2 / LLaMA pretraining)
+  train.py             deprecated shim -> client.main
+```
+
+### `client/main.py`
+
+Owns everything that does not depend on what is trained:
+
+- arguments (`ProgramArguments`, a pydantic-settings model: unprefixed environment variables such as
+  `SEED` act as defaults), the YAML config and the run directories;
+- the trainer logger, the GPU utilisation logger thread, the InfluxDB exporter (`--enable_stats_upload`);
+- task dispatch (`create_task`): pretraining only; a `finetune` task raises `NotImplementedError` until P3
+  (`TrainingConfig` has no `task_type` key yet, so the dispatch always picks pretraining);
+- the distributed set-up, the parameter-server connection and the initial model exchange
+  (upload by worker 0, download otherwise, `--restore_from_failure`);
+- `global_sync_model`, the CPU copy of the last global model (master process only, `None` on other
+  ranks); it is passed to the sync manager and the task, never created by them;
+- the generic loop: LR schedule, gradient accumulation (`model.no_sync()` while accumulating under FSDP),
+  gradient clipping, optimizer step, eval cadence (`eval_interval`), regular and best checkpoints,
+  `--save_on_sync` checkpoints (`sync-model_version-<v>-iter-<i>-epoch-<e>.pt`), `--max_sync_rounds`,
+  step logging and telemetry, shutdown.
+
+The order of the RNG-consuming calls is the one of the original `train.py`: `seed_everything`, determinism,
+dataloaders (`task.build_dataloaders`), model (`task.build_model`), FSDP wrap, optimizer.
+
+### `client/sync_manager.py`
+
+`SyncManager` decides when to synchronise and runs one round trip:
+
+- `on_big_step()` counts optimizer steps since the last sync;
+- `should_sync()`: `--sync_mode async` asks the parameter server (`CheckSyncStatus`) on the master and
+  broadcasts the answer to the FSDP ranks; `--sync_mode sync` compares the big-step count with
+  `--sync_interval` and all-reduces the readiness with `MIN` across the FSDP ranks;
+- `sync(model, global_sync_model, iter_num)`: `task.sync_payload` -> `send_gradients` -> `get_updated_parameters`
+  -> `task.apply_sync`, with the round-trip time and byte counters for telemetry, the parameter print and
+  the load time. It keeps `model_version` (master only), which `main.py` uses for the sync checkpoint names.
+
+### `client/tasks/`
+
+`BaseTask` is the interface the loop calls; a task holds what depends on the model and the data:
+
+| Method | Returns | Pretraining (`PretrainTask`) |
+|---|---|---|
+| `measurement` | telemetry measurement name | `"pretraining"` |
+| `build_dataloaders(config, rank, world_size, seed)` | `(train, val)` | `IterableTextDataset` on `client/data/<dataset>/{train,val}.bin`, 8 workers |
+| `build_model(config)` | `(model, checkpoint or None)` | `initialize_model` (scratch, resume, GPT-2 / LLaMA) |
+| `fsdp_policy(config)` | `(sharding, mixed_precision, wrap_policy)` | `sharding_strategy`, bf16 when supported, wrap `CausalSelfAttention` / `MLP` |
+| `trainable_params(model)` | parameters | all parameters |
+| `forward_and_backward(model, batch, config, scale)` | loss | GPT-2 / LLaMA loss, divided by `scale` (accumulation steps under FSDP; `None` = no scaling on a single process) |
+| `evaluate(model, val_loader, config)` | `{"val_loss": ...}` | `estimate_loss` over `eval_iters` batches |
+| `sync_payload(model, global_sync_model)` | `SyncPayload` | `Gradients`: `global_sync_model` minus the current state, per parameter |
+| `apply_sync(model, global_sync_model, update)` | - | load the full state from the parameter server into both models |
+| `on_step(iter_num, sync_round)` | - | no-op hook |
+
+`SyncPayload` has two kinds: `Gradients` (a `list` of tensors in `parameters()` order) and `State`
+(a `dict` of name -> tensor, for partial states such as adapters). They are plain `list` / `dict`
+subclasses, so they serialise like the containers they replace.
+
+Behaviour kept from the original `train.py` on purpose (candidates for later tasks, not changed here):
+on a single process (no `torchrun`) the loss is not divided by the accumulation steps and the model is
+called with the GPT-2 signature only; `device: cpu` does not run (see `docs/validation.md`).
+
+Adding a task (P3, finetuning): implement `BaseTask` in `client/tasks/<name>_task.py`, return it from
+`create_task` in `client/main.py`; the loop and the sync manager stay unchanged.

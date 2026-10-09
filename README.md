@@ -119,6 +119,10 @@ To use, run:
 python -m client.main --config client/config/shakespear_char.yaml --rpc_master_addr localhost --rpc_worker_rank 0
 ```
 
+`client/main.py` is the client entry point; `python -m client.train` still works (`client/train.py` is a
+deprecated shim). The layout of the client (entry point, sync manager, tasks) is described in
+[`docs/architecture.md`](docs/architecture.md).
+
 ### Reproducible runs (`--seed`, `--deterministic`)
 
 By default every client process seeds itself with `4096 * rpc_worker_rank + dist_rank + int(time.time())`,
