@@ -23,7 +23,7 @@ Training is configured via a YAML file. The default configuration is:
 ```yaml
 # model settings
 model: gpt2
-out_dir: out
+run_name: null  # run directory name under --runs_root; null = the config file stem
 eval_interval: 1000
 log_interval: 1
 eval_iters: 200
@@ -83,7 +83,7 @@ You can override the default configuration with an additional YAML file. For exa
 # train a miniature character-level Shakespeare model
 # good for debugging and playing on macbooks and such
 
-out_dir: 'out-shakespeare-char'
+run_name: 'shakespear_char'  # outputs go to runs/shakespear_char/ (see "Run directory layout")
 eval_interval: 250 # keep frequent because we'll overfit
 eval_iters: 200
 log_interval: 10 # don't print too too often
@@ -140,6 +140,47 @@ python -m client.train --config client/config/shakespear_char.yaml --rpc_master_
     --rpc_worker_rank 0 --seed 4096 --deterministic
 ```
 
+
+### Run directory layout
+
+Every client writes its output into one run directory:
+
+```
+{runs_root}/{run_name}/
+├── logs/                     {model}-{local_rank}-{YYYYmmdd-HHMMSS}.log, {model}-gpu_utilization-...log
+├── ckpt/rank{N}/             ckpt.pt, best-*.pt, <iter>-<epoch>-<val_loss>.pt, sync-model_version-*.pt
+└── artifacts/rank{N}/        created empty, reserved for future outputs
+```
+
+`N` is the client's `--rpc_worker_rank`. Three knobs choose the directory:
+
+| Knob | Where | Default | Meaning |
+|---|---|---|---|
+| `run_name` | YAML (`run_name: openwebtext_llama`) or `--run_name` | the config file stem (`client/config/openwebtext_llama.yaml` -> `openwebtext_llama`) | the run directory name; `--run_name` overrides the YAML |
+| `--run_name_suffix` | CLI | none | appended with `_` to the YAML `run_name` (or the stem): `--run_name_suffix smoketest` -> `openwebtext_llama_smoketest`; ignored when `--run_name` is given |
+| `--runs_root` | CLI | `runs` | the parent directory: a bare name (relative to the current directory) or an absolute path (`/scratch/exps`) |
+
+```bash
+python -m client.train --config client/config/shakespear_char.yaml ...                        # runs/shakespear_char/
+python -m client.train --config client/config/shakespear_char.yaml --run_name_suffix dbg ...  # runs/shakespear_char_dbg/
+python -m client.train --config client/config/shakespear_char.yaml --runs_root /tmp/exps ...  # /tmp/exps/shakespear_char/
+```
+
+Two runs with the same run name share the directory: log files carry the rank and a timestamp, and
+`ckpt.pt` is shared on purpose so that `init_from: resume` finds `{runs_root}/{run_name}/ckpt/rank{N}/ckpt.pt`.
+A resumed run therefore needs the same `run_name` (and `--runs_root`) as the run it resumes. Use
+`--run_name_suffix` for runs that must not share a directory.
+
+**Breaking change (T1.1b):** the YAML keys `log_dir` and `model.out_dir` were removed. A YAML that still
+sets them is refused at start-up (`removed config key(s) log_dir, model.out_dir ...`); delete both keys and
+set `run_name` instead (`sed -i '/^log_dir:/d; /^ *out_dir:/d' my.yaml`). Logs and checkpoints move
+from the old `<log_dir>/` and `<out_dir>/` folders at the repository root to `runs/<run_name>/logs/` and
+`runs/<run_name>/ckpt/rank{N}/`; checkpoint file names are unchanged. Checkpoints no longer carry
+`out_dir` in their `model_args` dict.
+
+The parameter server writes its log to `<log_folder>/<port>/parameter_server.log`; `--log_folder` defaults
+to `runs_ps`. Before T1.1b the folder was `<log_folder>-<port>/` with the default `ps_logs`, so an explicit
+`--log_folder ps_logs_rank0` now writes to `ps_logs_rank0/<port>/`.
 
 ## 🛠️ **Create Custom Containers for Colosseum**
 
