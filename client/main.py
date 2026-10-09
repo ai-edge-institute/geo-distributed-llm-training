@@ -84,6 +84,18 @@ def log_gpu_utilization(logger, fstats: FluxdbExporter | None, device_index, int
             logger.info(f"gpu poll error: {e}")
         time.sleep(interval_sec)
 
+def cuda_memory_mb():
+    """(reserved, allocated, peak allocated, max reserved) memory of the current CUDA device in MB.
+
+    All zeros when no GPU is visible (`device: cpu` without a card)."""
+    if not torch.cuda.is_available():
+        return 0.0, 0.0, 0.0, 0.0
+    reserved_memory = torch.cuda.memory_reserved() / 1024**2  # Memory reserved by PyTorch caching allocator
+    allocated_memory = torch.cuda.memory_allocated() / 1024**2  # Currently allocated memory
+    peak_allocated = torch.cuda.max_memory_allocated() / 1024**2  # Peak allocated memory
+    max_reserved = torch.cuda.max_memory_reserved() / 1024**2  # Max reserved memory
+    return reserved_memory, allocated_memory, peak_allocated, max_reserved
+
 def create_task(config: TrainingConfig, *, logger, dist_training, master_process, device) -> BaseTask:
     """Pick the task from the YAML key `task_type` (default `pretrain`)."""
     if config.task_type == TaskTypeEnum.pretrain:
@@ -599,11 +611,8 @@ def main():
                     # scale up to undo the division above, approximating the true total loss (exact would have been a sum)
                     lossf *= config.gradient_accumulation_steps
             if (iter_num + 1) % config.log_interval == 0 and master_process:
-                # Capture the max GPU memory usage
-                reserved_memory = torch.cuda.memory_reserved() / 1024**2  # Memory reserved by PyTorch caching allocator
-                allocated_memory = torch.cuda.memory_allocated() / 1024**2  # Currently allocated memory
-                peak_allocated = torch.cuda.max_memory_allocated() / 1024**2  # Peak allocated memory
-                max_reserved = torch.cuda.max_memory_reserved() / 1024**2  # Max reserved memory
+                # Capture the max GPU memory usage (zeros without a visible GPU)
+                reserved_memory, allocated_memory, peak_allocated, max_reserved = cuda_memory_mb()
 
                 print(
                     f"epoch {epoch:05d} "
@@ -626,11 +635,8 @@ def main():
                     f"| max reserved memory {max_reserved:.2f} MB"
                 )
             elif (iter_num + 1) % config.log_interval == 0:
-                # Capture the max GPU memory usage
-                reserved_memory = torch.cuda.memory_reserved() / 1024**2  # Memory reserved by PyTorch caching allocator
-                allocated_memory = torch.cuda.memory_allocated() / 1024**2  # Currently allocated memory
-                peak_allocated = torch.cuda.max_memory_allocated() / 1024**2  # Peak allocated memory
-                max_reserved = torch.cuda.max_memory_reserved() / 1024**2  # Max reserved memory
+                # Capture the max GPU memory usage (zeros without a visible GPU)
+                reserved_memory, allocated_memory, peak_allocated, max_reserved = cuda_memory_mb()
 
                 logger.info(
                     f"epoch {epoch:05d} "
@@ -652,7 +658,8 @@ def main():
                 fstats.report()
 
             # Reset the max GPU memory usage
-            torch.cuda.reset_peak_memory_stats()
+            if torch.cuda.is_available():
+                torch.cuda.reset_peak_memory_stats()
 
             task.on_step(iter_num, sync_round_count)
 

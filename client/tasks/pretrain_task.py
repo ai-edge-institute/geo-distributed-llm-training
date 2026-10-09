@@ -83,14 +83,18 @@ def init_dataloader(config, base_seed, logger, rank, world_size, dataloader_work
             persistent_workers=True if dataloader_workers > 0 else False,
         )
     else:
+        # Same loaders as on CUDA (worker count, so the same data order; eval batch size) without
+        # pinned memory. persistent_workers only when there are workers.
         train_loader = DataLoader(
             train_dataset,
             batch_size=config.batch_size,
+            num_workers=dataloader_workers,
             persistent_workers=True if dataloader_workers > 0 else False,
         )
         val_loader = DataLoader(
             val_dataset,
-            batch_size=config.batch_size,
+            batch_size=config.eval_batch_size,
+            num_workers=dataloader_workers,
             persistent_workers=True if dataloader_workers > 0 else False,
         )
 
