@@ -4,7 +4,6 @@ set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")/../.."   # jump to repo root regardless of caller's CWD; readlink -f resolves symlinks so PATH-based invocation works too
 
 export PYTHONPATH="${PYTHONPATH:-}:$(pwd)"
-export ADAPTATION_METHOD="ravan"
 
 # CRITICAL: Disable telemetry to prevent hang
 export OTEL_SDK_DISABLED=true
@@ -14,7 +13,7 @@ RPC_MASTER_ADDR="localhost"
 RPC_MASTER_PORT=4242
 RPC_NUM_WORKERS=1
 RPC_WORKER_RANK=0
-CONFIG_FILE="client/config/shakespear_char.yaml"
+CONFIG_FILE="client/config/finetune_shakespeare_char.yaml"   # adaptation: ravan
 
 epochs=3
 timeout_sec=1800
@@ -26,9 +25,9 @@ ps_logs_dir="ps_logs_ravan_${timestamp}"
 mkdir -p "$results_dir" "$ps_logs_dir"
 
 start_ps(){
-  pkill -f "parameter_server.py" 2>/dev/null || true
+  pkill -f "server.parameter_server" 2>/dev/null || true
   sleep 1
-  python server/parameter_server.py \
+  python -m server.parameter_server --task_type finetune --adaptation ravan \
     --rpc_master_port "$RPC_MASTER_PORT" \
     --rpc_num_workers "$RPC_NUM_WORKERS" \
     --sync_interval "$sync_interval" \
@@ -47,7 +46,7 @@ start_ps(){
 stop_ps(){
   kill "${PS_PID-}" 2>/dev/null || true
   wait "${PS_PID-}" 2>/dev/null || true
-  pkill -f "parameter_server.py" 2>/dev/null || true
+  pkill -f "server.parameter_server" 2>/dev/null || true
 }
 
 trap stop_ps EXIT
@@ -57,8 +56,9 @@ start_ps
 
 logfile="$results_dir/ravan_3epoch.log"
 
-timeout "$timeout_sec" python -u client/train.py \
+timeout "$timeout_sec" python -u -m client.main \
   --config "$CONFIG_FILE" \
+  --runs_root "$results_dir/runs" \
   --rpc_master_addr "$RPC_MASTER_ADDR" \
   --rpc_master_port "$RPC_MASTER_PORT" \
   --rpc_num_workers "$RPC_NUM_WORKERS" \
@@ -71,7 +71,6 @@ set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")/../.."   # jump to repo root regardless of caller's CWD; readlink -f resolves symlinks so PATH-based invocation works too
 
 export PYTHONPATH="${PYTHONPATH:-}:$(pwd)"
-export ADAPTATION_METHOD="ravan"
 
 # CRITICAL: Disable telemetry to prevent hang
 export OTEL_SDK_DISABLED=true
@@ -81,7 +80,7 @@ RPC_MASTER_ADDR="localhost"
 RPC_MASTER_PORT=4242
 RPC_NUM_WORKERS=1
 RPC_WORKER_RANK=0
-CONFIG_FILE="client/config/shakespear_char.yaml"
+CONFIG_FILE="client/config/finetune_shakespeare_char.yaml"   # adaptation: ravan
 
 epochs=3
 timeout_sec=1800
@@ -93,9 +92,9 @@ ps_logs_dir="ps_logs_ravan_${timestamp}"
 mkdir -p "$results_dir" "$ps_logs_dir"
 
 start_ps(){
-  pkill -f "parameter_server.py" 2>/dev/null || true
+  pkill -f "server.parameter_server" 2>/dev/null || true
   sleep 1
-  python server/parameter_server.py \
+  python -m server.parameter_server --task_type finetune --adaptation ravan \
     --rpc_master_port "$RPC_MASTER_PORT" \
     --rpc_num_workers "$RPC_NUM_WORKERS" \
     --sync_interval "$sync_interval" \
@@ -114,7 +113,7 @@ start_ps(){
 stop_ps(){
   kill "${PS_PID-}" 2>/dev/null || true
   wait "${PS_PID-}" 2>/dev/null || true
-  pkill -f "parameter_server.py" 2>/dev/null || true
+  pkill -f "server.parameter_server" 2>/dev/null || true
 }
 
 trap stop_ps EXIT
@@ -124,8 +123,9 @@ start_ps
 
 logfile="$results_dir/ravan_3epoch.log"
 
-timeout "$timeout_sec" python -u client/train.py \
+timeout "$timeout_sec" python -u -m client.main \
   --config "$CONFIG_FILE" \
+  --runs_root "$results_dir/runs" \
   --rpc_master_addr "$RPC_MASTER_ADDR" \
   --rpc_master_port "$RPC_MASTER_PORT" \
   --rpc_num_workers "$RPC_NUM_WORKERS" \

@@ -20,10 +20,13 @@ PY=${PYTHON:-python}
 CONFIG=${CONFIG:-client/config/question_answering.yaml}
 ADAPTATION_METHOD=${ADAPTATION_METHOD:-hybrid_lora}
 ROOT=$PWD
+RUN_CONFIG=${RUN_CONFIG:-runs/hybrid_demo_config.yaml}
+mkdir -p "$(dirname "$RUN_CONFIG")"
+$PY scripts/finetune/make_config.py "$CONFIG" "$RUN_CONFIG" adaptation="$ADAPTATION_METHOD" || exit 1
 
-CLIENT_ENV="cd $ROOT && export PYTHONPATH=$ROOT CUDA_VISIBLE_DEVICES=$GPU OMP_NUM_THREADS=${OMP_NUM_THREADS:-4} ADAPTATION_METHOD=$ADAPTATION_METHOD VIS_INFLUX_URL=${VIS_INFLUX_URL:-} VIS_INFLUX_ORG=${VIS_INFLUX_ORG:-} VIS_INFLUX_TOKEN=${VIS_INFLUX_TOKEN:-} VIS_INFLUX_BUCKET=${VIS_INFLUX_BUCKET:-} VIS_INFLUX_MEASUREMENT=${VIS_INFLUX_MEASUREMENT:-hybrid_lora}"
+CLIENT_ENV="cd $ROOT && export PYTHONPATH=$ROOT CUDA_VISIBLE_DEVICES=$GPU OMP_NUM_THREADS=${OMP_NUM_THREADS:-4} VIS_INFLUX_URL=${VIS_INFLUX_URL:-} VIS_INFLUX_ORG=${VIS_INFLUX_ORG:-} VIS_INFLUX_TOKEN=${VIS_INFLUX_TOKEN:-} VIS_INFLUX_BUCKET=${VIS_INFLUX_BUCKET:-} VIS_INFLUX_MEASUREMENT=${VIS_INFLUX_MEASUREMENT:-hybrid_lora}"
 client_cmd() {
-  echo "$CLIENT_ENV && $PY -m client.train --rpc_master_addr $PS_ADDR --rpc_master_port $PS_PORT --rpc_num_workers $NUM_WORKERS --rpc_worker_rank $1 --config $CONFIG ${EXTRA_ARGS:-}; read -p 'client $1 exited, press Enter'"
+  echo "$CLIENT_ENV && $PY -m client.main --rpc_master_addr $PS_ADDR --rpc_master_port $PS_PORT --rpc_num_workers $NUM_WORKERS --rpc_worker_rank $1 --config $RUN_CONFIG --run_name hybrid_demo_$1 ${VIS_INFLUX_URL:+--enable_stats_upload} ${EXTRA_ARGS:-}; read -p 'client $1 exited, press Enter'"
 }
 
 # kill an existing session and start a new one
@@ -34,7 +37,7 @@ fi
 
 # pane 0: the parameter server (CPU)
 tmux new-session -d -s "$SESSION_NAME" \
-  "bash -c 'cd $ROOT && PYTHONPATH=$ROOT CUDA_VISIBLE_DEVICES= $PY -m server.parameter_server --rpc_master_port $PS_PORT --rpc_num_workers $NUM_WORKERS --sync_interval $SYNC_INTERVAL; read -p \"PS exited, press Enter\"'"
+  "bash -c 'cd $ROOT && PYTHONPATH=$ROOT CUDA_VISIBLE_DEVICES= $PY -m server.parameter_server --task_type finetune --adaptation $ADAPTATION_METHOD --rpc_master_port $PS_PORT --rpc_num_workers $NUM_WORKERS --sync_interval $SYNC_INTERVAL; read -p \"PS exited, press Enter\"'"
 sleep 3
 
 # panes 1..N: the workers

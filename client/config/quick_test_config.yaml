@@ -1,7 +1,12 @@
+# Finetuning quick test: GPT-2 124M from the Hugging Face weights, LoRA, character-level shakespeare.
+task_type: finetune
+finetune_task: text_generation
+adaptation: lora
+run_name: quick_test
+
 model:
   name: gpt2
   block_size: 512  # Smaller context for speed
-  out_dir: out/quick_test
   n_layer: 12
   n_head: 12  
   n_embd: 768
@@ -28,13 +33,11 @@ lr_decay_iters: 1500  # Match expected training length
 min_lr: 0.00006
 
 dataset: shakespeare_char
-task: text_generation
 
 device: cuda
 backend: nccl
 sharding_strategy: full_shard
 
-log_dir: logs
 always_save_checkpoint: false
 max_checkpoints: 3
 wandb_log: false

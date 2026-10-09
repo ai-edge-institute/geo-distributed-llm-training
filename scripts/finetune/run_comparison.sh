@@ -25,10 +25,11 @@ run_experiment() {
     echo "Running $method experiment..."
     echo "Log file: $log_file"
     
-    export ADAPTATION_METHOD=$method
+    python scripts/finetune/make_config.py $CONFIG_FILE $RESULTS_DIR/${method}_config.yaml adaptation=$method
     
-    python client/train.py \
-        --config $CONFIG_FILE \
+    python -m client.main \
+        --config $RESULTS_DIR/${method}_config.yaml \
+        --runs_root $RESULTS_DIR/runs \
         --rpc_master_addr $RPC_MASTER_ADDR \
         --rpc_master_port $RPC_MASTER_PORT \
         --rpc_num_workers $RPC_NUM_WORKERS \

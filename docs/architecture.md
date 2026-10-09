@@ -15,6 +15,7 @@ client/
   tasks/
     base_task.py       BaseTask interface, SyncPayload / Gradients / State
     pretrain_task.py   PretrainTask (GPT-2 / LLaMA pretraining)
+    finetune/          FinetuneTask (LoRA / RAVAN / hybrid LoRA finetuning), see "Finetuning task"
   train.py             deprecated shim -> client.main
 ```
 
@@ -26,7 +27,7 @@ Owns everything that does not depend on what is trained:
   `SEED` act as defaults), the YAML config and the run directories;
 - the trainer logger, the GPU utilisation logger thread, the InfluxDB exporter (`--enable_stats_upload`);
 - task dispatch (`create_task`) on the YAML key `task_type` (`TaskTypeEnum`, default `pretrain`, so
-  existing YAMLs keep working): `pretrain` -> `PretrainTask`; `finetune` raises `NotImplementedError` until P3;
+  existing YAMLs keep working): `pretrain` -> `PretrainTask`; `finetune` -> `FinetuneTask`;
 - the InfluxDB exporter writes to the measurement the task names: `FluxdbExporter(measurement=task.measurement)`;
 - the distributed set-up, the parameter-server connection and the initial model exchange
   (upload by worker 0, download otherwise, `--restore_from_failure`);
@@ -50,7 +51,9 @@ dataloaders (`task.build_dataloaders`), model (`task.build_model`), FSDP wrap, o
   `--sync_interval` and all-reduces the readiness with `MIN` across the FSDP ranks;
 - `sync(model, global_sync_model, iter_num)`: `task.sync_payload` -> `send_gradients` -> `get_updated_parameters`
   -> `task.apply_sync`, with the round-trip time and byte counters for telemetry, the parameter print and
-  the load time. It keeps `model_version` (master only), which `main.py` uses for the sync checkpoint names.
+  the load time. A `Gradients` payload with `names` is sent with them (`send_gradients(..., names=...)`); a
+  `State` payload goes through `send_ravan_state` / `get_ravan_update`. It keeps `model_version` (master
+  only), which `main.py` uses for the sync checkpoint names.
 
 ### `client/tasks/`
 
@@ -69,9 +72,30 @@ dataloaders (`task.build_dataloaders`), model (`task.build_model`), FSDP wrap, o
 | `apply_sync(model, global_sync_model, update)` | - | load the full state from the parameter server into both models |
 | `on_step(iter_num, sync_round)` | - | no-op hook |
 
-`SyncPayload` has two kinds: `Gradients` (a `list` of tensors in `parameters()` order) and `State`
-(a `dict` of name -> tensor, for partial states such as adapters). They are plain `list` / `dict`
-subclasses, so they serialise like the containers they replace.
+`SyncPayload` has two kinds: `Gradients` (a `list` of tensors in `parameters()` order, or, with the optional
+`names`, one tensor per named parameter) and `State` (a `dict` of name -> tensor, for partial states such as
+the RAVAN products). They are plain `list` / `dict` subclasses, so they serialise like the containers they
+replace.
+
+Hooks with defaults (the default is the pretraining behaviour; a task overrides a hook only where its
+loop differs, P3b):
+
+| Hook | Default (pretraining) | Finetuning (`FinetuneTask`) |
+|---|---|---|
+| `seed_term(cli_seed, purpose, restore_from_failure)` | `seed_term(--seed)` (`--seed` > `GDLT_SEED` > time) for the model and the data seed | `0`; the data seed gets `seed_term(--seed)` with `--restore_from_failure` only |
+| `on_determinism()` | no-op | math SDPA only (memory-efficient / flash backward are nondeterministic) |
+| `on_initial_model(model)` | unchanged | moved to the device at once (initial model of workers > 0, restored state) |
+| `place_model(model, device)` | `model.to(device)` (single process) | unchanged (worker 0 with ravan keeps the RAVAN parameters on the CPU until the first sync, as before) |
+| `describe_model(model)` | `number of parameters: ..M` | PEFT `print_trainable_parameters` / RAVAN summary |
+| `fsdp_kwargs(config)` | `{}` | `{"use_orig_params": True}` |
+| `build_optimizer(model, config, device_type)` | `configure_optimizers` (AdamW) | the same; hybrid LoRA: two AdamW behind `HybridOptimizer` |
+| `log_first_batch(batch, logger)` / `batch_to_device(...)` | print X / Y; move `(X, Y)` | no print; `(X, Y)` or a dict (QA) |
+| `log_step_now(iter_num, config)` | `(iter_num + 1) % log_interval == 0` | `iter_num % log_interval == 0` when the YAML sets `log_interval`, else every 50 |
+| `log_eval(results, epoch, iter_num, logger)` | none | `val f1` / `val em` (QA), the epoch summary line |
+| `log_params_after_sync` | `True` (parameter sample after a sync) | `False` |
+| `log_sync_summary` | `False` | `True`: `Synchronized with parameter server. Sent: ..MB, Received: ..MB, New version: v` |
+| `checkpoint_last_sync_round` | `False` (`--max_sync_rounds` stops before the sync checkpoint of the last round) | `True` (writes it, then prints `Reached max_sync_rounds`) |
+| `on_step(iter_num, sync_round)` | no-op | hybrid LoRA phase switch |
 
 Behaviour kept from the original `train.py` on purpose (candidates for later tasks, not changed here):
 on a single process (no `torchrun`) the loss is not divided by the accumulation steps and the model is
@@ -87,8 +111,49 @@ Changed in T1.4 (declared fixes of baseline defects):
   workers; the CUDA memory statistics of the step line are zeros and the peak reset is skipped when no GPU
   is visible. With a card visible every log line is unchanged.
 
-Adding a task (P3, finetuning): implement `BaseTask` in `client/tasks/<name>_task.py`, return it from
-`create_task` in `client/main.py`; the loop and the sync manager stay unchanged.
+Adding a task: implement `BaseTask` in `client/tasks/` (a module or a package), return it from
+`create_task` in `client/main.py`, override hooks only where the task's loop must differ.
+
+## Finetuning task
+
+`task_type: finetune` (issue #12, P3b). Usage and YAML keys: `docs/finetuning.md`.
+
+```
+client/tasks/finetune/
+  task.py         FinetuneTask, model initialisation (init_from), sync payloads
+  adapters.py     PEFT LoRA, RAVAN (client/utils/ravan_integration.py), target modules, set_requires_grad,
+                  HybridOptimizer (the two hybrid-LoRA optimizers)
+  data.py         text-generation (.bin) and SQuAD question-answering loaders
+  evaluation.py   validation loss, QA exact match / F1, test-accuracy pass, epoch summary
+server/
+  ravan_ps.py     RavanParameterServer(ParameterServer): the finetuning PS
+```
+
+`FinetuneTask` is keyed by `adaptation.method` (`lora | ravan | hybrid_lora`) and `finetune_task`
+(`text_generation | question_answering`); its measurement is `finetuning`. It carries the loop of the
+finetuning lineage (refactor-phase2 before the merge with main) behind the hooks above; the equivalence
+scenarios Q8 (LoRA QA), Q8b (LoRA text generation), Q9 (RAVAN), Q10 (hybrid LoRA) match the goldens of that
+lineage bit for bit.
+
+| | lora | hybrid_lora | ravan |
+|---|---|---|---|
+| model | PEFT `get_peft_model` (r 8, alpha 32, dropout 0.1 by default) | as lora | `RavanLayer` on the target modules (4 heads) |
+| trainable | adapters (+ QA head) | LoRA phase: adapters (+ QA head); LLM phase: backbone | as set up by `apply_ravan_to_model` |
+| `sync_payload` | `Gradients` with names: `global_sync_model - local` of every parameter with `requires_grad` | the same for the parameters of the current phase | `State`: `s_i * R_i` per `lora_R_` parameter |
+| PS | per name: mean of the deltas, SGD lr 1.0 (new global = mean of the local values) | as lora | mean of the products |
+| `apply_sync` | load the sent parameters back into the model and `global_sync_model`; the rest stays local | as lora | load into R, scaling reset to 1 |
+
+Default target modules: the nanoGPT GPT-2 (`client/model/gpt2.py`, text generation) `attn.c_attn`,
+`attn.c_proj`, `mlp.c_fc`, `mlp.c_proj`; Hugging Face GPT-2 for QA: auto-detected attention / MLP modules;
+LLaMA: `q_proj k_proj v_proj o_proj gate_proj up_proj down_proj`. `init_from: hf` loads the Hugging Face
+weights (GPT-2 or LLaMA, text generation or QA); `gpt2` stays the nanoGPT GPT-2 with the GPT-2 weights.
+
+Hybrid LoRA: after every PS sync `hybrid_lora.lora_phase_iters` big steps (default 5) of the LoRA phase,
+then the LLM phase until the next sync; the phase is chosen at the start of a big step (`on_step`).
+
+Under FSDP (`torchrun`) the model is wrapped with `use_orig_params=True` (GPT-2 blocks / `GPT2Block` /
+`LlamaDecoderLayer`), the payload is computed from the full state dict and loaded back with the
+distributed-checkpoint broadcast. `hybrid_lora` under FSDP raises `NotImplementedError`.
 
 ## Parameter server
 
@@ -96,7 +161,17 @@ Adding a task (P3, finetuning): implement `BaseTask` in `client/tasks/<name>_tas
 server/
   parameter_server.py  gRPC servicer (ParameterServer): phases, aggregation, counters, log lines; CLI
   multi_ps.py          multi-PS all-reduce over a gloo process group (no servicer state)
+  ravan_ps.py          finetuning PS (RavanParameterServer), started with --task_type finetune
 ```
+
+### `server/ravan_ps.py`
+
+`--task_type finetune` starts `RavanParameterServer`, a subclass of `ParameterServer` that reuses its logger
+and overrides every RPC: `ReceiveGradients` takes named pseudo-gradients (lora, hybrid_lora),
+`ReceiveRavanState` / `SendRavanUpdate` (proto additions) the RAVAN products; aggregation as in the table
+above. `--sync_mode sync` (finetuning only) makes `SendUpdatedParameters` / `SendRavanUpdate` wait until the
+round is aggregated (step-based clients); `async` keeps the time-based `CheckSyncStatus`. `--adaptation` is
+informational. The initial model comes from worker 0.
 
 ### `server/multi_ps.py`
 

@@ -10,7 +10,7 @@ SCN_NOTE="P3 Q8: LoRA QA, SQuAD subset 2000/400, ADAPTATION_METHOD=lora"
 scn_prepare() { p3_link_squad_subset; }
 scn_check() {
     local ok=1 msg=""
-    if grep -q "qa_span_metrics" "$WT/client/train.py" 2>/dev/null; then
+    if grep -qs "qa_span_metrics" "$WT/client/train.py" "$WT/client/tasks/finetune/evaluation.py"; then
         { grep -aq "| val f1 " "$OUT/logs/client0.log" && grep -aq "| val em " "$OUT/logs/client0.log"; } \
             || { ok=0; msg="client0: no val f1 / val em lines"; }
     fi

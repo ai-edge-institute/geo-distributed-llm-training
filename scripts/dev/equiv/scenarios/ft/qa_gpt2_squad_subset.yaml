@@ -1,12 +1,11 @@
 # P3 equivalence scenario Q8 (finetuning branches): GPT2ForQuestionAnswering from HF
 # weights, 2 000-example SQuAD subset (client/data/squad_subset, made by scripts/dev/equiv/
 # prepare_squad_subset_ft.py), extractive QA. Evaluation every 10 big steps on 10 batches.
-# log_dir / model.out_dir are rewritten by the harness into the run directory.
+# No output paths: the harness adds log_dir / model.out_dir for old refs, --runs_root for the modular CLI.
 init_from: scratch
 model:
   name: gpt2
   block_size: 384
-  out_dir: out/equiv
 dataset: squad_subset
 task: question_answering
 num_epochs: 1
@@ -28,7 +27,6 @@ min_lr: 0.000005
 device: cuda
 backend: nccl
 sharding_strategy: full_shard
-log_dir: logs
 always_save_checkpoint: false
 max_checkpoints: 2
 wandb_log: false

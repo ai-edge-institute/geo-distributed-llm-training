@@ -5,15 +5,24 @@
 #   scripts/dev/equiv/run.sh --scenario Q9 --ref 850a6e8 --seed 4096 --keep-state \
 #       --scenario-dir <refactor-phase2 checkout>/scripts/dev/equiv/scenarios --out <dir>
 #
-# CLI of the finetuning lineage (vis-ravan -> refactor-phase2):
+# Two CLIs, chosen per ref:
+# * modular (refactor-phase2 after the merge with main, P3b; detected by client/tasks/finetune/):
+#   PS:     python -m server.parameter_server --task_type finetune --adaptation A --sync_mode sync
+#                  --rpc_master_port P --rpc_num_workers N --sync_interval S --log_folder DIR
+#   client: python -m client.main --config YAML (+ task_type=finetune, adaptation=A) --runs_root DIR
+#                  --rpc_master_addr H --rpc_master_port P --rpc_num_workers N --rpc_worker_rank R
+#                  --save_on_sync --sync_mode sync --sync_interval K --max_sync_rounds M --seed --deterministic
+# * finetuning lineage before the merge (vis-ravan -> refactor-phase2 up to bef64c4; the goldens):
 #   PS:     python -m server.parameter_server --rpc_master_port P --rpc_num_workers N
 #                  --sync_interval S --log_folder DIR [--sync_mode sync]
 #   client: ADAPTATION_METHOD=lora|ravan|hybrid_lora python -m client.train --config YAML
 #                  --rpc_master_addr H --rpc_master_port P --rpc_num_workers N --rpc_worker_rank R
 #                  --save_on_sync [--sync_mode sync --sync_interval K --max_sync_rounds M]
-# --sync_mode exists from 5d7c4b0 ("Add step-based sync mode") on. On a ref without it (the vis-ravan
-# tip) the scenario falls back to the PS timer (time-based, NOT deterministic, the run ends at the
-# budget) and says so in the client log; never record a golden on such a ref.
+#   --sync_mode exists from 5d7c4b0 ("Add step-based sync mode") on. On a ref without it (the vis-ravan
+#   tip) the scenario falls back to the PS timer (time-based, NOT deterministic, the run ends at the
+#   budget) and says so in the client log; never record a golden on such a ref.
+# The YAMLs (ft/) carry no output paths: old refs get log_dir / model.out_dir from gdlt_make_config, the
+# modular CLI refuses them and gets --runs_root.
 #
 # Topology: 1 PS on CPU + 2 clients sharing one card, step-based sync, gpu profile, Q tier
 # (checkpoints kept in state/). equivalent_batch_size == batch_size, so 1 big step = 1 iteration.
@@ -53,19 +62,22 @@ SCN_ENV="HF_DATASETS_OFFLINE=1 HF_DATASETS_CACHE=$GDLT_HF_HOME/datasets OTEL_SDK
 P3_PS_TIMER=30             # PS --sync_interval (seconds); only drives syncs on refs without --sync_mode
 P3_METHOD=lora             # ADAPTATION_METHOD, set by each scenario
 
-p3_ref_has_sync_mode() { grep -q -- 'sync_mode' "$WT/client/train.py" 2>/dev/null; }
+p3_new_cli() { [[ -d "$WT/client/tasks/finetune" ]]; }
+p3_ref_has_sync_mode() { p3_new_cli || grep -q -- 'sync_mode' "$WT/client/train.py" 2>/dev/null; }
 p3_ps_has_sync_mode() { grep -q -- '--sync_mode' "$WT/server/parameter_server.py" 2>/dev/null; }
 
-# lib.sh's gdlt_make_config with two changes: the YAMLs live next to this file (absolute SCN_CONFIG is
-# accepted), and <dir>/logs is created (the finetuning client does not create log_dir; FileHandler fails).
+# lib.sh's gdlt_make_config with three changes: the YAMLs live next to this file (absolute SCN_CONFIG is
+# accepted), <dir>/logs is created (the old finetuning client does not create log_dir; FileHandler
+# fails), and the modular CLI gets task_type=finetune and adaptation=$P3_METHOD.
 gdlt_make_config() {
     local dir=$1 r=$2; shift 2
-    local src=${SCN_CONFIGS[$r]:-$SCN_CONFIG} paths=()
+    local src=${SCN_CONFIGS[$r]:-$SCN_CONFIG} paths=() ft=()
     [[ "$src" == /* ]] || src="$WT/$src"
     gdlt_supports runs_root || paths=("log_dir=$dir/logs" "model.out_dir=$dir/out")
+    p3_new_cli && ft=("task_type=finetune" "adaptation=$P3_METHOD")
     mkdir -p "$dir/logs"
     CUDA_VISIBLE_DEVICES="" "$GDLT_PY" "$H/cfgtool.py" "$src" "$dir/config.yaml" \
-        "${paths[@]}" "${SCN_YAML[@]}" "$@"
+        "${paths[@]}" "${ft[@]}" "${SCN_YAML[@]}" "$@"
 }
 
 p3_link_squad_subset() {
@@ -104,7 +116,8 @@ p3_stop_sink() {
 
 scn_ps_cmd() {
     local k=$1 extra=""
-    p3_ps_has_sync_mode && p3_ref_has_sync_mode && extra=" --sync_mode sync"
+    p3_new_cli && extra=" --task_type finetune --adaptation $P3_METHOD"
+    p3_ps_has_sync_mode && p3_ref_has_sync_mode && extra+=" --sync_mode sync"
     echo "$GDLT_PY -m server.parameter_server --rpc_master_port ${PS_PORTS[$k]} --rpc_num_workers $(gdlt_workers_on_ps "$k") --sync_interval $P3_PS_TIMER --log_folder $OUT/work/ps$k/ps_logs$extra $SCN_PS_ARGS"
 }
 
@@ -113,6 +126,11 @@ scn_client_cmd() {
     local k extra=""
     k=$(gdlt_ps_of "$r")
     (( SCN_SAVE_ON_SYNC )) && extra+=" --save_on_sync"
+    if p3_new_cli; then
+        gdlt_supports runs_root && extra+=" --runs_root $wd/runs"
+        echo "$GDLT_PY -m $(gdlt_client_module) --config $wd/config.yaml --rpc_master_addr localhost --rpc_master_port ${PS_PORTS[$k]} --rpc_worker_rank $(gdlt_rank_on_ps "$r") --rpc_num_workers $(gdlt_workers_on_ps "$k")$extra --sync_mode sync --sync_interval $SCN_SYNC_INTERVAL --max_sync_rounds $SCN_ROUNDS$(gdlt_seed_flags) $SCN_CLIENT_ARGS $*"
+        return
+    fi
     if p3_ref_has_sync_mode; then
         extra+=" --sync_mode sync --sync_interval $SCN_SYNC_INTERVAL --max_sync_rounds $SCN_ROUNDS"
     else

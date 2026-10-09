@@ -37,8 +37,8 @@ echo ""
 
 cleanup_processes() {
   echo "Cleaning up processes..."
-  pkill -f "parameter_server.py" 2>/dev/null || true
-  pkill -f "client.train" 2>/dev/null || true
+  pkill -f "server.parameter_server" 2>/dev/null || true
+  pkill -f "client.main" 2>/dev/null || true
   sleep 2
 }
 
@@ -94,7 +94,7 @@ run_single_gpu_training_with_progress() {
   # Start parameter server
   cleanup_processes
   echo "Starting parameter server..."
-  python server/parameter_server.py \
+  python -m server.parameter_server --task_type finetune --adaptation "$method" \
     --rpc_master_port 4642 \
     --rpc_num_workers "$NUM_WORKERS" \
     --sync_interval "$SYNC_INTERVAL" \
@@ -120,15 +120,18 @@ run_single_gpu_training_with_progress() {
   echo "📝 Training log: $worker_log"
   echo ""
   
+  # Per-run config: adapter, epochs, checkpoint policy (scripts/finetune/make_config.py)
+  local run_config="$out_dir/config.yaml"
+  python scripts/finetune/make_config.py "$CONFIG_FILE" "$run_config" \
+    adaptation="$method" num_epochs="$NUM_EPOCHS" always_save_checkpoint=true
+
   # Start training in background and capture PID
   PYTHONPATH="$PWD:${PYTHONPATH:-}" \
-  ADAPTATION_METHOD="$method" \
-  RUN_TAG="${tag}_worker_0" \
-  NUM_EPOCHS="$NUM_EPOCHS" \
-  ALWAYS_SAVE_CHECKPOINT="1" \
   CUDA_VISIBLE_DEVICES="0" \
-  python -m client.train \
-    --config "$CONFIG_FILE" \
+  python -m client.main \
+    --config "$run_config" \
+    --runs_root "$out_dir/runs" \
+    --run_name "${tag}_worker_0" \
     --rpc_master_addr localhost \
     --rpc_master_port 4642 \
     --rpc_num_workers "$NUM_WORKERS" \

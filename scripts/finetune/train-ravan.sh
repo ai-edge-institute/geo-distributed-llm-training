@@ -6,7 +6,6 @@ set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")/../.."   # jump to repo root regardless of caller's CWD; readlink -f resolves symlinks so PATH-based invocation works too
 
 export PYTHONPATH="${PYTHONPATH:-}:$(pwd)"
-export ADAPTATION_METHOD="ravan"
 
 # Disable telemetry to prevent hang
 export OTEL_SDK_DISABLED=true
@@ -17,7 +16,7 @@ RPC_MASTER_ADDR="localhost"
 RPC_MASTER_PORT=4242
 RPC_NUM_WORKERS=1
 RPC_WORKER_RANK=0
-CONFIG_FILE="client/config/shakespear_char.yaml"
+CONFIG_FILE="client/config/finetune_shakespeare_char.yaml"   # adaptation: ravan
 
 # Training parameters
 epochs=3
@@ -44,11 +43,11 @@ start_ps() {
     echo "Starting parameter server..."
     
     # Kill any existing parameter server
-    pkill -f "parameter_server.py" 2>/dev/null || true
+    pkill -f "server.parameter_server" 2>/dev/null || true
     sleep 2
     
     # Start the RAVAN-compatible parameter server
-    python server/parameter_server.py \
+    python -m server.parameter_server --task_type finetune --adaptation ravan \
         --rpc_master_port "$RPC_MASTER_PORT" \
         --rpc_num_workers "$RPC_NUM_WORKERS" \
         --sync_interval "$sync_interval" \
@@ -84,7 +83,7 @@ stop_ps() {
         kill "$PS_PID" 2>/dev/null || true
         wait "$PS_PID" 2>/dev/null || true
     fi
-    pkill -f "parameter_server.py" 2>/dev/null || true
+    pkill -f "server.parameter_server" 2>/dev/null || true
 }
 
 # Cleanup on exit
@@ -92,7 +91,7 @@ trap stop_ps EXIT
 
 # Validation checks
 echo "=== RAVAN Training Configuration ==="
-echo "Adaptation Method: $ADAPTATION_METHOD"
+echo "Adaptation Method: ravan ($CONFIG_FILE)"
 echo "Config File: $CONFIG_FILE"
 echo "Workers: $RPC_NUM_WORKERS"
 echo "Sync Interval: ${sync_interval}s"
@@ -121,8 +120,10 @@ echo "Starting RAVAN training..."
 echo "Log file: $logfile"
 
 # Run training with proper error handling
-if timeout "$timeout_sec" python -u client/train.py \
+if timeout "$timeout_sec" python -u -m client.main \
     --config "$CONFIG_FILE" \
+    --runs_root "$results_dir/runs" \
+  --runs_root "$results_dir/runs" \
     --rpc_master_addr "$RPC_MASTER_ADDR" \
     --rpc_master_port "$RPC_MASTER_PORT" \
     --rpc_num_workers "$RPC_NUM_WORKERS" \
