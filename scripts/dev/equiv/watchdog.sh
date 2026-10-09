@@ -7,7 +7,10 @@ OUT=$1
 # shellcheck disable=SC1091
 source "$OUT/run.env"
 GRACE=900
-tree() { local c; echo "$1"; for c in $(ps -o pid= --ppid "$1" 2>/dev/null); do tree "$c"; done; }
+tree() {   # the pid and its descendants from one ps snapshot (torchrun ranks run in their own sessions)
+    ps -e -o pid=,ppid= 2>/dev/null | awk -v root="$1" '{ kids[$2] = kids[$2] " " $1 }
+        END { q[1] = root; n = 1; for (i = 1; i <= n; i++) { p = q[i]; print p; k = split(kids[p], a, " "); for (j = 1; j <= k; j++) q[++n] = a[j] } }'
+}
 log() { echo "[watchdog $(date -u +%H:%M:%S)] $*"; }
 log "armed (budget $BUDGET s + grace $GRACE s after the driver starts)"
 while [[ ! -f "$OUT/.driver_started" ]]; do
