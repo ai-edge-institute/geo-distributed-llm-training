@@ -78,3 +78,31 @@ called with the GPT-2 signature only; `device: cpu` does not run (see `docs/vali
 
 Adding a task (P3, finetuning): implement `BaseTask` in `client/tasks/<name>_task.py`, return it from
 `create_task` in `client/main.py`; the loop and the sync manager stay unchanged.
+
+## Parameter server
+
+```
+server/
+  parameter_server.py  gRPC servicer (ParameterServer): phases, aggregation, counters, log lines; CLI
+  multi_ps.py          multi-PS all-reduce over a gloo process group (no servicer state)
+```
+
+### `server/multi_ps.py`
+
+Since T1.3 (issue #7) the four multi-PS operations are plain functions; `ParameterServer` keeps thin
+delegates with the old method names, the phase machine (`ALLREDUCE_SYNC` between `RECEIVING` and
+`SENDING`), the counters and every log line.
+
+| Function | Called by |
+|---|---|
+| `setup_pytorch_distributed(ps_rank, num_ps, master_addr, master_port)` | `ParameterServer.__init__` when `--num_ps >= 2` |
+| `receive_initial_model_from_ps0()` -> `nn.Module` | the listener thread of PS ranks >= 1; the result becomes `self.model` |
+| `perform_model_allreduce(model, num_ps)` | `ReceiveGradients` in the `ALLREDUCE_SYNC` phase, every `--ps_sync_interval` rounds |
+| `cleanup_distributed()` | server shutdown (`serve`) |
+
+Keyword-only extras keep the servicer's log lines where they were: `perform_model_allreduce` takes
+`after_barrier` / `after_allreduce` callbacks (the "Starting model parameter all-reduce" and "All-reduced
+model parameters" lines), and `receive_initial_model_from_ps0(stats=d)` sets `d["bytes"]` to the payload
+size for the received-data counter. PS rank 0 still broadcasts the initial model from `ReceiveInitialModel`.
+
+Multi-PS all-reduce is pretraining-only infrastructure: every PS averages full model parameters.
