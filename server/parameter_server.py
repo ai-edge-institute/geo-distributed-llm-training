@@ -452,6 +452,16 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         allowed = (self.ps_rank == 0) and (request.worker_rank == 0)
         return parameter_server_pb2.NegotiationResponse(allowed=allowed)
 
+# Multi-PS all-reduce is pretraining-only infrastructure: these flags are accepted only with
+# --task_type pretrain (finetuning tasks decide their own aggregation strategy).
+MULTI_PS_DEFAULTS = {
+    'ps_rank': 0,
+    'num_ps': 1,
+    'ps_sync_interval': 1,
+    'dist_master_addr': 'localhost',
+    'dist_master_port': 29500,
+}
+
 def parse_arguments():
     parser = argparse.ArgumentParser(description="Parameter Server")
     parser.add_argument('--rpc_master_port', type=int, default=4242, help='Port of the RPC master node (the parameter server).')
@@ -459,13 +469,25 @@ def parse_arguments():
     parser.add_argument('--sync_interval', type=int, default=60, help='Synchronization interval in seconds.')
     parser.add_argument('--log_folder', type=str, default='runs_ps', help='Parent folder of the PS logs; the log goes to <log_folder>/<rpc_master_port>/parameter_server.log.')
     parser.add_argument('--use_low_precision', action='store_true', help='Use low precision (BF16) for gradient and parameter communication.')
-    # New distributed PS arguments
-    parser.add_argument('--ps_rank', type=int, default=0, help='Rank of this PS in distributed group (0, 1, 2, ...)')
-    parser.add_argument('--num_ps', type=int, default=1, help='Total number of PSs in the system')
-    parser.add_argument('--ps_sync_interval', type=int, default=1, help='Perform PS all-reduce every N client-PS rounds')
-    parser.add_argument('--dist_master_addr', type=str, default='localhost', help='Master address for PyTorch distributed')
-    parser.add_argument('--dist_master_port', type=int, default=29500, help='Master port for PyTorch distributed')
+    parser.add_argument('--task_type', type=str, choices=['pretrain', 'finetune'], default='pretrain',
+                        help='Task type of the clients (default: pretrain). The multi-PS flags (--num_ps, --ps_rank, --ps_sync_interval, '
+                             '--dist_master_addr, --dist_master_port) are accepted only with pretrain: multi-PS all-reduce is '
+                             'pretraining-only infrastructure; finetuning tasks decide their own aggregation strategy.')
+    # Distributed PS arguments (pretraining only; defaults in MULTI_PS_DEFAULTS, None = not given)
+    parser.add_argument('--ps_rank', type=int, default=None, help='Rank of this PS in distributed group (0, 1, 2, ...)')
+    parser.add_argument('--num_ps', type=int, default=None, help='Total number of PSs in the system')
+    parser.add_argument('--ps_sync_interval', type=int, default=None, help='Perform PS all-reduce every N client-PS rounds')
+    parser.add_argument('--dist_master_addr', type=str, default=None, help='Master address for PyTorch distributed')
+    parser.add_argument('--dist_master_port', type=int, default=None, help='Master port for PyTorch distributed')
     args = parser.parse_args()
+    given = [f"--{name}" for name in MULTI_PS_DEFAULTS if getattr(args, name) is not None]
+    if given and args.task_type != 'pretrain':
+        parser.error(f"{', '.join(given)}: the multi-PS flags are accepted only with --task_type pretrain "
+                     f"(got --task_type {args.task_type}). Multi-PS all-reduce is pretraining-only infrastructure; "
+                     f"finetuning tasks decide their own aggregation strategy.")
+    for name, default in MULTI_PS_DEFAULTS.items():
+        if getattr(args, name) is None:
+            setattr(args, name, default)
     return args
 
 def serve(rpc_master_port, rpc_num_workers, sync_interval, log_folder, use_low_precision,
