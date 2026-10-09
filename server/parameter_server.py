@@ -487,7 +487,7 @@ def parse_arguments():
     parser.add_argument('--rpc_master_port', type=int, default=4242, help='Port of the RPC master node (the parameter server).')
     parser.add_argument('--rpc_num_workers', type=int, default=1, help='Number of workers for training, excluding the parameter server.')
     parser.add_argument('--sync_interval', type=int, default=60, help='Synchronization interval in seconds.')
-    parser.add_argument('--log_folder', type=str, default='ps_logs', help='Folder to store log files.')
+    parser.add_argument('--log_folder', type=str, default='runs_ps', help='Parent folder of the PS logs; the log goes to <log_folder>/<rpc_master_port>/parameter_server.log.')
     parser.add_argument('--use_low_precision', action='store_true', help='Use low precision (BF16) for gradient and parameter communication.')
     # New distributed PS arguments
     parser.add_argument('--ps_rank', type=int, default=0, help='Rank of this PS in distributed group (0, 1, 2, ...)')
@@ -516,7 +516,7 @@ def serve(rpc_master_port, rpc_num_workers, sync_interval, log_folder, use_low_p
 
 def main():
     args = parse_arguments()
-    args.log_folder = args.log_folder + "-" + str(args.rpc_master_port)
+    args.log_folder = os.path.join(args.log_folder, str(args.rpc_master_port))
     serve(args.rpc_master_port, args.rpc_num_workers, args.sync_interval, args.log_folder, args.use_low_precision,
           args.ps_rank, args.num_ps, args.ps_sync_interval, args.dist_master_addr, args.dist_master_port)
 
