@@ -9,9 +9,17 @@
                                          other clients (or its own first incarnation) loaded at the same
                                          version; the PS ran N rounds with all workers and no outdated
                                          gradients; the run reached round N
-  telemetry  <run> --clients N [--allow-missing t1,t2] [--require t3,t4]
-                                         points per `type` and per client in the scratch bucket during the
-                                         run; all contract-v1 types (except the allowed ones) for every client
+  telemetry  <run> --clients N [--allow-missing t1,t2] [--require t3,t4] [--ps-require t5] [--no-ps]
+             [--legacy pretraining|finetuning] [--task pretrain|finetune] [--method none|lora|...]
+                                         contract v2 (docs/telemetry.md): points of the run's tag (<run>/run_tag)
+                                         per `type`, role and rank in $GDLT_INFLUX_BUCKET during the run; every
+                                         client has all contract-v2 client types (except the allowed ones, plus
+                                         --require), the PS (role ps) all PS types (plus --ps-require) unless
+                                         --no-ps; every point carries run/site/rank/role/task/method; the
+                                         points of one client report share one timestamp (every loss_train,
+                                         loss_eval, eval_f1 and compute_time point has a step_curr point of the
+                                         same rank at the same time); --legacy also requires the contract-v1
+                                         points (VIS_LEGACY_MEASUREMENT=1) for every client
 
 check.json: {"pass": bool, "message": str, "values": {..., "compare": {...}}}; compare.py requires the
 "compare" values of golden and candidate to be equal.
@@ -29,6 +37,12 @@ sys.path.insert(0, HERE)
 V1_TYPES = ["data_received_tot", "data_sent_tot", "epoch_curr", "epoch_tot", "gpu_util", "loss_eval", "loss_train",
             "lr_curr", "mem_curr", "mem_peak", "mem_resv", "mem_resv_max", "rtt_avg_ms", "rtt_latest_ms", "step_curr", "step_tot"]
 TIME_DEPENDENT = {"gpu_util"}   # reported by a 1 s polling thread
+# contract v2 (P5): the v1 client types plus the timing phases and the byte counters of every sync round
+V2_CLIENT_TYPES = V1_TYPES + ["bytes_down", "bytes_up", "compute_time", "down_time", "up_time", "wait_time"]
+V2_PS_TYPES = ["aggregated_workers", "allreduce_ms", "bytes_in", "bytes_out", "round"]
+PAIRED_WITH_STEP = ["loss_train", "loss_eval", "eval_f1", "compute_time"]   # same timestamp as a step_curr
+TASKS = {"pretrain", "finetune"}
+METHODS = {"none", "lora", "ravan", "hybrid_lora"}
 
 
 def arg(argv, name, default=None, cast=str):
@@ -203,42 +217,94 @@ def recovery(run, argv):
                  f"victim client{victim} killed after round 1, restored version {v}, restored model == PS model, {total_rounds} rounds", vals)
 
 
+def _influx(*args):
+    p = subprocess.run([sys.executable, os.path.join(HERE, "influx_tool.py"), *args],
+                       capture_output=True, text=True, timeout=300)
+    if p.returncode != 0:
+        raise RuntimeError(p.stderr.strip()[:200] or f"influx_tool {args[0]} exit {p.returncode}")
+    return json.loads(p.stdout)
+
+
 def telemetry(run, argv):
     n = arg(argv, "--clients", 1, int)
     allow_missing = set(filter(None, arg(argv, "--allow-missing", "").split(",")))
     require = [t for t in arg(argv, "--require", "").split(",") if t]   # extra types every client must report
+    ps_require = [t for t in arg(argv, "--ps-require", "").split(",") if t]
+    want_ps = "--no-ps" not in argv
+    legacy = arg(argv, "--legacy", None)
+    want_task = arg(argv, "--task", None)
+    want_method = arg(argv, "--method", None)
     drv = json.load(open(os.path.join(run, "driver.json")))
     start = drv["driver_start"]
     end = dt.datetime.strptime(drv["driver_end"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
     stop = (end + dt.timedelta(seconds=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    p = subprocess.run([sys.executable, os.path.join(HERE, "influx_tool.py"), "count", "--start", start, "--stop", stop],
-                       capture_output=True, text=True, timeout=300)
-    if p.returncode != 0:
-        return write(run, False, f"influx count failed: {p.stderr.strip()[:200]}", {})
-    res = json.loads(p.stdout)
+    tag_file = os.path.join(run, "run_tag")
+    tag = open(tag_file).read().strip() if os.path.exists(tag_file) else None
     probs = []
-    missing = [t for t in V1_TYPES if t not in res["types"]]
-    res["missing_types"] = missing
-    res["allowed_missing"] = sorted(allow_missing)
-    res["required_extra"] = require
-    if [t for t in require if t not in res["types"]]:
-        probs.append(f"required types missing: {[t for t in require if t not in res['types']]}")
-    if [t for t in missing if t not in allow_missing]:
-        probs.append(f"types missing: {[t for t in missing if t not in allow_missing]}")
-    want = {f"Worker {r}" for r in range(n)}
+    if not tag:
+        probs.append("no run tag (<run>/run_tag): counting every backbone point of the window")
+    try:
+        res = _influx("count", "--start", start, "--stop", stop, *(["--run", tag] if tag else []))
+    except Exception as e:
+        return write(run, False, f"influx count failed: {e}", {})
+    res["run_tag"] = tag
+    client_types = [t for t in V2_CLIENT_TYPES if t not in allow_missing] + require
+    ps_types = V2_PS_TYPES + ps_require if want_ps else []
+    missing = [t for t in V2_CLIENT_TYPES + require + ps_types if t not in res["types"]]
+    res.update(missing_types=missing, allowed_missing=sorted(allow_missing), required_extra=require,
+               ps_required=ps_types)
+    want = {f"client:{r}" for r in range(n)} | ({"ps:ps"} if want_ps else set())
     if not want <= set(res["clients"]):
-        probs.append(f"clients {sorted(res['clients'])}, expected {sorted(want)}")
-    for t in V1_TYPES + require:
-        if t in allow_missing:
-            continue
-        for c in sorted(want):
-            if f"{t}|{c}" not in res["by"]:
-                probs.append(f"no {t} points for {c}")
-                break
+        probs.append(f"writers {sorted(res['clients'])}, expected {sorted(want)}")
+    for who, types in [(f"client:{r}", client_types) for r in range(n)] + ([("ps:ps", ps_types)] if want_ps else []):
+        lack = [t for t in types if f"{t}|{who}" not in res["by"]]
+        if lack:
+            probs.append(f"{who} lacks {lack}")
+    if res.get("untagged"):
+        probs.append(f"{res['untagged']} points without one of the tags run/site/rank/role/task/method")
+    tags = res.get("tags", {})
+    if not set(tags.get("task", [])) <= TASKS or (want_task and tags.get("task") != [want_task]):
+        probs.append(f"task tags {tags.get('task')}")
+    if not set(tags.get("method", [])) <= METHODS or (want_method and tags.get("method") != [want_method]):
+        probs.append(f"method tags {tags.get('method')}")
+    if not set(tags.get("role", [])) <= {"client", "ps"}:
+        probs.append(f"role tags {tags.get('role')}")
+    # one timestamp per client report: the paired types sit on a step_curr point of the same rank
+    pairing = {}
+    if tag:
+        try:
+            tm = _influx("times", "--start", start, "--stop", stop, "--run", tag,
+                         "--types", ",".join(["step_curr"] + PAIRED_WITH_STEP))
+        except Exception as e:
+            tm = {}
+            probs.append(f"influx times failed: {e}")
+        for rank, by_type in sorted(tm.items()):
+            steps = set(by_type.get("step_curr", []))
+            for t in PAIRED_WITH_STEP:
+                pts = by_type.get(t, [])
+                lone = sum(1 for x in pts if x not in steps)
+                pairing[f"{t}|{rank}"] = [len(pts), lone]
+                if lone:
+                    probs.append(f"rank {rank}: {lone}/{len(pts)} {t} points without a step_curr at the same time")
+    res["pairing"] = pairing
+    if legacy:
+        try:
+            v1 = _influx("count", "--start", start, "--stop", stop, "--measurement", legacy)
+        except Exception as e:
+            v1 = {"types": {}, "clients": {}, "by": {}}
+            probs.append(f"influx count ({legacy}) failed: {e}")
+        res["legacy"] = v1
+        v1_types = [t for t in V1_TYPES if t not in allow_missing]
+        for r in range(n):
+            lack = [t for t in v1_types if f"{t}|Worker {r}" not in v1["by"]]
+            if lack:
+                probs.append(f"legacy {legacy}: Worker {r} lacks {lack}")
     res["compare"] = {k: v for k, v in res["by"].items() if k.split("|")[0] not in TIME_DEPENDENT}
-    note = f"; missing (allowed): {missing}" if missing else ""
-    return write(run, not probs, "; ".join(probs[:4]) or
-                 f"{sum(res['types'].values())} points, {len(res['types'])} types, clients {sorted(res['clients'])}{note}", res)
+    note = f"; missing (allowed): {sorted(set(missing) & allow_missing)}" if set(missing) & allow_missing else ""
+    leg = f"; legacy {legacy}: {sum(res['legacy']['types'].values())} points" if legacy else ""
+    return write(run, not probs, "; ".join(probs[:5]) or
+                 f"run {tag}: {sum(res['types'].values())} points, {len(res['types'])} types, writers "
+                 f"{sorted(res['clients'])}, tags ok, report timestamps paired{leg}{note}", res)
 
 
 def main(argv):
