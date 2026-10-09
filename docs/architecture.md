@@ -74,8 +74,11 @@ dataloaders (`task.build_dataloaders`), model (`task.build_model`), FSDP wrap, o
 subclasses, so they serialise like the containers they replace.
 
 Behaviour kept from the original `train.py` on purpose (candidates for later tasks, not changed here):
-on a single process (no `torchrun`) the loss is not divided by the accumulation steps and the model is
-called with the GPT-2 signature only.
+on a single process (no `torchrun`) the loss is not divided by the accumulation steps.
+
+Changed in P2 (declared fix, from vis-main-compression 3f1eae7): on a single process the model was called with
+the GPT-2 signature only, so LLaMA could not train without `torchrun`; the single-process path now dispatches on
+the model type like the `torchrun` path (GPT-2 unchanged).
 
 Changed in T1.4 (declared fixes of baseline defects):
 - the exporter gets the step loss as a Python float on both paths (`float(lossf)`); before, a single-process
