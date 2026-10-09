@@ -516,6 +516,24 @@ Other sources of nondeterminism on `main`, and how the harness handles them:
 | `squad_full` | `scripts/dev/equiv/prepare_squad_subset_ft.py <dir> 87599 10570` (all of SQuAD v1.1, tokenised like `client/data/squad/prepare.py`), `validation/p3/data/squad_full` | E8 |
 | `squad_subset` | `scripts/dev/equiv/prepare_squad_subset.py --root <repo>` from the cached `datasets--squad` (2000 train / 200 val, seed 4096) | P3 (Q8, E8) |
 
+## CI (GitHub Actions)
+
+`.github/workflows/ci.yml` runs on every push and pull request, two jobs of at most ten minutes each on a hosted
+runner without a GPU. Every step is a script under `scripts/ci/` and runs the same way locally.
+
+| Job | Step | Script |
+|---|---|---|
+| `checks` | `bash -n` on every tracked `*.sh` and every tracked file with a bash/sh shebang | `scripts/ci/check_scripts.sh` |
+| `checks` | history hygiene scan over all fetched refs (`fetch-depth: 0`) | `scripts/ci/repo_hygiene.sh` |
+| `checks` | gRPC stubs: install the grpcio-tools version the committed stubs name (`GRPC_GENERATED_VERSION`, today 1.66.0 with protobuf 5.27.2 headers), regenerate into a temporary directory with the command of `compile_grpc.sh`, diff | `scripts/ci/proto_stubs.sh` |
+| `q1c-cpu` | torch 2.5.1+cpu and `scripts/ci/requirements-cpu.txt`; prepare shakespeare_char and check its hashes; run Q1c (`--scenario-dir scripts/ci/scenarios --ref .`) with a pass-through `bin/heavy` under a private harness root; compare with `tests/golden/Q1c` under the `cpu` profile with `--no-state` | `scripts/ci/q1c_cpu.sh` |
+
+`scripts/ci/scenarios/Q1c.sh` is Q1c (3 rounds of 5 big steps, 59 steps) plus pinned CPU numerics, so that a
+golden recorded on an AVX-512 host reproduces on an AVX2-only runner: two threads, `ATEN_CPU_CAPABILITY=avx2`,
+`MKL_CBWR=AVX2`, `ONEDNN_MAX_CPU_ISA=AVX2`. The golden (`tests/golden/Q1c`, its README holds the provenance) keeps
+the traces, `meta.json` and `summary.md`, not the checkpoints. The step losses, evaluations, syncs, PS rounds,
+parameter samples, first batch and checkpoint names are compared exactly.
+
 ## Other tools
 
 - `scripts/ci/repo_hygiene.sh [-C repo] [--allow regex]`: blobs over 1 MB outside `images/` and paths
