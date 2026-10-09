@@ -1,0 +1,104 @@
+{
+ "init": {
+  "from_ps0": false,
+  "init_sends": [],
+  "received_initial": true,
+  "recv_mb": [
+   12.54
+  ],
+  "sent_mb": []
+ },
+ "outdated": [],
+ "ps": 0,
+ "restored": [],
+ "rounds": [
+  {
+   "aggregated_workers": 1,
+   "allreduce_s": null,
+   "allreduced": false,
+   "big_steps": 5,
+   "grads": [
+    {
+     "big_steps": 5,
+     "of": 1,
+     "version": 0
+    }
+   ],
+   "mode": "local",
+   "recv_mb": [
+    12.53
+   ],
+   "recv_s": [
+    0.05
+   ],
+   "round": 1,
+   "sent_mb": [
+    12.53
+   ],
+   "version": 1,
+   "versions_sent": [
+    1
+   ]
+  },
+  {
+   "aggregated_workers": 1,
+   "allreduce_s": null,
+   "allreduced": false,
+   "big_steps": 5,
+   "grads": [
+    {
+     "big_steps": 5,
+     "of": 1,
+     "version": 1
+    }
+   ],
+   "mode": "local",
+   "recv_mb": [
+    12.53
+   ],
+   "recv_s": [
+    0.04
+   ],
+   "round": 2,
+   "sent_mb": [
+    12.53
+   ],
+   "version": 2,
+   "versions_sent": [
+    2
+   ]
+  },
+  {
+   "aggregated_workers": 1,
+   "allreduce_s": null,
+   "allreduced": false,
+   "big_steps": 5,
+   "grads": [
+    {
+     "big_steps": 5,
+     "of": 1,
+     "version": 2
+    }
+   ],
+   "mode": "local",
+   "recv_mb": [
+    12.53
+   ],
+   "recv_s": [
+    0.04
+   ],
+   "round": 3,
+   "sent_mb": [
+    12.53
+   ],
+   "version": 3,
+   "versions_sent": [
+    3
+   ]
+  }
+ ],
+ "totals": {
+  "recv_mb": 50.14,
+  "sent_mb": 37.6
+ }
+}
