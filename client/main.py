@@ -604,12 +604,16 @@ def main():
             dt = t1 - t0
             t0 = t1
             if (iter_num + 1) % config.log_interval == 0:
-                # get loss as float on both paths (the telemetry exporter accepts only int/float).
-                # note: this is a CPU-GPU sync point
-                lossf = loss.item()
                 if dist_training:
+                    # get loss as float. note: this is a CPU-GPU sync point
                     # scale up to undo the division above, approximating the true total loss (exact would have been a sum)
+                    lossf = loss.item()
                     lossf *= config.gradient_accumulation_steps
+                else:
+                    # Keep the loss tensor (it formats like its .item()): converting here frees it one step
+                    # earlier and shifts the CUDA caching allocator's reserved memory in the step line.
+                    # The exporter gets a float below.
+                    lossf = loss
             if (iter_num + 1) % config.log_interval == 0 and master_process:
                 # Capture the max GPU memory usage (zeros without a visible GPU)
                 reserved_memory, allocated_memory, peak_allocated, max_reserved = cuda_memory_mb()
@@ -650,7 +654,7 @@ def main():
                 )
 
             if master_process and fstats:
-                fstats.loss_train = lossf
+                fstats.loss_train = float(lossf)  # the exporter accepts only int/float (a tensor was dropped)
                 fstats.mem_curr = allocated_memory
                 fstats.mem_peak = peak_allocated
                 fstats.mem_resv = reserved_memory
