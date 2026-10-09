@@ -8,7 +8,7 @@ from influxdb_client import InfluxDBClient, Point, WritePrecision
 from influxdb_client.client.write_api import SYNCHRONOUS
 
 class FluxdbExporter:
-    def __init__(self):
+    def __init__(self, measurement: str = "pretraining"):
         # secrets
         self.url = os.getenv("VIS_INFLUX_URL") # e.g., "http://192.168.1.101:8086"
         self.org = os.getenv("VIS_INFLUX_ORG") # e.g., "aiedge"
@@ -34,7 +34,7 @@ class FluxdbExporter:
         # InfluxDB client and write API
         self.client = InfluxDBClient(url=self.url, token=self.token)
         self.write_api = self.client.write_api(write_options=SYNCHRONOUS)
-        self._measurement = "pretraining"
+        self._measurement = measurement     # InfluxDB measurement name, from the task (task.measurement)
         self._client_tag_prefix = "Worker "
         self._should_print_logs = False # if enabled, print logs
 
