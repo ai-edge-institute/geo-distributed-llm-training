@@ -32,7 +32,7 @@ from client.utils.training_utils import get_lr, setup_distributed_training
 
 from client.utils.config import TrainingConfig, RANDOM_SEED, ModelTypeEnum, TaskTypeEnum, resolve_run_paths
 
-from client.utils.metric_utils import FluxdbExporter
+from client.utils.telemetry import TelemetryExporter
 
 from client.sync_manager import SyncManager
 from client.tasks.base_task import BaseTask
@@ -71,7 +71,7 @@ def create_gpu_logger(config: TrainingConfig, dist_local_rank):
     logger.addHandler(file_handler)
     return logger
 
-def log_gpu_utilization(logger, fstats: FluxdbExporter | None, device_index, interval_sec: float = 1.0):
+def log_gpu_utilization(logger, fstats: TelemetryExporter | None, device_index, interval_sec: float = 1.0):
     while True:
         try:
             gpu_utilization = torch.cuda.utilization(device_index)
@@ -123,14 +123,14 @@ class ProgramArguments(BaseSettings):
     rpc_master_port: int = Field(default=4242, description="Port of the RPC master node (the parameter server).")
     rpc_num_workers: int = Field(default=1, description="Number of workers for training, excluding the parameter server.")
     rpc_worker_rank: int = Field(..., description="Global RPC worker rank relative to the rpc parameter server. All FSDP workers share the same rpc worker rank. The rank should be an integer between 0 and num_workers-1.")
-    stats_upload_rank: Optional[int] = Field(None, description="Client id of the telemetry (tag client=\"Worker N\") with --enable_stats_upload. Default: --rpc_worker_rank. Set it when several parameter servers number their clients from 0, so that the sites stay apart.")
+    stats_upload_rank: Optional[int] = Field(None, description="Client id of the telemetry (tag rank, and client=\"Worker N\" of the v1 measurement) with --enable_stats_upload. Default: --rpc_worker_rank. Set it when several parameter servers number their clients from 0, so that the sites stay apart.")
     restore_from_failure: bool = Field(default=False, description="Attempt to restore the model from the latest state on the parameter server.")
     use_low_precision: bool = Field(default=False, description="Use low precision (BF16) for gradient and parameter communication.")
     payload_compression: Literal["off", "quant", "quant_huffman"] = Field(default="off", description="Compression of the per-round payloads (gradients out, parameters in); the parameter server must use the same setting. off (default): torch.save payloads; quant: min-max quantisation (--quantization_mode); quant_huffman: quantisation + Huffman coding. Not with --use_low_precision.")
     quantization_mode: Literal["minmax_uint8", "minmax_uint16"] = Field(default="minmax_uint16", description="Quantisation of --payload_compression quant / quant_huffman: minmax_uint8 or minmax_uint16 (default).")
     save_on_sync: bool = Field(default=False, description="Save a checkpoint at every global synchronization.")
     disable_opentele: bool = Field(default=True, action="store_false", description="Deprecated. This argument is retained for backward compatibility only and currently has no effect. Metrics reporting is disabled by default. To enable it, use `enable_stats_upload` instead.")
-    enable_stats_upload: bool = Field(default=False, action="store_true", description="Enable metrics reporting to the visualization server.")
+    enable_stats_upload: bool = Field(default=False, action="store_true", description="Enable metrics reporting to the visualization server (telemetry contract v2, docs/telemetry.md): InfluxDB from VIS_INFLUX_URL/ORG/TOKEN/BUCKET, run tag = the run name (--run_name), site tag = GDLT_SITE (default the hostname).")
     sync_mode: str = Field("async", description="Synchronization mode: 'async' (time-based) or 'sync' (step-based)")
     sync_interval: int = Field(60, description="Synchronization interval only applicable to 'sync' mode: big steps for 'sync'")
     max_sync_rounds: int = Field(-1, description="Maximum number of synchronization rounds before termination (-1 for unlimited)")
@@ -216,10 +216,16 @@ def main():
     if args.disable_opentele:
         logger.warning("`disable_opentele` is deprecated. This argument is retained for backward compatibility only and currently has no effect. Metrics reporting is disabled by default. To enable it, use `enable_stats_upload` instead.")
 
-    fstats: FluxdbExporter | None = None
+    fstats: TelemetryExporter | None = None
     if args.enable_stats_upload:
-        fstats = FluxdbExporter(measurement=task.measurement)
-        fstats.this_client_id = args.rpc_worker_rank if args.stats_upload_rank is None else args.stats_upload_rank
+        method = getattr(task, "method", None)
+        fstats = TelemetryExporter(
+            measurement=task.measurement,   # v1 measurement, written only with VIS_LEGACY_MEASUREMENT=1
+            run=config.run_name,
+            task=config.task_type.value,
+            method=getattr(method, "value", method) or "none",
+            rank=args.rpc_worker_rank if args.stats_upload_rank is None else args.stats_upload_rank,
+        )
         fstats.epoch_tot = config.num_epochs
     
     # Start GPU utilization logging thread on each process
@@ -483,9 +489,9 @@ def main():
                     # current validation loss
                     if fstats:
                         fstats.loss_eval = val_loss.item()
-                        fstats.f1_val = eval_results.get("f1")
-                        fstats.em_val = eval_results.get("exact_match")
-                        fstats.report()
+                        fstats.eval_f1 = eval_results.get("f1")
+                        fstats.eval_em = eval_results.get("exact_match")
+                        fstats.report(evaluated=True)
 
                 is_best = val_loss < best_val_loss
                 if is_best or config.always_save_checkpoint:
@@ -683,7 +689,10 @@ def main():
                     f"| max reserved memory {max_reserved:.2f} MB"
                 )
 
-            if master_process and fstats:
+            if log_now and master_process and fstats:
+                # Only on logged iterations: the loss and the memory figures exist only there (before, the
+                # exporter reported every iteration with the last logged values, and failed on iteration 0
+                # when log_interval > 1 left them undefined)
                 fstats.loss_train = float(lossf)  # the exporter accepts only int/float (a tensor was dropped)
                 fstats.mem_curr = allocated_memory
                 fstats.mem_peak = peak_allocated
@@ -703,8 +712,8 @@ def main():
     if master_process:
         parameter_client.close()
     
-    # Close FluxDB client
-    if master_process and fstats:
+    # Flush the telemetry queue and stop its writer thread (every process that created an exporter)
+    if fstats:
         fstats.close()
 
     # Sleep to make sure all metrics are exported and GPU logging thread has time to finish.

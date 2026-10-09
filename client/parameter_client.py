@@ -27,6 +27,10 @@ class ParameterClient:
             raise ValueError("--payload_compression quantises float32 payloads; it cannot be combined with --use_low_precision")
         self.last_send_stats = None     # CompressionStats of the last send_gradients (None when off)
         self.last_receive_stats = None  # CompressionStats of the last get_updated_parameters (None when off)
+        # Wall-clock marks (time.time()) of the last round trip, for the telemetry timing phases:
+        # send_start (before serialisation), send_end (upload RPC returned), first_chunk (first byte of the
+        # update), recv_end (update parsed and acknowledged)
+        self.last_timing = {}
 
         self.total_data_sent = 0
         self.total_data_received = 0
@@ -73,6 +77,7 @@ class ParameterClient:
         return buffer, buffer.getvalue()
 
     def send_gradients(self, grads, big_steps, model_version, names=None):
+        self.last_timing = {"send_start": time.time()}
         if self.tracer:
             with self.tracer.start_as_current_span("serialize_local_model_to_buffer"):
                 buffer, serialized_grads = self._serialize_gradients(grads, big_steps, model_version, names)
@@ -104,6 +109,7 @@ class ParameterClient:
                         raise Exception(f"Failed to send gradients after {MAX_RETRY_ATTEMPTS} attempts: {e}")
                     print(f"Attempt {attempt + 1} failed. Retrying...")
                     time.sleep(5)  # Wait for 5 second before retrying
+        self.last_timing["send_end"] = time.time()
         
         data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
         self.total_data_sent += data_size
@@ -132,6 +138,7 @@ class ParameterClient:
                     with self.tracer.start_as_current_span("receive_model_bytes"):
                         buffer = io.BytesIO()
                         for response in self.stub.SendUpdatedParameters(parameter_server_pb2.EmptyRequest()):
+                            self.last_timing.setdefault("first_chunk", time.time())
                             buffer.write(response.parameter_chunk)
                     
                     with self.tracer.start_as_current_span("deserialize_buffer_to_local_model"):
@@ -145,11 +152,13 @@ class ParameterClient:
                         self.stub.NotifyParametersReceived(parameter_server_pb2.EmptyRequest())
                         
                         updated_params, version = self._unpack_parameters(data)
+                        self.last_timing["recv_end"] = time.time()
                         
                         return updated_params, version, data_size
                 else:
                     buffer = io.BytesIO()
                     for response in self.stub.SendUpdatedParameters(parameter_server_pb2.EmptyRequest()):
+                        self.last_timing.setdefault("first_chunk", time.time())
                         buffer.write(response.parameter_chunk)
                     
                     buffer.seek(0)
@@ -162,6 +171,7 @@ class ParameterClient:
                     self.stub.NotifyParametersReceived(parameter_server_pb2.EmptyRequest())
                     
                     updated_params, version = self._unpack_parameters(data)
+                    self.last_timing["recv_end"] = time.time()
                     
                     return updated_params, version, data_size
             except grpc.RpcError as e:
@@ -173,6 +183,7 @@ class ParameterClient:
     def send_ravan_state(self, ravan_state, big_steps, version):
         """Send a RAVAN state (the products s_i * R_i of the trainable R parameters) to the finetuning PS
         (``ReceiveRavanState``); returns the payload size in MB."""
+        self.last_timing = {"send_start": time.time()}
         buffer = io.BytesIO()
         torch.save({
             'ravan_state': {k: v.to(self.dtype) for k, v in ravan_state.items()},
@@ -194,6 +205,7 @@ class ParameterClient:
                     raise Exception(f"Failed to send the RAVAN state after {MAX_RETRY_ATTEMPTS} attempts: {e}")
                 print(f"Attempt {attempt + 1} failed. Retrying...")
                 time.sleep(5)  # Wait for 5 second before retrying
+        self.last_timing["send_end"] = time.time()
 
         data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
         self.total_data_sent += data_size
@@ -206,6 +218,7 @@ class ParameterClient:
             try:
                 buffer = io.BytesIO()
                 for response in self.stub.SendRavanUpdate(parameter_server_pb2.EmptyRequest()):
+                    self.last_timing.setdefault("first_chunk", time.time())
                     buffer.write(response.payload)
 
                 buffer.seek(0)
@@ -216,6 +229,7 @@ class ParameterClient:
 
                 # Notify the server that the update was received successfully
                 self.stub.NotifyParametersReceived(parameter_server_pb2.EmptyRequest())
+                self.last_timing["recv_end"] = time.time()
 
                 return data['ravan_state'], data['version'], data_size
             except grpc.RpcError as e:

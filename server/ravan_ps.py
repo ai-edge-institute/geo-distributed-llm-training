@@ -81,8 +81,9 @@ class RavanParameterServer(ParameterServer):
     """
 
     def __init__(self, num_workers, sync_interval, log_folder, use_low_precision=False,
-                 sync_mode="async", sync_wait_timeout=600.0, adaptation=None):
+                 sync_mode="async", sync_wait_timeout=600.0, adaptation=None, telemetry=None):
         self.rpc_num_workers = num_workers
+        self.telemetry = telemetry   # client.utils.telemetry.PSRoundStats (--enable_stats_upload) or None
         self.sync_interval = sync_interval
         self.setup_logger(log_folder)
         # 'async': clients poll CheckSyncStatus (time-based, unchanged behaviour).
@@ -181,6 +182,8 @@ class RavanParameterServer(ParameterServer):
                     )
                 self.gradient_versions.append(data['model_version'])
                 self.total_data_received += size_mb
+                if self.telemetry is not None:
+                    self.telemetry.received(round(size_mb * 1024 * 1024))
 
                 self.logger.info(
                     f"Received gradients ({size_mb:.2f}MB) - "
@@ -213,8 +216,11 @@ class RavanParameterServer(ParameterServer):
                     'version': self.model_version
                 }
 
+            sent = 0
             for chunk in self._serialize_and_chunk_data(data):
+                sent += len(chunk)
                 yield parameter_server_pb2.ParameterResponse(parameter_chunk=chunk)
+            self._telemetry_sent(sent)
 
         except Exception as e:
             self.logger.error(f"Error sending parameters: {e}")
@@ -230,6 +236,8 @@ class RavanParameterServer(ParameterServer):
         # Average the pseudo-gradients (global - local) of every parameter over the
         # workers that sent it and apply them with SGD, lr 1.0, as the pretraining PS
         # does: the new global value is the mean of the workers' local values.
+        if self.telemetry is not None:
+            self.telemetry.aggregated(len(self.accumulated_gradients))
         names = []
         for grads in self.accumulated_gradients:
             names.extend(n for n in grads if n not in names)
@@ -271,6 +279,8 @@ class RavanParameterServer(ParameterServer):
                 self.accumulated_ravan_states.append(data['ravan_state'])
                 self.ravan_versions.append(data['version'])
                 self.total_data_received += size_mb
+                if self.telemetry is not None:
+                    self.telemetry.received(round(size_mb * 1024 * 1024))
 
                 self.logger.info(
                     f"Received RAVAN state ({size_mb:.2f}MB) with {len(data['ravan_state'])} parameters - "
@@ -317,8 +327,11 @@ class RavanParameterServer(ParameterServer):
                     f"version: {self.model_version}"
                 )
 
+            sent = 0
             for chunk in self._serialize_and_chunk_data(data):
+                sent += len(chunk)
                 yield parameter_server_pb2.RavanUpdateResponse(payload=chunk)
+            self._telemetry_sent(sent)
 
         except Exception as e:
             self.logger.error(f"Error sending RAVAN update: {e}")
@@ -335,6 +348,8 @@ class RavanParameterServer(ParameterServer):
         for i, state in enumerate(self.accumulated_ravan_states):
             self.logger.debug(f"Client {i} RAVAN parameters: {len(state)} params")
 
+        if self.telemetry is not None:
+            self.telemetry.aggregated(len(self.accumulated_ravan_states))
         self.global_ravan_state = aggregate_ravan_states(self.accumulated_ravan_states)
 
         if self.global_ravan_state:
@@ -460,8 +475,16 @@ class RavanParameterServer(ParameterServer):
             context.set_code(grpc.StatusCode.INTERNAL)
             context.set_details(str(e))
 
+    def _telemetry_sent(self, nbytes):
+        if self.telemetry is not None:
+            with self.lock:
+                self.telemetry.sent(nbytes)
+
     def NotifyParametersReceived(self, request, context):
         """Acknowledge that parameters were received by client."""
+        if self.telemetry is not None:
+            with self.lock:
+                self.telemetry.notified(self.rpc_num_workers)
         return parameter_server_pb2.EmptyResponse()
 
     def NotifyInitialModelReceived(self, request, context):
@@ -492,12 +515,12 @@ class RavanParameterServer(ParameterServer):
 
 
 def serve_finetune(rpc_master_port, rpc_num_workers, sync_interval, log_folder, use_low_precision=False,
-                   sync_mode="async", adaptation=None):
+                   sync_mode="async", adaptation=None, telemetry=None):
     """Start the finetuning PS (``--task_type finetune``) and log its statistics every minute."""
     # The sync-mode waits block in handler threads: keep more threads than clients
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=10))
     parameter_server = RavanParameterServer(rpc_num_workers, sync_interval, log_folder, use_low_precision,
-                                            sync_mode=sync_mode, adaptation=adaptation)
+                                            sync_mode=sync_mode, adaptation=adaptation, telemetry=telemetry)
     parameter_server_pb2_grpc.add_ParameterServerServicer_to_server(parameter_server, server)
 
     listen_addr = f'[::]:{rpc_master_port}'
@@ -519,3 +542,6 @@ def serve_finetune(rpc_master_port, rpc_num_workers, sync_interval, log_folder, 
     except KeyboardInterrupt:
         logger.info("Shutting down parameter server...")
         server.stop(0)
+    finally:
+        if telemetry is not None:
+            telemetry.close()
