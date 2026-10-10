@@ -473,10 +473,25 @@ Telemetry on (contract v2, `docs/telemetry.md`):
 | E8aT = E8a + telemetry (`p5_e8a_lora_qa_2site_20261009`) | `golden/refactor-phase2-af3367d/E8a`, gpu | 25/25 rows, max \|Δ\| 0 | pass: 5096 points, 29 types incl. `eval_f1`, `eval_em` |
 | E7T = E7 + telemetry (`p5_e7_comp_1site_20261009`) | `golden/phase2-done/E7`, fsdp | 14/14, losses \|Δ\| 0, state 3.57e-07 | pass: 2507 points, 33 types incl. compression (client) and PS `comp_ratio` |
 | E8cT = E8c + telemetry (`p5_e8c_hybrid_qa_2site_20261009`) | `golden/refactor-phase2-af3367d/E8c`, gpu | 25/25 rows, max \|Δ\| 0 | pass: 5115 points, 33 types incl. the hybrid LoRA types |
+| E8bT = E8b + telemetry (`p5_e8b_ravan_qa_2site_20261010`, rerun 2026-10-10 after the driver incident; ref e55dd34, cards 0,1) | `golden/refactor-phase2-af3367d/E8b`, gpu | 25/25 rows, max \|Δ\| 0; check row differs by design | pass: 5265 points, 29 types; the RAVAN PS (`ReceiveRavanState`/`SendRavanUpdate`) wrote `aggregated_workers`, `bytes_in`, `bytes_out`, `round`, `allreduce_ms` |
 
 Dashboard checks of the four runs (`make check PROJECT=backbone`, demo and ops): all queries return data (demo 26/26 each; ops 38/38, 41/41, 45/45, 45/45). E8aT, E7T and E8cT are scenario files outside the repository (`validation/p5/code/scenarios/`, run with
 `--scenario-dir`; they source E8a/E7/E8c and `_telemetry.sh`). Dashboard checks (`make check PROJECT=backbone`) and
 screenshots: `validation/p5/code/REPORT.md`.
+
+### P6 release gate (2026-10-10): `main` @ `0289e8f` (tag `phase5-done`)
+
+E1, E4, E8a at the final `main` tip against the P4 goldens (`golden/refactor-merged`), `--ref 0289e8f`, harness of the same
+sha, seed 4096, cards from one `bin/gpu_idle 3` window (0,1,2; two-card runs on 0,1), nvidia-smi and a torch CUDA probe per
+card before every launch, every run through `bin/heavy`, E tier `state_stats.json` only. Candidates
+`validation/candidate/main/0289e8f/`; record `validation/p6/GATE.md`, comparator tables `validation/p6/gate/cmp_<run>.md`.
+Duration: meta.json start to end. All runs exit 0; all comparisons pass.
+
+| Run | Profile | Golden (ref) | Cards | Duration s | Comparator | Scenario check | Result |
+|---|---|---|---|---|---|---|---|
+| E4 | fedavg | `refactor-merged/E4` | 0,1,2 (no fallback) | 308 | 36/36 (step loss max \|Δ\| 0.0937, state 7.47e-04) | - | pass |
+| E1 | fsdp | `refactor-merged/E1` | 0,1 | 96 | 13/13 (state 2.61e-07) | - | pass |
+| E8a | gpu | `refactor-merged/E8a` | 0,1 | 139 | 26/26, max \|Δ\| 0 | 2 syncs per client, val f1/em | pass |
 
 ## Seed overlay and nondeterminism
 
