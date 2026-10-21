@@ -502,7 +502,11 @@ def parse_arguments():
     parser = argparse.ArgumentParser(description="Parameter Server")
     parser.add_argument('--rpc_master_port', type=int, default=4242, help='Port of the RPC master node (the parameter server).')
     parser.add_argument('--rpc_num_workers', type=int, default=1, help='Number of workers for training, excluding the parameter server.')
-    parser.add_argument('--sync_interval', type=int, default=60, help='Synchronization interval in seconds.')
+    parser.add_argument('--sync_seconds', '--sync_interval', dest='sync_interval', type=int, default=60, metavar='SECONDS',
+                        help="Wall-clock seconds between synchronizations of clients in --sync_mode async (default 60; the "
+                             "paper's interval T): CheckSyncStatus answers yes once this much time has passed since the last "
+                             "sync. Clients in --sync_mode sync count big steps instead (client --sync_steps) and do not use "
+                             "it. --sync_interval is the old name of this option and still works.")
     parser.add_argument('--log_folder', type=str, default='runs_ps', help='Parent folder of the PS logs; the log goes to <log_folder>/<rpc_master_port>/parameter_server.log.')
     parser.add_argument('--use_low_precision', action='store_true', help='Use low precision (BF16) for gradient and parameter communication.')
     parser.add_argument('--payload_compression', choices=list(PAYLOAD_COMPRESSION_MODES), default='off',
@@ -524,7 +528,7 @@ def parse_arguments():
     # Finetuning PS arguments (--task_type finetune only)
     parser.add_argument('--sync_mode', type=str, choices=['async', 'sync'], default=None,
                         help="Finetuning PS only (default async): 'async' = clients poll CheckSyncStatus (time-based, "
-                             "--sync_interval seconds); 'sync' = clients sync every N big steps (client --sync_mode sync) "
+                             "--sync_seconds); 'sync' = clients sync every N big steps (client --sync_mode sync --sync_steps N) "
                              "and the PS answers an update request only after the round is aggregated.")
     parser.add_argument('--adaptation', type=str, choices=['lora', 'ravan', 'hybrid_lora'], default=None,
                         help='Finetuning PS only, informational: the adapter of the clients (logged). The finetuning PS '

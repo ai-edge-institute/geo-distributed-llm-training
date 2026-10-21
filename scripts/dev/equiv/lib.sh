@@ -10,7 +10,7 @@
 : "${GDLT_PY:=/local/scratch/william/env/conda_envs/conda/envs/e2e_main/bin/python}"
 : "${GDLT_HF_HOME:=/research/nfs_liu_1736/william/hf_cache}"
 # Prepared data (linked into ref worktrees, never copied)
-: "${GDLT_DATA_SHAKESPEARE:=$GDLT_P/worktrees/p0-harness/client/data/shakespeare_char}"
+: "${GDLT_DATA_SHAKESPEARE:=$GDLT_P/validation/data/shakespeare_char}"
 : "${GDLT_DATA_OWT_LLAMA:=/research/nfs_liu_1736/william/e2e3a_main/client/data/openwebtext_llama}"
 : "${GDLT_DATA_OWT_GPT:=/research/nfs_liu_1736/william/old/e2e3a_main_ckp202601/client/data/openwebtext_gpt}"
 GDLT_C=$GDLT_P/codebase-main

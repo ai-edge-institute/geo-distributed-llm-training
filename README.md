@@ -1,23 +1,45 @@
 # Geo-distributed LLM training (GDLT)
 
-A backbone for training and finetuning language models across sites that are far apart. Every site runs a
+A backbone for training and finetuning language models across sites that are far apart: the system of the
+position paper "Democratizing LLM Training with the Edge", with its two paradigms, federated pretraining
+(Paradigm 1) and federated fine-tuning (Paradigm 2), on one set of building blocks. Every site runs a
 **client**: a single GPU, or several GPUs of one node under FSDP. Clients train locally and, every few
-optimizer steps (or every few minutes), exchange a pseudo-gradient with a **parameter server** over gRPC. The
-parameter server averages what it receives and sends the new global model back; with two or more parameter
-servers, the servers also average their models among themselves.
+optimizer steps (or every few minutes), exchange a pseudo-gradient (the paper's delta, with the opposite sign)
+with a **parameter server** over gRPC. The parameter server averages what it receives and sends the new global
+model back; with two or more parameter servers, the servers also average their models among themselves.
+[`docs/paper-mapping.md`](docs/paper-mapping.md) maps the paper's sections, Algorithm 1 and protocol steps to
+the code.
 
 What the repository covers:
 
-- pretraining of GPT-2 (the nanoGPT implementation; 124M by default, size set in the YAML) and LLaMA
-  (Llama-3.2-1B, Llama-3.1-8B) on OpenWebText or any token file; FedAvg-style configurations with several clients;
-- parameter-efficient finetuning: LoRA, RAVAN and hybrid LoRA, for text generation and question answering
-  (SQuAD), on GPT-2 or LLaMA ([`docs/finetuning.md`](docs/finetuning.md));
+- Paradigm 1, federated pretraining (`task_type: pretrain`): GPT-2 (the nanoGPT implementation; 124M by
+  default, size set in the YAML) and LLaMA (Llama-3.2-1B, Llama-3.1-8B) on OpenWebText or any token file;
+  FedAvg-style configurations with several clients;
+- Paradigm 2, federated fine-tuning (`task_type: finetune`), parameter-efficient: LoRA (the paper's FedIT),
+  RAVAN and hybrid LoRA, for text generation and question answering (SQuAD), on GPT-2 or LLaMA
+  ([`docs/finetuning.md`](docs/finetuning.md));
 - several parameter servers that all-reduce their models over gloo (pretraining);
 - optional compression of the per-round payloads (min-max quantisation, Huffman coding);
 - fault recovery: a restarted client fetches the latest global model from its parameter server;
 - telemetry to InfluxDB / Grafana;
 - an equivalence harness that runs fixed scenarios against any git ref and compares them with recorded goldens
   ([`docs/validation.md`](docs/validation.md)), and a CPU-only CI.
+
+## Terms
+
+| Term | Meaning |
+|---|---|
+| client (site) | the training processes of one site: one `python -m client.main` process, or one `torchrun` group on one node. The code also calls it a worker: `--rpc_worker_rank` is its index among the `--rpc_num_workers` clients of its parameter server |
+| FSDP rank | one process of a client under `torchrun`. FSDP rank 0 (`master_process` in the code) is the only one that talks to the parameter server |
+| bootstrap client (worker 0) | the client with `--rpc_worker_rank 0` on PS rank 0, the paper's "master client": it uploads the initial model, every other client downloads it |
+| parameter server (PS) | holds the global model, averages the clients' pseudo-gradients; with several, each has a PS rank (`--ps_rank`) |
+| pseudo-gradient | `global - local` per synchronised parameter, the negative of the paper's delta; the PS applies the mean with SGD at learning rate 1, so the new global model is the mean of the local models |
+| big step | one optimizer step after gradient accumulation; the paper's local step |
+| sync round | one upload, aggregation and download |
+| local steps H, interval T | the two synchronisation cadences: client `--sync_steps` (big steps, `--sync_mode sync`) and PS `--sync_seconds` (wall-clock seconds, `--sync_mode async`) |
+
+The full table, with the paper's sections, Algorithm 1 and the protocol steps, is in
+[`docs/paper-mapping.md`](docs/paper-mapping.md).
 
 ## Repository layout
 
@@ -53,7 +75,7 @@ scripts/
   sample/                generation from checkpoints
   dev/equiv/             equivalence harness (run.sh, compare.py, scenarios/)
   ci/                    repository hygiene scan and the CI steps
-docs/                    architecture.md, finetuning.md, telemetry.md, validation.md, colosseum.md
+docs/                    architecture.md, finetuning.md, telemetry.md, validation.md, colosseum.md, paper-mapping.md
 Makefile, sites.env.example   targets of the 2025 multi-site pretraining demo (make help)
 runs/, runs_ps/          run outputs (git-ignored; see "Run directories")
 ```
@@ -89,7 +111,7 @@ One parameter server and one client on one machine; the model is the 1-layer GPT
 ```bash
 python client/data/shakespeare_char/prepare.py        # client/data/shakespeare_char/{train,val}.bin
 
-# parameter server (CPU is enough), one worker
+# parameter server (CPU is enough), one client
 CUDA_VISIBLE_DEVICES= python -m server.parameter_server --rpc_master_port 4242 --rpc_num_workers 1 --sync_interval 60 &
 
 # client: synchronise every 5 optimizer steps, stop after 3 rounds
@@ -109,17 +131,25 @@ the CI runs; `client/config/shakespear_char_cpu.yaml` predates the current confi
 
 | Client flags | Behaviour |
 |---|---|
-| `--sync_mode sync --sync_interval N` | every client synchronises after N optimizer ("big") steps; deterministic, used by every test |
-| `--sync_mode async` (default) | the client asks the parameter server after every big step; the server answers yes once its `--sync_interval` (seconds) has passed |
+| `--sync_mode sync --sync_steps N` | every client synchronises after N optimizer ("big") steps (the paper's local steps H); deterministic, used by every test |
+| `--sync_mode async` (default) | the client asks the parameter server after every big step; the server answers yes once its `--sync_seconds` have passed (the paper's wall-clock interval T) |
 | `--max_sync_rounds M` | stop after M rounds (`-1`, the default, runs until the epochs are done) |
 | `--save_on_sync` | a checkpoint at every synchronisation (`sync-model_version-<v>-iter-<i>-epoch-<e>.pt`) |
 | `--restore_from_failure` | start from the parameter server's latest global model instead of the initial-model exchange |
 
-One synchronisation: the client sends `global - local` for every parameter (the pseudo-gradient), the server
-averages the pseudo-gradients of its workers and applies them with SGD at learning rate 1 (so the new global
-model is the mean of the local models), and every client loads the new global model.
+`--sync_steps` (client) and `--sync_seconds` (parameter server) were both called `--sync_interval`, which
+counted big steps on the client and seconds on the server; the old name still works on both sides, and the
+commands in this README and in `scripts/` still use it.
+
+One synchronisation: the client sends `global - local` for every parameter (the pseudo-gradient, i.e. the
+paper's delta with the opposite sign), the server averages the pseudo-gradients of its clients and applies them
+with SGD at learning rate 1 (so the new global model is the mean of the local models), and every client loads
+the new global model.
 
 ## Pretraining
+
+Paradigm 1 of the paper, federated pretraining: `task_type: pretrain` (the default), every parameter is
+synchronised.
 
 - **GPT-2 124M on OpenWebText**: prepare the tokens with `client/data/openwebtext_gpt/prepare.py` (about 18 GB,
   uint16), then `scripts/ps/run_ps.sh <workers> <sync_interval_s> [port]` and `scripts/pretrain/run_openwebtext.sh
@@ -132,15 +162,16 @@ model is the mean of the local models), and every client loads the new global mo
   `scripts/pretrain/run_fedavg_{0,1,2}.sh` against `scripts/ps/run_ps_fedavg.sh`.
 - **Relaunch after a failure**: `scripts/pretrain/run_relaunch.sh <num_gpus> <ps_host>` (`--restore_from_failure`).
 
-FSDP: `torchrun --standalone --nproc_per_node=<gpus> -m client.main ...`; every rank trains, rank 0 talks to the
-parameter server and broadcasts the result. The YAML key `sharding_strategy` picks the FSDP sharding; bf16 mixed
+FSDP: `torchrun --standalone --nproc_per_node=<gpus> -m client.main ...`; every FSDP rank trains, FSDP rank 0
+talks to the parameter server and broadcasts the result. The YAML key `sharding_strategy` picks the FSDP sharding; bf16 mixed
 precision is used when the GPU supports it.
 
 ## Finetuning
 
-`task_type: finetune` in the YAML selects the finetuning task; the parameter server is started with
-`--task_type finetune`. Adapters: `adaptation: lora | ravan | hybrid_lora`; tasks: `finetune_task:
-text_generation | question_answering`.
+Paradigm 2 of the paper, federated fine-tuning: `task_type: finetune` in the YAML selects the finetuning task;
+the parameter server is started with `--task_type finetune`. Adapters: `adaptation: lora | ravan | hybrid_lora`
+(`lora` is the paper's FedIT); tasks: `finetune_task: text_generation | question_answering`. The paper's
+zeroth-order and FSL-SAGE methods are not on `main` ([`docs/paper-mapping.md`](docs/paper-mapping.md)).
 
 ```bash
 python client/data/squad/prepare.py
@@ -158,8 +189,9 @@ Every YAML key, the synchronised payload of each adapter and the FSDP status are
 
 ## Several parameter servers
 
-Clients are split between parameter servers; every `--ps_sync_interval` rounds the servers average their
-models with an all-reduce over a gloo process group. Pretraining only: with `--task_type finetune` these flags
+Clients are split between parameter servers; PS rank 0 receives the initial model from the bootstrap client
+and passes it to the other servers; every `--ps_sync_interval` rounds the servers average their models with an
+all-reduce over a gloo process group. Pretraining only: with `--task_type finetune` these flags
 are refused.
 
 ```bash
@@ -255,7 +287,7 @@ run directories; `python -m client.main --help`). Frequently used YAML keys:
 
 | Key | Meaning |
 |---|---|
-| `task_type` | `pretrain` (default) or `finetune` |
+| `task_type` | `pretrain` (default; Paradigm 1, federated pretraining) or `finetune` (Paradigm 2, federated fine-tuning) |
 | `dataset` | directory under `client/data/` with `train.bin` / `val.bin` |
 | `batch_size`, `equivalent_batch_size` | micro-batch per process; the gradient accumulation fills up to the equivalent batch |
 | `learning_rate`, `min_lr`, `warmup_iters`, `lr_decay_iters`, `weight_decay`, `beta1`, `beta2`, `grad_clip` | optimizer and schedule (AdamW, cosine decay) |
@@ -279,6 +311,7 @@ one GPU; exit scenarios (E tier) run the real models on up to three GPUs. See
 | File | Content |
 |---|---|
 | [`docs/architecture.md`](docs/architecture.md) | components, data and control flow, protocol, tasks, parameter servers, compression |
+| [`docs/paper-mapping.md`](docs/paper-mapping.md) | the position paper's terms, sections, Algorithm 1 and protocol steps mapped to the code; what the paper describes and `main` does not implement |
 | [`docs/finetuning.md`](docs/finetuning.md) | LoRA, RAVAN, hybrid LoRA: YAML keys, launch, FSDP status |
 | [`docs/telemetry.md`](docs/telemetry.md) | telemetry contract v2: tags, metric types, units, cadence, PS metrics, legacy layout |
 | [`docs/validation.md`](docs/validation.md) | equivalence harness, scenarios, tolerance profiles, goldens, phase-gate records |
