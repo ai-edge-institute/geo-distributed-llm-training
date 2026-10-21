@@ -30,18 +30,26 @@ import torch.distributed.checkpoint.state_dict as dcp_state_dict
 from client.model.gpt2 import CausalSelfAttention, MLP
 from client.utils.IterableTextDataset import IterableTextDataset
 from client.utils.config import ModelTypeEnum
+from client.utils.data_shard import client_shard, log_shard
 from client.utils.fsdp_utils import bfloat_support, MixedPrecisionPolicies
 from client.utils.training_utils import initialize_model
 from client.utils.utils import print_color
 from client.tasks.base_task import BaseTask, Gradients
 
 
-def init_dataloader(config, base_seed, logger, rank, world_size, dataloader_workers=8):
+def init_dataloader(config, base_seed, logger, rank, world_size, dataloader_workers=8,
+                    rpc_worker_rank=0, rpc_num_workers=1):
     # TODO: We can make this more general by allowing different process with diff. batch sizes
     data_dir = os.path.join("client/data", config.dataset)
     train_file_path = os.path.join(data_dir, "train.bin")
     val_file_path = os.path.join(data_dir, "val.bin")
 
+    # Training shard (client/utils/data_shard.py): none = the FSDP rank of this client (torchrun RANK /
+    # WORLD_SIZE, -1 without torchrun: the whole file); client = the global shard across clients and ranks
+    if config.data_shard == "client":
+        train_rank, train_world = client_shard(rpc_worker_rank, rpc_num_workers, rank, world_size)
+    else:
+        train_rank, train_world = rank, world_size
     # Create datasets
     train_dataset = IterableTextDataset(
         train_file_path,
@@ -50,10 +58,14 @@ def init_dataloader(config, base_seed, logger, rank, world_size, dataloader_work
         logger=logger,
         shuffle=True,
         base_seed=base_seed,
-        rank=rank,
-        world_size=world_size,
+        rank=train_rank,
+        world_size=train_world,
         model_name=config.model.name,
     )
+    sharded = train_rank != -1 and train_world != -1
+    log_shard(logger, config.data_shard, train_rank if sharded else 0, train_world if sharded else 1,
+              train_dataset.data_len, "windows",
+              f", window starts [{train_dataset.start_idx}, {train_dataset.start_idx + train_dataset.data_len})")
     val_dataset = IterableTextDataset(
         val_file_path,
         config.model.block_size,
@@ -242,14 +254,17 @@ class PretrainTask(BaseTask):
 
     measurement = "pretraining"
 
-    def __init__(self, *, logger, dist_training, master_process, device):
+    def __init__(self, *, logger, dist_training, master_process, device, rpc_worker_rank=0, rpc_num_workers=1):
         self.logger = logger
         self.dist_training = dist_training
         self.master_process = master_process
         self.device = device
+        self.rpc_worker_rank = rpc_worker_rank   # global shard of data_shard: client
+        self.rpc_num_workers = rpc_num_workers
 
     def build_dataloaders(self, config, rank, world_size, seed):
-        return init_dataloader(config, seed, self.logger, rank, world_size)
+        return init_dataloader(config, seed, self.logger, rank, world_size,
+                               rpc_worker_rank=self.rpc_worker_rank, rpc_num_workers=self.rpc_num_workers)
 
     def build_model(self, config):
         return initialize_model(config.init_from, config.model, out_dir=config.out_dir)

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from pydantic import AliasChoices, BaseModel, Field, PrivateAttr, field_validator, model_validator
 import yaml
-from typing import List, Optional, Union
+from typing import List, Literal, Optional, Union
 from enum import Enum
 import torch
 
@@ -124,6 +124,13 @@ class TrainingConfig(BaseModel):
     wandb_project: str = Field("shakespeare-char", description="Weights & Biases project name")
     wandb_run_name: str = Field("mini-gpt", description="Weights & Biases run name")
     dataset: str = Field("shakespeare_char", description="Dataset name")
+    data_shard: Literal["none", "client"] = Field(
+        "none",
+        description="Split of the training data. none (default): the legacy splits (pretraining: across the FSDP "
+        "ranks of one client only, so the clients read the same file and differ by their shuffle seed; finetuning: "
+        "across the RPC workers only). client: every process owns the global shard rpc_worker_rank * world_size + "
+        "rank of rpc_num_workers * world_size (disjoint across clients and FSDP ranks). Validation data is not affected.",
+    )
     batch_size: int = Field(64, description="Batch size for training")
     equivalent_batch_size: int = Field(480, description="Batch size for the entire system")
     eval_batch_size: int = Field(12, description="Batch size for validation set")

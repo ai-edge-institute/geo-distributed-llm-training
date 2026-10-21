@@ -133,7 +133,8 @@ client/
     config.py             TrainingConfig, ModelConfig, AdaptationConfig, enums, run paths
     training_utils.py     initialize_model, configure_optimizers, get_lr, seed_term, configure_determinism,
                           setup_distributed_training
-    IterableTextDataset.py  memory-mapped token stream split by rank and dataloader worker
+    IterableTextDataset.py  memory-mapped token stream split by shard and dataloader worker
+    data_shard.py         data_shard: none | client (global shard index of a process)
     fsdp_utils.py         bf16 support check, mixed-precision policies
     telemetry.py          TelemetryExporter, PS exporter, InfluxWriter (telemetry contract v2)
     metric_utils.py       FluxdbExporter, alias of TelemetryExporter
@@ -162,9 +163,20 @@ runs_ps/<port>/           parameter-server log (git-ignored)
 ## Data, models, checkpoints
 
 - **Data** (`IterableTextDataset`): `client/data/<dataset>/{train,val}.bin` are packed token ids, read with
-  `np.memmap` (uint16 for GPT-2, uint32 for LLaMA). The stream is split by RPC worker and FSDP rank, then by
-  dataloader worker (8 workers); each worker shuffles its range with a seeded generator; samples are windows of
-  `block_size + 1` tokens split into input and shifted target. Finetuning loaders are in `client/tasks/finetune/data.py`.
+  `np.memmap` (uint16 for GPT-2, uint32 for LLaMA). The training windows are split into contiguous shards by the
+  YAML key `data_shard` (`client/utils/data_shard.py`), then by dataloader worker (8 workers); each worker shuffles
+  its range with a seeded generator; samples are windows of `block_size + 1` tokens split into input and shifted
+  target. Finetuning loaders are in `client/tasks/finetune/data.py`.
+  - `data_shard: none` (default) keeps the two legacy splits: pretraining splits by the FSDP rank of one client only
+    (torchrun `RANK` of `WORLD_SIZE`; a single-process client reads the whole file), so different clients read the
+    same data and differ only by their shuffle seed; finetuning (text generation and QA) splits by RPC worker
+    (`--rpc_worker_rank` of `--rpc_num_workers`) only, so the FSDP ranks of one client read the same data.
+  - `data_shard: client`: both tasks give every process the global shard `rpc_worker_rank * world_size + rank` of
+    `rpc_num_workers * world_size` (a single-process client is rank 0 of world 1), disjoint across clients and FSDP
+    ranks. `--rpc_worker_rank` counts the clients of one parameter server, so with several parameter servers the
+    clients of different PSs get the same shards.
+  - Validation data is not affected by `data_shard` (pretraining: FSDP split; finetuning: RPC split).
+  - Every process logs `data_shard=<mode> shard <g>/<n> (<k> windows|examples, ...)` at start-up.
 - **Models**: `client/model/gpt2.py` (nanoGPT GPT-2; `init_from: gpt2` loads the GPT-2 weights);
   `client/model/llama.py` (Hugging Face `LlamaForCausalLM`; `llama_1b` = Llama-3.2-1B, `llama_8b` = Llama-3.1-8B;
   the model shifts the labels itself). Finetuning adds PEFT LoRA, RAVAN layers and the Hugging Face QA heads.

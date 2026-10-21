@@ -50,6 +50,7 @@ class IterableTextDataset(IterableDataset):
         print(f"Dataset: {self.dataset_description} | Rank {self.rank}: Base seed: {self.base_seed}")
         self.logger.info(f"Dataset: {self.dataset_description} | Rank {self.rank}: Base seed: {self.base_seed}")
 
+        self.start_idx = start_idx   # first window start of this shard in the file (data_shard log line)
         self.data_len = len(self.data) - self.block_size
         print(f"Dataset: {self.dataset_description} | Rank {self.rank}: Data length: {self.data_len} from {start_idx} to {end_idx-1}" if self.rank != -1 else f"Main process: Data length: {self.data_len} from {start_idx} to {end_idx-1}")
         self.logger.info(f"Dataset: {self.dataset_description} | Rank {self.rank}: Data length: {self.data_len} from {start_idx} to {end_idx-1}" if self.rank != -1 else f"Main process: Data length: {self.data_len} from {start_idx} to {end_idx-1}")

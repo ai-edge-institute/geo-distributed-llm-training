@@ -314,6 +314,7 @@ run directories; `python -m client.main --help`). Frequently used YAML keys:
 |---|---|
 | `task_type` | `pretrain` (default; Paradigm 1, federated pretraining) or `finetune` (Paradigm 2, federated fine-tuning) |
 | `dataset` | directory under `client/data/` with `train.bin` / `val.bin` |
+| `data_shard` | `none` (default; legacy: pretraining splits the training data by FSDP rank only, finetuning by client only) or `client` (every process trains on its own shard `rpc_worker_rank * world_size + rank` of `rpc_num_workers * world_size`); validation data is not split by it ([`docs/architecture.md`](docs/architecture.md)) |
 | `batch_size`, `equivalent_batch_size` | micro-batch per process; the gradient accumulation fills up to the equivalent batch |
 | `learning_rate`, `min_lr`, `warmup_iters`, `lr_decay_iters`, `weight_decay`, `beta1`, `beta2`, `grad_clip` | optimizer and schedule (AdamW, cosine decay) |
 | `eval_interval`, `eval_iters`, `log_interval` | evaluation and logging cadence (iterations) |

@@ -237,8 +237,10 @@ class FinetuneTask(BaseTask):
         torch.backends.cuda.enable_flash_sdp(False)
 
     def build_dataloaders(self, config, rank, world_size, seed):
-        # the data is split across the RPC workers (rank / world_size of torchrun are not used)
-        return init_finetune_dataloader(config, seed, self.rpc_worker_rank, self.rpc_num_workers, self.logger)
+        # data_shard none: the data is split across the RPC workers (rank / world_size of torchrun are not
+        # used); client: the global shard across RPC workers and FSDP ranks (client/utils/data_shard.py)
+        return init_finetune_dataloader(config, seed, self.rpc_worker_rank, self.rpc_num_workers, self.logger,
+                                        rank=rank, world_size=world_size)
 
     def build_model(self, config):
         self.config = config

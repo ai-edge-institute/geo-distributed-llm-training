@@ -104,6 +104,8 @@ def create_task(config: TrainingConfig, *, logger, dist_training, master_process
             dist_training=dist_training,
             master_process=master_process,
             device=device,
+            rpc_worker_rank=rpc_worker_rank,
+            rpc_num_workers=rpc_num_workers,
         )
     if config.task_type == TaskTypeEnum.finetune:
         from client.tasks.finetune import FinetuneTask  # PEFT / transformers only when finetuning
