@@ -168,11 +168,17 @@ runs_ps/<port>/           parameter-server log (git-ignored)
 - **Models**: `client/model/gpt2.py` (nanoGPT GPT-2; `init_from: gpt2` loads the GPT-2 weights);
   `client/model/llama.py` (Hugging Face `LlamaForCausalLM`; `llama_1b` = Llama-3.2-1B, `llama_8b` = Llama-3.1-8B;
   the model shifts the labels itself). Finetuning adds PEFT LoRA, RAVAN layers and the Hugging Face QA heads.
-- **Checkpoints** (`CheckpointManager`, `client/utils/utils.py`): under `runs/<run_name>/ckpt/rank<N>/`, `ckpt.pt`
-  (latest, for `init_from: resume`), `best-*.pt` when the validation loss improves, `<iter>-<epoch>-<val_loss>.pt`
-  (at most `max_checkpoints`), and with `--save_on_sync` `sync-model_version-<v>-iter-<i>-epoch-<e>.pt` (at most
-  `max_sync_checkpoints`). A checkpoint holds the model and optimizer state, the model arguments, the iteration,
-  the best validation loss and the config.
+- **Checkpoints** (`CheckpointManager`, `client/utils/utils.py`): under `runs/<run_name>/ckpt/rank<N>/`, at the
+  evaluations `best-<iter>-<epoch>-<val_loss>.pt` when the validation loss improves and, with
+  `always_save_checkpoint`, `<iter>-<epoch>-<val_loss>.pt` otherwise (at most `max_checkpoints` of each), and with
+  `--save_on_sync` `sync-model_version-<v>-iter-<i>-epoch-<e>.pt` (at most `max_sync_checkpoints`). `ckpt.pt` is
+  the latest regular (best or `<iter>-`) checkpoint: a hard link (or a copy) swapped in with `os.replace`, never
+  evicted. A checkpoint holds the model and optimizer state, the model arguments, the iteration, the best
+  validation loss and the config; it is written at the top of iteration `iter_num`, before its forward pass.
+  `init_from: resume` loads `ckpt.pt` (`initialize_model`, finetuning text generation after the adapters are set
+  up) and `main.py` continues with iteration `iter_num`: best validation loss, LR schedule, data position (the
+  first `iter_num` batches are skipped) and the step-based sync schedule follow, the evaluation of that
+  iteration and the version-0 sync checkpoint are not repeated (README, "Run directories").
 
 ## Telemetry
 

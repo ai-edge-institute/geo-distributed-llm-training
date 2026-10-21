@@ -69,7 +69,12 @@ from client.utils.ravan_integration import (
     get_ravan_state_dict,
     load_ravan_state_dict,
 )
-from client.utils.training_utils import configure_optimizers, seed_term
+from client.utils.training_utils import (
+    configure_optimizers,
+    gpt_args_from_checkpoint,
+    resume_checkpoint_path,
+    seed_term,
+)
 from client.utils.utils import print_color
 
 HF_MODEL_IDS = {
@@ -115,20 +120,14 @@ def initialize_finetune_model(config, device):
             gptconf = GPTConfig(**model_args)
             model = GPT(gptconf)
         elif init_from == InitFromEnum.resume:
-            ckpt_path = os.path.join(config.out_dir, 'ckpt.pt')
+            ckpt_path = resume_checkpoint_path(config.out_dir)
             checkpoint = torch.load(ckpt_path, map_location=device, weights_only=False)
-            checkpoint_model_args = checkpoint['model_args']
             # force these config attributes to be equal otherwise we can't even resume training
-            for k in ['n_layer', 'n_head', 'n_embd', 'block_size', 'bias', 'vocab_size']:
-                model_args[k] = checkpoint_model_args[k]
+            model_args = gpt_args_from_checkpoint(checkpoint, model_args)
             gptconf = GPTConfig(**model_args)
             model = GPT(gptconf)
-            state_dict = checkpoint['model']
-            unwanted_prefix = '_orig_mod.'
-            for k, v in list(state_dict.items()):
-                if k.startswith(unwanted_prefix):
-                    state_dict[k[len(unwanted_prefix):]] = state_dict.pop(k)
-            model.load_state_dict(state_dict)
+            # the checkpoint holds the adapted model (LoRA / RAVAN parameter names): FinetuneTask.build_model
+            # loads it after setup_adaptation (load_resumed_state)
         elif init_from in (InitFromEnum.gpt2, InitFromEnum.hf):
             print_color(f"Initializing from OpenAI GPT-2 weights: gpt2", 'yellow')
             override_args = dict(dropout=model_args['dropout'])
@@ -168,6 +167,17 @@ def initialize_finetune_model(config, device):
         return model, None
 
     raise ValueError(f"Unknown finetune_task: {config.finetune_task}")
+
+
+def load_resumed_state(model, checkpoint):
+    """init_from: resume: load the checkpoint's model state (written from the adapted model) into the adapted
+    model built from the same configuration."""
+    state_dict = checkpoint['model']
+    unwanted_prefix = '_orig_mod.'
+    for k, v in list(state_dict.items()):
+        if k.startswith(unwanted_prefix):
+            state_dict[k[len(unwanted_prefix):]] = state_dict.pop(k)
+    model.load_state_dict(state_dict)
 
 
 def resolve_adaptation(config):
@@ -242,6 +252,8 @@ class FinetuneTask(BaseTask):
                 for name, param in list(module.named_parameters(recurse=False)):
                     if name.startswith('lora_scaling_') and param.dim() == 0:
                         setattr(module, name, torch.nn.Parameter(param.data.reshape(1), requires_grad=param.requires_grad))
+        if checkpoint is not None:
+            load_resumed_state(model, checkpoint)
         self.param_info = calculate_adaptation_parameters(model, self.method.value)
         return model, checkpoint
 

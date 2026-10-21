@@ -116,6 +116,7 @@ The tensor-wise state comparison is the precise check.
 ```
 compare.py <golden-dir> <candidate-dir> --profile cpu|gpu|fsdp|fedavg|feature [--md] [--normalise-paths]
            [--rename-map map.json] [--tolerances file] [--no-state] [--scenario-alias CAND=GOLDEN]
+           [--declared-new REGEX]
 ```
 
 One row per check, `--md` for a markdown table (paste it into the PR), exit 1 on any failure:
@@ -129,6 +130,8 @@ file name, so no map is needed from `refactor-phase1-t1.1b-run-dirs` on).
 `--normalise-paths` strips run directories from compared strings.
 `--scenario-alias E6=E4` lets a candidate of a scenario that only adds to another (E6 = E4 + telemetry upload)
 be compared with a golden of the other; the `scenario` row then shows `E6 (as E4)`.
+`--declared-new '^ckpt[.]pt$'` accepts candidate checkpoint files that match the regex and that the golden lacks
+as a declared addition (a passing row lists them): goldens recorded before issue #36 have no `ckpt.pt`.
 Checkpoints are read with a tolerant unpickler, so files written by any ref load from any checkout.
 
 ### Profiles and tolerances (`scripts/dev/equiv/tolerances.json`)
@@ -176,6 +179,7 @@ E-tier state is compared through `state_stats.json`, not element-wise, and the l
 | Q3 | 2 PS (gloo) x 1 client, ps_sync_interval 1, 2 rounds; check: PS states equal | 1 | gpu |
 | Q4 | Q2, client 1 killed after round 1 and restored; check: restored == PS, 3 rounds | 1 | gpu |
 | Q1c | Q1 on CPU only (`device: cpu`, no visible card; refs from T1.4 on) | 0 | cpu |
+| Q11 | resume (issue #36): Q1 topology, phase A 2 rounds with `always_save_checkpoint` (checkpoint every 10 iterations, the last at 39) exits, the PS is replaced by a fresh one, phase B (`client0-r1`, same run directory) starts with `init_from: resume` and runs 2 rounds; check `checks.py resume`: resumed at phase A's latest checkpoint, first step = that iteration, no repeated eval, syncs on phase A's schedule, `ckpt.pt` == the latest named checkpoint | 1 | gpu |
 | Q5 | Q2 + `--enable_stats_upload` on clients and PS to the local InfluxDB, bucket `gdlt_refactor_test`; check: telemetry contract v2 (`docs/telemetry.md`): every client and PS type, tags, one timestamp per report (`checks.py telemetry`); settings in `scenarios/_telemetry.sh` | 1 | gpu |
 | Q6 | Q2 with `--payload_compression quant --quantization_mode minmax_uint16` on clients and PS; golden from `golden-commopt` (CommOpt-multi-ps + seed overlay, its boolean flags) | 1 | feature |
 | Q5c | Q5 with `--payload_compression quant --quantization_mode minmax_uint16` and `VIS_LEGACY_MEASUREMENT=1`; check: Q5's plus `comp_time_quant`, `comp_time_encode`, `comp_payload_sz`, `comp_overhead_pct`, `comp_ratio`, `skew_factor` for both clients, PS `comp_ratio`, and the contract-v1 measurement `pretraining` (`checks.py telemetry --require --ps-require --legacy`) | 1 | feature (check only) |

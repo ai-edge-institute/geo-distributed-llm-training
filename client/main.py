@@ -9,6 +9,7 @@ import threading
 from client.utils.utils import (
     print_color,
     CheckpointManager,
+    LATEST_CHECKPOINT,
 )
 
 from client.utils.training_utils import (
@@ -289,6 +290,13 @@ def main():
 
     model, checkpoint = task.build_model(config)
 
+    # init_from: resume - the training position stored in <out_dir>/ckpt.pt, read on every rank before
+    # --restore_from_failure drops the checkpoint on the master process and before it is released below
+    resumed_iter = resumed_best_val_loss = None
+    if checkpoint is not None:
+        resumed_iter = int(checkpoint["iter_num"])
+        resumed_best_val_loss = float(checkpoint["best_val_loss"])
+
     # Synchronize initial model parameters on the master process
     if master_process:
         if args.restore_from_failure:
@@ -375,9 +383,16 @@ def main():
     t0 = time.time()
     iter_num = 0
     best_val_loss = 1e9
-    if checkpoint is not None:
-        iter_num = checkpoint["iter_num"]
-        best_val_loss = checkpoint["best_val_loss"]
+    if resumed_iter is not None:
+        # The checkpoint was written at the top of iteration resumed_iter (after its evaluation, before its
+        # forward pass): training continues with that iteration, the LR schedule with it
+        iter_num = resumed_iter
+        best_val_loss = resumed_best_val_loss
+        resumed_msg = (f"Resumed from {os.path.join(config.out_dir, LATEST_CHECKPOINT)}: iteration {iter_num}, "
+                       f"best_val_loss {best_val_loss:.4f}")
+        if master_process:
+            print_color(resumed_msg, "yellow")
+        logger.info(resumed_msg)
     raw_model = (
         model.module if dist_training else model
     )  # unwrap FSDP wrapper if needed
@@ -398,7 +413,9 @@ def main():
             f"Gradient accumulation steps: {config.gradient_accumulation_steps}"
         )
 
-    if args.save_on_sync and master_process:
+    if args.save_on_sync and master_process and resumed_iter is not None:
+        logger.info("Resumed run: no sync checkpoint of the initial model (the resumed run wrote it)")
+    elif args.save_on_sync and master_process:
         # We save the beginning model state before starting training
         checkpoint = {
             "model": global_sync_model.state_dict(),
@@ -428,12 +445,20 @@ def main():
         fstats=fstats,
         model_version=model_version if master_process else None,
     )
+    if resumed_iter is not None and args.sync_mode == "sync":
+        # keep the step-based sync schedule of the resumed run: the big steps done before resumed_iter count
+        sync_manager.big_steps_since_last_sync = (
+            (iter_num // config.gradient_accumulation_steps) % args.sync_interval
+        )
 
     model.train()
     local_optimizer.zero_grad(set_to_none=True)
     print_color("starting training...", "yellow")
     # Initialize sync round counter for termination
     sync_round_count = 0
+    # resume: replay the data stream up to the restored iteration (same batches, same epoch as without the stop)
+    skip_batches = iter_num
+    first_iter = True
     for epoch in range(config.num_epochs):
         # Terminate training if reached maximum sync rounds
         if args.max_sync_rounds >= 0 and sync_round_count >= args.max_sync_rounds:
@@ -445,9 +470,16 @@ def main():
 
         logger.info(f"epoch {epoch:05d} " f"| num_steps_per_epoch {len(train_loader)} ")
         for batch in train_loader:
+            if skip_batches > 0:
+                skip_batches -= 1
+                continue
             if master_process and fstats:
                 fstats.step_curr = iter_num
-            if iter_num == 0:
+            if first_iter:
+                first_iter = False
+                if resumed_iter is not None:
+                    logger.info(f"Data stream advanced by {resumed_iter} batches to epoch {epoch} "
+                                f"({time.time() - t0:.2f} s since the start of the training loop)")
                 very_first_iter_start_time_ms = (time.time() - t0) * 1000
                 print_color(
                     f"Time to start the very first iteration: {very_first_iter_start_time_ms:.2f}ms",
@@ -478,7 +510,8 @@ def main():
                 fstats.lr_curr = lr
 
             # evaluate the loss on train/val sets and write checkpoints
-            if (iter_num + 1) % config.eval_interval == 0:
+            # (not at the resumed iteration: the resumed run evaluated it and wrote the checkpoint there)
+            if (iter_num + 1) % config.eval_interval == 0 and iter_num != resumed_iter:
                 eval_results = task.evaluate(model, val_loader, config)
                 val_loss = eval_results["val_loss"]
                 if master_process:
@@ -552,7 +585,7 @@ def main():
                                 print(f"saving best checkpoint to {config.out_dir}")
                                 start_time = time.time()
                                 checkpoint_manager.save_checkpoint(
-                                    checkpoint, best_checkpoint_name, is_best=True
+                                    checkpoint, best_checkpoint_name, is_best=True, latest=True
                                 )
                                 end_time = time.time()
                                 logger.info(f"Time taken to save best checkpoint: {end_time - start_time:.2f} seconds")
@@ -560,7 +593,7 @@ def main():
                                 print(f"saving checkpoint to {config.out_dir}")
                                 start_time = time.time()
                                 checkpoint_manager.save_checkpoint(
-                                    checkpoint, curr_epoch, is_best=False
+                                    checkpoint, curr_epoch, is_best=False, latest=True
                                 )
                                 end_time = time.time()
                                 logger.info(f"Time taken to save checkpoint: {end_time - start_time:.2f} seconds")

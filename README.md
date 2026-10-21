@@ -249,7 +249,8 @@ Every client writes its output into one run directory:
 ```
 {runs_root}/{run_name}/
 ├── logs/                     {model}-{local_rank}-{YYYYmmdd-HHMMSS}.log, {model}-gpu_utilization-...log
-├── ckpt/rank{N}/             ckpt.pt, best-*.pt, <iter>-<epoch>-<val_loss>.pt, sync-model_version-*.pt
+├── ckpt/rank{N}/             ckpt.pt, best-<iter>-<epoch>-<val_loss>.pt, <iter>-<epoch>-<val_loss>.pt,
+│                             sync-model_version-<v>-iter-<i>-epoch-<e>.pt (with --save_on_sync)
 └── artifacts/rank{N}/        created empty, reserved for future outputs
 ```
 
@@ -267,10 +268,30 @@ python -m client.main --config client/config/shakespear_char.yaml --run_name_suf
 python -m client.main --config client/config/shakespear_char.yaml --runs_root /tmp/exps ...  # /tmp/exps/shakespear_char/
 ```
 
+Checkpoints (written by the master process at the evaluations, every `eval_interval` iterations from
+iteration `eval_interval - 1` on, skipping iteration 0):
+
+| File | Written | Kept |
+|---|---|---|
+| `best-<iter>-<epoch>-<val_loss>.pt` | when the validation loss improves | the last `max_checkpoints` |
+| `<iter>-<epoch>-<val_loss>.pt` | with `always_save_checkpoint: true`, when it does not improve | the last `max_checkpoints` |
+| `ckpt.pt` | with each of the two above: the latest of them (a hard link to it, or a copy where the file system has no hard links, swapped in atomically) | always, one file |
+| `sync-model_version-<v>-iter-<i>-epoch-<e>.pt` | with `--save_on_sync`: the initial model and after every synchronisation | the last `max_sync_checkpoints` |
+
+Every checkpoint holds `model`, `optimizer`, `model_args`, `iter_num`, `best_val_loss` and `config`. A regular
+checkpoint is written at the top of iteration `iter_num`, after its evaluation and before its forward pass.
+
 Two runs with the same run name share the directory: log files carry the rank and a timestamp, and
 `ckpt.pt` is shared on purpose so that `init_from: resume` finds `{runs_root}/{run_name}/ckpt/rank{N}/ckpt.pt`.
-A resumed run therefore needs the same `run_name` (and `--runs_root`) as the run it resumes. Use
-`--run_name_suffix` for runs that must not share a directory.
+A resumed run therefore needs the same `run_name`, `--runs_root` and `--rpc_worker_rank` as the run it resumes.
+It loads the model and optimizer state, logs `Resumed from <ckpt.pt>: iteration <k>, best_val_loss <v>` and
+continues with iteration `k` (not evaluated again): the learning-rate schedule, the best validation loss, the
+data stream (the first `k` batches are read and skipped, so the epoch follows) and, with `--sync_mode sync`, the
+synchronisation schedule (big steps since the last synchronisation) carry on; it writes no sync checkpoint of
+the initial model. Not restored: the random number generators, the parameter server state (start a fresh PS:
+worker 0 uploads the resumed model as the initial model) and `--max_sync_rounds`, which counts the rounds of
+the resumed process only. Question-answering finetuning refuses `resume`. Use `--run_name_suffix` for runs that
+must not share a directory.
 
 The YAML keys `log_dir` and `model.out_dir` were removed (issue #5): a YAML that still sets them is refused at
 start-up (`removed config key(s) log_dir, model.out_dir ...`); delete both keys and set `run_name` instead
