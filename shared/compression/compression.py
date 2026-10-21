@@ -48,12 +48,20 @@ def skew_factor(quantization_mode, array):
     return skew
 
 
+def raw_tensor_bytes(tensors, dtype):
+    """Uncompressed size of a payload: the tensors' elements at the wire dtype (``numel * element_size``).
+    The denominator of ``CompressionStats.ratio`` on the client and of the PS ``comp_ratio``."""
+    itemsize = torch.empty((), dtype=dtype).element_size()
+    return sum(int(t.numel()) for t in tensors) * itemsize
+
+
 @dataclass
 class CompressionStats:
     """Metrics of one encode (``original_bytes`` > 0) or decode (``original_bytes`` == 0).
 
     Times are seconds; -1.0 where the step does not apply (no Huffman stage, or not measured on this side).
-    ``skew`` is computed with Huffman coding only (as on the branch), else -1.0."""
+    ``skew`` is computed with Huffman coding only (as on the branch), else -1.0. ``original_bytes`` is the raw
+    tensor size of the payload (``raw_tensor_bytes``), not the size of a ``torch.save`` archive."""
 
     mode: str
     quantization_mode: str
@@ -66,7 +74,8 @@ class CompressionStats:
 
     @property
     def ratio(self):
-        """compressed / original payload size (the branch's "Compression Ratio")."""
+        """compressed payload / raw tensor bytes (``numel * element_size`` at the wire dtype); the PS computes
+        its ``comp_ratio`` the same way. Before P7.3 the denominator was the ``torch.save`` payload size."""
         return self.payload_bytes / self.original_bytes if self.original_bytes else -1.0
 
     @property
@@ -148,23 +157,18 @@ class PayloadCodec:
             quantized_vector = data["quantized_vector"]
         return np.array(quantized_vector, dtype=qz.quantized_dtype(self.quantization_mode))
 
-    def _archive(self, stats, original, **fields):
+    def _archive(self, stats, original_bytes, **fields):
         buffer = io.BytesIO()
         np.savez(buffer, **fields)
         stats.payload_bytes = buffer.getbuffer().nbytes
-        stats.original_bytes = original.getbuffer().nbytes
+        stats.original_bytes = original_bytes
         return buffer
 
     # ---- client -> PS: gradients
     def encode_gradients(self, grads, big_steps, model_version, dtype=torch.float32):
         """Returns (BytesIO archive, CompressionStats). ``grads`` is the list of tensors of the sync payload."""
         stats = self._stats()
-        original = io.BytesIO()   # the uncompressed payload, for the ratio
-        torch.save({
-            'grads': [g.to(dtype) for g in grads],
-            'big_steps': big_steps,
-            'model_version': model_version
-        }, original)
+        original = raw_tensor_bytes(grads, dtype)   # the uncompressed size, for the ratio
 
         grads_payload = [g.to(dtype) for g in grads]
         start_time = time.time()
@@ -196,11 +200,7 @@ class PayloadCodec:
     def encode_state(self, state_dict, version, dtype=torch.float32):
         """Returns (BytesIO archive, CompressionStats) for the full model state."""
         stats = self._stats()
-        original = io.BytesIO()   # the uncompressed payload, for the ratio
-        torch.save({
-            'model_state': {k: v.to(dtype) for k, v in state_dict.items()},
-            'version': version
-        }, original)
+        original = raw_tensor_bytes(state_dict.values(), dtype)   # the uncompressed size, for the ratio
 
         start_time = time.time()
         quantized_vector, tensor_shapes, min_val, max_val = qz.quantize_state_dict(self.quantization_mode, state_dict)

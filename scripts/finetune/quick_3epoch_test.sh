@@ -5,10 +5,6 @@ cd "$(dirname "$(readlink -f "$0")")/../.."   # jump to repo root regardless of 
 
 export PYTHONPATH="${PYTHONPATH:-}:$(pwd)"
 
-# CRITICAL: Disable telemetry to prevent hang
-export OTEL_SDK_DISABLED=true
-export OTEL_EXPORTER_OTLP_ENDPOINT=""
-
 RPC_MASTER_ADDR="localhost"
 RPC_MASTER_PORT=4242
 RPC_NUM_WORKERS=1
@@ -71,10 +67,6 @@ set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")/../.."   # jump to repo root regardless of caller's CWD; readlink -f resolves symlinks so PATH-based invocation works too
 
 export PYTHONPATH="${PYTHONPATH:-}:$(pwd)"
-
-# CRITICAL: Disable telemetry to prevent hang
-export OTEL_SDK_DISABLED=true
-export OTEL_EXPORTER_OTLP_ENDPOINT=""
 
 RPC_MASTER_ADDR="localhost"
 RPC_MASTER_PORT=4242

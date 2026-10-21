@@ -31,8 +31,11 @@
                                          --no-ps; every point carries run/site/rank/role/task/method; the
                                          points of one client report share one timestamp (every loss_train,
                                          loss_eval, eval_f1 and compute_time point has a step_curr point of the
-                                         same rank at the same time); --legacy also requires the contract-v1
-                                         points (VIS_LEGACY_MEASUREMENT=1) for every client
+                                         same rank at the same time); contract v2.1: every gpu_util point has
+                                         a `gpu` tag, and no step-report type (loss_train, lr_curr, mem_curr)
+                                         shares a timestamp with an eval or sync report (loss_eval,
+                                         compute_time), i.e. no stale value is resent; --legacy also requires
+                                         the contract-v1 points (VIS_LEGACY_MEASUREMENT=1) for every client
 
 check.json: {"pass": bool, "message": str, "values": {..., "compare": {...}}}; compare.py requires the
 "compare" values of golden and candidate to be equal.
@@ -54,6 +57,10 @@ TIME_DEPENDENT = {"gpu_util"}   # reported by a 1 s polling thread
 V2_CLIENT_TYPES = V1_TYPES + ["bytes_down", "bytes_up", "compute_time", "down_time", "up_time", "wait_time"]
 V2_PS_TYPES = ["aggregated_workers", "allreduce_ms", "bytes_in", "bytes_out", "round"]
 PAIRED_WITH_STEP = ["loss_train", "loss_eval", "eval_f1", "compute_time"]   # same timestamp as a step_curr
+# contract v2.1: types of the step report, and the marker types of the eval and sync reports; a step type at
+# the timestamp of an eval or sync report would be a resent (stale) value
+STEP_ONLY = ["loss_train", "lr_curr", "mem_curr"]
+OTHER_REPORTS = ["loss_eval", "compute_time"]
 TASKS = {"pretrain", "finetune"}
 METHODS = {"none", "lora", "ravan", "hybrid_lora"}
 
@@ -404,7 +411,7 @@ def telemetry(run, argv):
     if tag:
         try:
             tm = _influx("times", "--start", start, "--stop", stop, "--run", tag,
-                         "--types", ",".join(["step_curr"] + PAIRED_WITH_STEP))
+                         "--types", ",".join(sorted(set(["step_curr"] + PAIRED_WITH_STEP + STEP_ONLY + OTHER_REPORTS))))
         except Exception as e:
             tm = {}
             probs.append(f"influx times failed: {e}")
@@ -416,7 +423,18 @@ def telemetry(run, argv):
                 pairing[f"{t}|{rank}"] = [len(pts), lone]
                 if lone:
                     probs.append(f"rank {rank}: {lone}/{len(pts)} {t} points without a step_curr at the same time")
+            other = set().union(*(by_type.get(t, []) for t in OTHER_REPORTS))
+            for t in STEP_ONLY:
+                stale = sum(1 for x in by_type.get(t, []) if x in other)
+                pairing[f"{t}|{rank}|in_eval_or_sync"] = stale
+                if stale:
+                    probs.append(f"rank {rank}: {stale} {t} points resent by an eval or sync report")
     res["pairing"] = pairing
+    # contract v2.1: gpu_util carries the local rank as tag `gpu`
+    gpu_tags = res.get("gpu_tags", {})
+    for who in sorted(k for k in res["clients"] if k.startswith("client:")):
+        if f"gpu_util|{who}" in res["by"] and (not gpu_tags.get(who) or "" in gpu_tags.get(who, [])):
+            probs.append(f"{who}: gpu_util points without a gpu tag ({gpu_tags.get(who)})")
     if legacy:
         try:
             v1 = _influx("count", "--start", start, "--stop", stop, "--measurement", legacy)

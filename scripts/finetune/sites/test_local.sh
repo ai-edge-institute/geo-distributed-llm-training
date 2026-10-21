@@ -4,6 +4,8 @@
 # clients sharing one local GPU, each in its own tmux pane.
 # Settings: scripts/finetune/sites/.env (see .env.example) or the environment;
 # PS_ADDR defaults to localhost here. Lower the sync interval for a livelier demo.
+# Telemetry (GDLT_INFLUX_URL set; VIS_INFLUX_* still read): PS and clients share the run tag GDLT_RUN_NAME
+# (default hybrid_demo); each client keeps its own run directory (<run>_client<r>).
 # Stop it with: tmux kill-session -t "$SESSION_NAME"
 #####################################################################
 cd "$(dirname "$(readlink -f "$0")")/../../.."   # repo root
@@ -20,13 +22,18 @@ PY=${PYTHON:-python}
 CONFIG=${CONFIG:-client/config/question_answering.yaml}
 ADAPTATION_METHOD=${ADAPTATION_METHOD:-hybrid_lora}
 ROOT=$PWD
+GDLT_RUN_NAME=${GDLT_RUN_NAME:-hybrid_demo}
 RUN_CONFIG=${RUN_CONFIG:-runs/hybrid_demo_config.yaml}
 mkdir -p "$(dirname "$RUN_CONFIG")"
-$PY scripts/finetune/make_config.py "$CONFIG" "$RUN_CONFIG" adaptation="$ADAPTATION_METHOD" || exit 1
+$PY scripts/finetune/make_config.py "$CONFIG" "$RUN_CONFIG" adaptation="$ADAPTATION_METHOD" run_name="$GDLT_RUN_NAME" || exit 1
 
-CLIENT_ENV="cd $ROOT && export PYTHONPATH=$ROOT CUDA_VISIBLE_DEVICES=$GPU OMP_NUM_THREADS=${OMP_NUM_THREADS:-4} VIS_INFLUX_URL=${VIS_INFLUX_URL:-} VIS_INFLUX_ORG=${VIS_INFLUX_ORG:-} VIS_INFLUX_TOKEN=${VIS_INFLUX_TOKEN:-} VIS_INFLUX_BUCKET=${VIS_INFLUX_BUCKET:-} VIS_INFLUX_MEASUREMENT=${VIS_INFLUX_MEASUREMENT:-hybrid_lora}"
+# InfluxDB settings for every process (GDLT_INFLUX_*, else the older VIS_INFLUX_* names)
+INFLUX_URL=${GDLT_INFLUX_URL:-${VIS_INFLUX_URL:-}}
+INFLUX_ENV="GDLT_INFLUX_URL=$INFLUX_URL GDLT_INFLUX_ORG=${GDLT_INFLUX_ORG:-${VIS_INFLUX_ORG:-}} GDLT_INFLUX_TOKEN=${GDLT_INFLUX_TOKEN:-${VIS_INFLUX_TOKEN:-}} GDLT_INFLUX_BUCKET=${GDLT_INFLUX_BUCKET:-${VIS_INFLUX_BUCKET:-}}"
+PS_STATS=${INFLUX_URL:+--enable_stats_upload --run_name $GDLT_RUN_NAME}
+CLIENT_ENV="cd $ROOT && export PYTHONPATH=$ROOT CUDA_VISIBLE_DEVICES=$GPU OMP_NUM_THREADS=${OMP_NUM_THREADS:-4} $INFLUX_ENV"
 client_cmd() {
-  echo "$CLIENT_ENV && $PY -m client.main --rpc_master_addr $PS_ADDR --rpc_master_port $PS_PORT --rpc_num_workers $NUM_WORKERS --rpc_worker_rank $1 --config $RUN_CONFIG --run_name hybrid_demo_$1 ${VIS_INFLUX_URL:+--enable_stats_upload} ${EXTRA_ARGS:-}; read -p 'client $1 exited, press Enter'"
+  echo "$CLIENT_ENV && $PY -m client.main --rpc_master_addr $PS_ADDR --rpc_master_port $PS_PORT --rpc_num_workers $NUM_WORKERS --rpc_worker_rank $1 --config $RUN_CONFIG --run_name_suffix client$1 ${INFLUX_URL:+--enable_stats_upload} ${EXTRA_ARGS:-}; read -p 'client $1 exited, press Enter'"
 }
 
 # kill an existing session and start a new one
@@ -37,7 +44,7 @@ fi
 
 # pane 0: the parameter server (CPU)
 tmux new-session -d -s "$SESSION_NAME" \
-  "bash -c 'cd $ROOT && PYTHONPATH=$ROOT CUDA_VISIBLE_DEVICES= $PY -m server.parameter_server --task_type finetune --adaptation $ADAPTATION_METHOD --rpc_master_port $PS_PORT --rpc_num_workers $NUM_WORKERS --sync_interval $SYNC_INTERVAL; read -p \"PS exited, press Enter\"'"
+  "bash -c 'cd $ROOT && export $INFLUX_ENV && PYTHONPATH=$ROOT CUDA_VISIBLE_DEVICES= $PY -m server.parameter_server --task_type finetune --adaptation $ADAPTATION_METHOD --rpc_master_port $PS_PORT --rpc_num_workers $NUM_WORKERS --sync_interval $SYNC_INTERVAL $PS_STATS; read -p \"PS exited, press Enter\"'"
 sleep 3
 
 # panes 1..N: the workers

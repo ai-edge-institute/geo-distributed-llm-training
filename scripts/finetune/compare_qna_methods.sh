@@ -15,7 +15,6 @@ echo "Repo root: $PWD"
 
 # ---- Configuration ----
 export PYTHONPATH="$PWD:${PYTHONPATH:-}"
-export OTEL_SDK_DISABLED=true
 
 # Auto-detect GPU configuration
 if command -v nvidia-smi >/dev/null 2>&1; then

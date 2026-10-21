@@ -16,7 +16,6 @@ python -m client.main \
     --rpc_master_addr localhost \
     --rpc_master_port 60001 \
     --rpc_worker_rank 0 \
-    --disable_opentele \
     --save_on_sync
 
 echo "Client 0 stopped." 

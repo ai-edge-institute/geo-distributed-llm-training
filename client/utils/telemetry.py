@@ -1,13 +1,15 @@
-"""Telemetry contract v2: InfluxDB points of the clients and the parameter server (issue #14, P5).
+"""Telemetry contract v2.1: InfluxDB points of the clients and the parameter server (issue #14, P5; #38, P7.3).
 
 One bucket, one measurement, one field; the metric name is the tag ``type``:
 
-* bucket ``$VIS_INFLUX_BUCKET`` (real runs: ``gdlt_backbone``), measurement ``backbone``, field ``value``;
-* tags on every point: ``run`` (the run name), ``site`` (``$GDLT_SITE``, default the hostname), ``rank``
+* bucket ``$GDLT_INFLUX_BUCKET`` (real runs: ``gdlt_backbone``), measurement ``backbone``, field ``value``;
+* tags on every point: ``run`` (the base run name), ``site`` (``$GDLT_SITE``, default the hostname), ``rank``
   (client rank, or ``ps``), ``role`` (``client`` | ``ps``), ``task`` (``pretrain`` | ``finetune``),
-  ``method`` (``none`` | ``lora`` | ``ravan`` | ``hybrid_lora``), ``type``;
-* all points of one report share one timestamp (the dashboards pivot ``loss_train`` / ``eval_f1`` on
-  ``step_curr`` by timestamp).
+  ``method`` (``none`` | ``lora`` | ``ravan`` | ``hybrid_lora``), ``type``; ``gpu_util`` points also carry
+  ``gpu`` (the local rank of the process that polled it);
+* every report carries only what its event measured (step, eval or sync report; v2.1), and all points of
+  one report share one timestamp (the dashboards pivot ``loss_train`` / ``eval_f1`` on ``step_curr`` by
+  timestamp).
 
 The types, units and cadences are listed in ``docs/telemetry.md`` (and in the visualisation repository's
 ``docs/data-contract-backbone.md``, which the dashboards ``backbone-demo`` / ``backbone-ops`` read).
@@ -80,21 +82,40 @@ def default_site():
     return os.getenv("GDLT_SITE") or socket.gethostname().split(".")[0] or "unknown"
 
 
+INFLUX_KEYS = ("URL", "ORG", "TOKEN", "BUCKET")
+
+
+def influx_settings():
+    """The InfluxDB connection from the environment: ``GDLT_INFLUX_{URL,ORG,TOKEN,BUCKET}``, each falling back
+    to the older ``VIS_INFLUX_*`` name. Returns ({key: value or None}, [the VIS_INFLUX_* names used])."""
+    values, legacy = {}, []
+    for k in INFLUX_KEYS:
+        v = os.getenv(f"GDLT_INFLUX_{k}")
+        if not v and os.getenv(f"VIS_INFLUX_{k}"):
+            v = os.getenv(f"VIS_INFLUX_{k}")
+            legacy.append(f"VIS_INFLUX_{k}")
+        values[k] = v or None
+    return values, legacy
+
+
 class InfluxWriter:
     """Asynchronous batched line-protocol writer for the InfluxDB v2 HTTP API.
 
-    Connection from ``VIS_INFLUX_URL``, ``VIS_INFLUX_ORG``, ``VIS_INFLUX_TOKEN``, ``VIS_INFLUX_BUCKET``.
-    Without them the writer is disabled (a warning, then every write is dropped).
+    Connection from ``GDLT_INFLUX_URL``, ``GDLT_INFLUX_ORG``, ``GDLT_INFLUX_TOKEN``, ``GDLT_INFLUX_BUCKET``
+    (each falls back to ``VIS_INFLUX_*`` with a one-line notice). Without them the writer is disabled (a
+    warning, then every write is dropped).
     """
 
     def __init__(self, *, batch_size=1000, flush_interval=1.0, max_retries=5, retry_delay=1.0,
                  max_queue=200_000, timeout=30.0):
-        self.url = (os.getenv("VIS_INFLUX_URL") or "").rstrip("/")
-        self.org = os.getenv("VIS_INFLUX_ORG")
-        self.token = os.getenv("VIS_INFLUX_TOKEN")
-        self.bucket = os.getenv("VIS_INFLUX_BUCKET")
-        missing = [k for k, v in (("VIS_INFLUX_URL", self.url), ("VIS_INFLUX_ORG", self.org),
-                                  ("VIS_INFLUX_TOKEN", self.token), ("VIS_INFLUX_BUCKET", self.bucket)) if not v]
+        cfg, legacy = influx_settings()
+        self.url = (cfg["URL"] or "").rstrip("/")
+        self.org = cfg["ORG"]
+        self.token = cfg["TOKEN"]
+        self.bucket = cfg["BUCKET"]
+        if legacy:
+            logger.warning("Telemetry: using the deprecated %s; set GDLT_INFLUX_* instead", ", ".join(legacy))
+        missing = [f"GDLT_INFLUX_{k}" for k in INFLUX_KEYS if not cfg[k]]
         self.enabled = not missing
         if missing:
             logger.warning("Telemetry disabled: missing InfluxDB environment variables %s", ", ".join(missing))
@@ -209,9 +230,10 @@ class _Tagged:
         return (f"run={_esc_tag(self.run)},site={_esc_tag(self.site)},rank={_esc_tag(self.rank)},"
                 f"role={_esc_tag(self.role)},task={_esc_tag(self.task)},method={_esc_tag(self.method)}")
 
-    def _lines(self, values, ts):
-        """values: ordered (type, value) pairs; non-finite values are skipped."""
-        tags = self._tags()
+    def _lines(self, values, ts, extra_tags=""):
+        """values: ordered (type, value) pairs; non-finite values are skipped. extra_tags: ``,k=v`` text
+        appended to the tag set (already escaped)."""
+        tags = self._tags() + extra_tags
         m = _esc_meas(MEASUREMENT)
         return [f"{m},{tags},type={_esc_tag(t)} value={float(v)!r} {ts}" for t, v in values if _finite(v)]
 
@@ -221,20 +243,24 @@ class _Tagged:
 
 class TelemetryExporter(_Tagged):
     """Client exporter (``role=client``). The training loop sets the attributes and calls ``report()``
-    (every logged iteration), ``report(evaluated=True)`` (after an evaluation) and ``report(synced=True)``
-    (once per sync round, from ``SyncManager``); the GPU polling thread calls ``report_gpu_utilization``.
+    (the step report of every logged iteration), ``report(evaluated=True)`` (the eval report, after an
+    evaluation) and ``report(synced=True)`` (the sync report, once per sync round, from ``SyncManager``);
+    the GPU polling thread calls ``report_gpu_utilization``. Each report carries only the types its event
+    measured (see ``_values``; contract v2.1).
 
     The attribute names are those of the contract-v1 ``FluxdbExporter`` (kept for the call sites); the
-    rank tag is ``this_client_id`` (``--stats_upload_rank``, default ``--rpc_worker_rank``).
+    rank tag is ``this_client_id`` (``--stats_upload_rank``, default ``--rpc_worker_rank``); ``gpu`` is the
+    local rank of this process, written as the ``gpu`` tag of its ``gpu_util`` points.
     """
 
     role = "client"
 
     def __init__(self, measurement="pretraining", *, run=None, task=None, method=None, site=None,
-                 rank=None, writer=None):
+                 rank=None, gpu=None, writer=None):
         super().__init__(run=run, rank=rank, task=task, method=method, site=site, writer=writer)
         self.legacy_measurement = measurement if env_flag("VIS_LEGACY_MEASUREMENT") else None
         self.this_client_id = -1 if rank is None else rank
+        self.gpu = gpu
 
         # progress / learning (every report)
         self.epoch_tot = 0
@@ -325,15 +351,16 @@ class TelemetryExporter(_Tagged):
     # ------------------------------------------------------------------ reports
 
     def _values(self, synced, evaluated):
-        v = [("epoch_tot", self.epoch_tot), ("epoch_curr", self.epoch_curr), ("step_tot", self.step_tot),
-             ("step_curr", self.step_curr), ("lr_curr", self.lr_curr), ("loss_train", self.loss_train)]
+        """The (type, value) pairs of one report. Contract v2.1: every report has ``epoch_curr`` and
+        ``step_curr`` (alignment); the step report adds progress, ``lr_curr``, ``loss_train`` and memory;
+        the eval report the evaluation results; the sync report the communication types. A value is never
+        resent by a report whose event did not measure it."""
+        v = [("epoch_curr", self.epoch_curr), ("step_curr", self.step_curr)]
         if evaluated:
             v += [("loss_eval", self.loss_eval), ("eval_f1", self.eval_f1), ("eval_em", self.eval_em)]
-        v += [("mem_curr", self.mem_curr), ("mem_peak", self.mem_peak), ("mem_resv", self.mem_resv),
-              ("mem_resv_max", self.mem_resv_max),
-              ("data_received_tot", self.data_received_tot), ("data_sent_tot", self.data_sent_tot)]
-        if synced:
-            v += [("rtt_latest_ms", self.rtt_latest)]
+        elif synced:
+            v += [("data_received_tot", self.data_received_tot), ("data_sent_tot", self.data_sent_tot),
+                  ("rtt_latest_ms", self.rtt_latest)]
             if self.rtt_counter > 0:
                 v += [("rtt_avg_ms", float(self.rtt_all) / float(self.rtt_counter))]
             v += [("compute_time", self.compute_time), ("up_time", self.up_time),
@@ -346,6 +373,11 @@ class TelemetryExporter(_Tagged):
                 v += [("idle_latest_ms", self.idle_latest_ms),
                       ("idle_avg_ms", self.idle_all_ms / max(self.rtt_counter, 1)),
                       ("big_steps_latest", self.big_steps_latest), ("big_steps_all", self.big_steps_all)]
+        else:
+            v += [("epoch_tot", self.epoch_tot), ("step_tot", self.step_tot), ("lr_curr", self.lr_curr),
+                  ("loss_train", self.loss_train),
+                  ("mem_curr", self.mem_curr), ("mem_peak", self.mem_peak), ("mem_resv", self.mem_resv),
+                  ("mem_resv_max", self.mem_resv_max)]
         return v
 
     def _legacy_lines(self, values, ts):
@@ -354,9 +386,9 @@ class TelemetryExporter(_Tagged):
         return [f"{m},type={_esc_tag(_V1_NAMES[t])},client={client} value={float(x)!r} {ts}"
                 for t, x in values if t in _V1_NAMES and _finite(x)]
 
-    def _emit(self, values):
+    def _emit(self, values, extra_tags=""):
         ts = time.time_ns()   # one timestamp for every point of the report
-        lines = self._lines(values, ts)
+        lines = self._lines(values, ts, extra_tags)
         if self.legacy_measurement:
             lines += self._legacy_lines(values, ts)
         self.writer.write_lines(lines)
@@ -367,7 +399,7 @@ class TelemetryExporter(_Tagged):
     def report_gpu_utilization(self, value):
         if value is None:
             return
-        self._emit([("gpu_util", float(value))])
+        self._emit([("gpu_util", float(value))], "" if self.gpu is None else f",gpu={_esc_tag(self.gpu)}")
 
 
 class FluxdbExporter(TelemetryExporter):

@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Telemetry contract v2 (P5, docs/telemetry.md) for Q5, Q5c and E6 (sourced after the scenario's base
+# Telemetry contract v2.1 (P5, P7.3; docs/telemetry.md) for Q5, Q5c and E6 (sourced after the scenario's base
 # settings; not a scenario itself). Clients keep the scenario's SCN_CLIENT_ARGS (--enable_stats_upload) and
 # get --run_name <tag>; every PS gets --enable_stats_upload --run_name <tag> when the ref's PS accepts it.
 # Environment (run.sh records these in run.env, so the driver in tmux sees them):
@@ -44,5 +44,5 @@ tel_launch_env() {
     [[ -s "$OUT/run_tag" ]] || echo "${GDLT_RUN_TAG:-equiv_${SCENARIO,,}_$(date -u +%Y%m%dT%H%M%S)}" > "$OUT/run_tag"
     e=$(CUDA_VISIBLE_DEVICES="" "$GDLT_PY" "$H/influx_tool.py" env) || return 1
     eval "$e"
-    gdlt_log "telemetry: bucket $VIS_INFLUX_BUCKET, run tag $(cat "$OUT/run_tag"), sites '${GDLT_SITES:-<hostname>}'"
+    gdlt_log "telemetry: bucket $GDLT_INFLUX_BUCKET, run tag $(cat "$OUT/run_tag"), sites '${GDLT_SITES:-<hostname>}'"
 }

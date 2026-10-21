@@ -215,16 +215,20 @@ not. Not with `--use_low_precision` (bf16 payloads) and not with the finetuning 
 ## Telemetry
 
 `--enable_stats_upload` on the clients and on the parameter server sends metrics to InfluxDB (telemetry contract
-v2, [`docs/telemetry.md`](docs/telemetry.md)); the connection comes from the environment: `VIS_INFLUX_URL`,
-`VIS_INFLUX_ORG`, `VIS_INFLUX_TOKEN`, `VIS_INFLUX_BUCKET` (real runs: `gdlt_backbone`). Every point is in the
-measurement `backbone` with the tags `run` (the run name: give clients and PS the same `--run_name`), `site`
-(`GDLT_SITE`, default the hostname), `rank`, `role` (`client` | `ps`), `task`, `method` and `type` (metric name).
-Clients report progress, losses (QA adds `eval_f1`, `eval_em`), GPU memory and utilisation, per sync round the
-round trip, the time split `compute_time` / `up_time` / `wait_time` / `down_time` and the bytes moved, plus the
-compression and hybrid-LoRA statistics when those are on; the parameter server reports `round`,
-`aggregated_workers`, `bytes_in`, `bytes_out`, `allreduce_ms` (and `comp_ratio`) per round. The Grafana dashboards
-`backbone-demo` / `backbone-ops` of the visualisation repository read this contract. `VIS_LEGACY_MEASUREMENT=1`
-also writes the earlier layout (measurement `pretraining` / `finetuning`, tag `client="Worker <rank>"`).
+v2.1, [`docs/telemetry.md`](docs/telemetry.md)); the connection comes from the environment: `GDLT_INFLUX_URL`,
+`GDLT_INFLUX_ORG`, `GDLT_INFLUX_TOKEN`, `GDLT_INFLUX_BUCKET` (real runs: `gdlt_backbone`; the older `VIS_INFLUX_*`
+names are still read as a fallback). Every point is in the measurement `backbone` with the tags `run` (the base
+run name, without `--run_name_suffix`: clients and PS of one run share it; the launchers take it from
+`GDLT_RUN_NAME`, which also switches on the PS upload), `site` (`GDLT_SITE`, default the hostname), `rank`,
+`role` (`client` | `ps`), `task`, `method` and `type` (metric name); `gpu_util` points also carry `gpu` (the
+local rank). Clients write a step report (progress, `loss_train`, learning rate, GPU memory), an eval report
+(`loss_eval`; QA adds `eval_f1`, `eval_em`) and per sync round a sync report (round trip, the time split
+`compute_time` / `up_time` / `wait_time` / `down_time`, the bytes moved, plus the compression and hybrid-LoRA
+statistics when those are on); the parameter server reports `round`, `aggregated_workers`, `bytes_in`,
+`bytes_out`, `allreduce_ms` (and `comp_ratio`, compressed / raw tensor bytes) per round. The Grafana dashboards
+`backbone-demo` / `backbone-ops` of the visualisation repository read this contract; `docker-compose.yml` starts
+a local InfluxDB 2 + Grafana. `VIS_LEGACY_MEASUREMENT=1` also writes the earlier layout (measurement
+`pretraining` / `finetuning`, tag `client="Worker <rank>"`).
 
 ## Reproducible runs (`--seed`, `--deterministic`)
 

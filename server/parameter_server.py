@@ -20,6 +20,7 @@ from shared.config import GRPC_CHUNK_SIZE
 from server import multi_ps
 
 from shared.compression import PAYLOAD_COMPRESSION_MODES, QUANTIZATION_MODES, PayloadCodec
+from shared.compression.compression import raw_tensor_bytes
 
 from enum import Enum, auto
 
@@ -230,9 +231,9 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             self.total_data_received += data_size
             self.log_data_size(data_size, DataCategory.RECEIVE)
             if self.telemetry is not None:
-                # uncompressed size of a compressed update: its tensors at the wire dtype
-                raw = (sum(g.numel() for g in grads) * (torch.finfo(self.dtype).bits // 8)
-                       if self.codec.enabled else None)
+                # uncompressed size of a compressed update: its tensors at the wire dtype (numel * element
+                # size, the client's CompressionStats.ratio denominator too)
+                raw = raw_tensor_bytes(grads, self.dtype) if self.codec.enabled else None
                 self.telemetry.received(data_size, raw)
 
             if worker_model_version != self.latest_model_version:
@@ -515,11 +516,11 @@ def parse_arguments():
     parser.add_argument('--quantization_mode', choices=list(QUANTIZATION_MODES), default='minmax_uint16',
                         help='Quantisation of --payload_compression quant / quant_huffman (default minmax_uint16).')
     parser.add_argument('--enable_stats_upload', action='store_true',
-                        help='Write the per-round PS telemetry (contract v2, role ps: round, aggregated_workers, bytes_in, '
-                             'bytes_out, allreduce_ms, comp_ratio; docs/telemetry.md) to InfluxDB (VIS_INFLUX_URL/ORG/TOKEN/BUCKET). '
+                        help='Write the per-round PS telemetry (contract v2.1, role ps: round, aggregated_workers, bytes_in, '
+                             'bytes_out, allreduce_ms, comp_ratio; docs/telemetry.md) to InfluxDB (GDLT_INFLUX_URL/ORG/TOKEN/BUCKET, fallback VIS_INFLUX_*). '
                              'Site tag: GDLT_SITE (default the hostname).')
     parser.add_argument('--run_name', type=str, default=None,
-                        help='Run tag of the PS telemetry: the run name the clients use (--run_name). Default: '
+                        help='Run tag of the PS telemetry: the clients\' base run name (without --run_name_suffix). Default: '
                              'GDLT_RUN_NAME, else ps-<port>.')
     parser.add_argument('--task_type', type=str, choices=['pretrain', 'finetune'], default='pretrain',
                         help='Task type of the clients (default: pretrain). The multi-PS flags (--num_ps, --ps_rank, --ps_sync_interval, '
