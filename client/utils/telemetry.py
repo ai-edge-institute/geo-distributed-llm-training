@@ -417,11 +417,14 @@ class PSTelemetryExporter(_Tagged):
     def __init__(self, *, run, task="pretrain", method="none", site=None, writer=None):
         super().__init__(run=run, rank="ps", task=task, method=method, site=site, writer=writer)
 
-    def report_round(self, round_, aggregated_workers, bytes_in, bytes_out, allreduce_ms=0.0, comp_ratio=None):
+    def report_round(self, round_, aggregated_workers, bytes_in, bytes_out, allreduce_ms=0.0, comp_ratio=None,
+                     stale_updates=None):
         values = [("round", round_), ("aggregated_workers", aggregated_workers), ("bytes_in", bytes_in),
                   ("bytes_out", bytes_out), ("allreduce_ms", allreduce_ms)]
         if comp_ratio is not None:
             values.append(("comp_ratio", comp_ratio))
+        if stale_updates is not None:
+            values.append(("stale_updates", stale_updates))
         self.writer.write_lines(self._lines(values, time.time_ns()))
 
 
@@ -432,8 +435,10 @@ class PSRoundStats:
     merged (this snapshots the bytes received since the previous aggregation, so an early upload of the
     next round is not counted in this one), ``sent()`` for every copy of the merged parameters, and
     ``notified(expected)`` for every client acknowledgement; the round's points are written when
-    ``expected`` acknowledgements arrived (every client has the new parameters). Not thread-safe: the
-    PS calls it under its own lock.
+    ``expected`` acknowledgements arrived (every client has the new parameters). ``stale()`` counts an
+    update discarded because it was based on an older model version; the count of a round is written as
+    ``stale_updates`` when ``report_stale`` is set (the PS runs with ``--round_timeout``) or when it is not
+    zero. Not thread-safe: the PS calls it under its own lock.
     """
 
     def __init__(self, exporter):
@@ -442,6 +447,8 @@ class PSRoundStats:
         self._pending_in = 0
         self._pending_payload = 0
         self._pending_raw = 0
+        self._pending_stale = 0
+        self.report_stale = False
         self._open = None   # the aggregated round waiting for its acknowledgements
 
     def received(self, nbytes, raw_bytes=None):
@@ -451,14 +458,18 @@ class PSRoundStats:
             self._pending_payload += int(nbytes)
             self._pending_raw += int(raw_bytes)
 
+    def stale(self):
+        """One client update discarded as stale (based on an older model version)."""
+        self._pending_stale += 1
+
     def aggregated(self, workers, allreduce_s=0.0):
         if self._open is not None:   # the previous round never got all its acknowledgements
             self._complete()
         ratio = self._pending_payload / self._pending_raw if self._pending_raw else None
         self._open = {"bytes_in": self._pending_in, "workers": int(workers),
                       "allreduce_ms": float(allreduce_s) * 1000.0, "comp_ratio": ratio,
-                      "bytes_out": 0, "acks": 0}
-        self._pending_in = self._pending_payload = self._pending_raw = 0
+                      "bytes_out": 0, "acks": 0, "stale": self._pending_stale}
+        self._pending_in = self._pending_payload = self._pending_raw = self._pending_stale = 0
 
     def sent(self, nbytes):
         if self._open is not None:
@@ -474,8 +485,9 @@ class PSRoundStats:
     def _complete(self):
         r, self._open = self._open, None
         self.round += 1
+        stale = r["stale"] if (self.report_stale or r["stale"]) else None
         self.exporter.report_round(self.round, r["workers"], r["bytes_in"], r["bytes_out"], r["allreduce_ms"],
-                                   r["comp_ratio"])
+                                   r["comp_ratio"], stale_updates=stale)
 
     def close(self):
         if self._open is not None:

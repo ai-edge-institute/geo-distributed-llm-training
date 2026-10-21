@@ -137,6 +137,10 @@ the CI runs; `client/config/shakespear_char_cpu.yaml` predates the current confi
 | `--save_on_sync` | a checkpoint at every synchronisation (`sync-model_version-<v>-iter-<i>-epoch-<e>.pt`) |
 | `--restore_from_failure` | start from the parameter server's latest global model instead of the initial-model exchange |
 
+| Parameter-server flag | Behaviour |
+|---|---|
+| `--round_timeout SEC` (default 0 = off) | the paper's straggler timeout at the PS: a timer starts at the first upload of a round; when it expires the PS aggregates the uploads it has, advances the model version and sends the new parameters, so one slow client cannot stall the round. A late client's upload, based on an older version, is discarded (PS log `Round r: discarded stale update ...`, telemetry `stale_updates`) and the client continues from the parameters it gets back; clients need no flag. Pretraining with one PS (refused with `--num_ps` > 1); finetuning PS with `--sync_mode sync` only |
+
 `--sync_steps` (client) and `--sync_seconds` (parameter server) were both called `--sync_interval`, which
 counted big steps on the client and seconds on the server; the old name still works on both sides, and the
 commands in this README and in `scripts/` still use it.
@@ -144,7 +148,9 @@ commands in this README and in `scripts/` still use it.
 One synchronisation: the client sends `global - local` for every parameter (the pseudo-gradient, i.e. the
 paper's delta with the opposite sign), the server averages the pseudo-gradients of its clients and applies them
 with SGD at learning rate 1 (so the new global model is the mean of the local models), and every client loads
-the new global model.
+the new global model. Without `--round_timeout` the server waits for all `--rpc_num_workers` clients of a round;
+an update based on an older model version (for example from a client relaunched with `--restore_from_failure`)
+is never averaged in.
 
 ## Pretraining
 

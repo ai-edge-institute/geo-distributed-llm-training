@@ -78,10 +78,11 @@ The same split in the code (sections, Algorithm 1 and protocol steps: `docs/pape
 4. **Upload.** The task builds the payload (`sync_payload`): for pretraining `global_sync_model - local` per
    parameter (the pseudo-gradient, the paper's delta with the opposite sign). It is serialised with `torch.save` (or the compression codec) and streamed (`ReceiveGradients`)
    with the number of big steps and the model version it is based on.
-5. **Aggregation.** When all workers of the round have sent, the server divides the summed pseudo-gradients by
-   the number of contributors and applies them with SGD at learning rate 1: the new global model is the mean of
-   the local models (FedAvg). A gradient based on an outdated model version is discarded. Every
-   `--ps_sync_interval` rounds the parameter servers all-reduce (average) their models.
+5. **Aggregation.** When all workers of the round have sent (or, with `--round_timeout`, when the round's timer
+   expires), the server divides the summed pseudo-gradients by the number of contributors and applies them with
+   SGD at learning rate 1: the new global model is the mean of the local models (FedAvg). A gradient based on an
+   outdated model version is discarded (`Round r: discarded stale update ...`). Every `--ps_sync_interval` rounds
+   the parameter servers all-reduce (average) their models.
 6. **Download.** Each client fetches the new model (`SendUpdatedParameters`, `NotifyParametersReceived`), the task
    loads it into the model and `global_sync_model` (`apply_sync`), the model version advances, and with
    `--save_on_sync` a sync checkpoint is written.
@@ -96,6 +97,24 @@ RECEIVING      --(all workers of the round sent)--> ALLREDUCE_SYNC (multi-PS rou
 SENDING        --(every worker acknowledged the new model)---------> RECEIVING
 GetLatestModelState (restore) is served in any phase from latest_model_state.
 ```
+
+A round's **participants** are the uploads counted in `curr_update_size`: fresh ones (based on the current
+model version, summed into `accumulated_grads` and counted in `total_aggregated_worker_num`) and stale ones
+(an older version, discarded but counted). RECEIVING ends when `--rpc_num_workers` participants have uploaded;
+SENDING ends when every participant has acknowledged (`NotifyParametersReceived`). An upload that arrives in
+SENDING waits for the next RECEIVING, so it joins the next round; a client is in at most one round at a time
+(it uploads, waits in `SendUpdatedParameters` for SENDING, acknowledges, then trains again).
+
+**Round timeout** (`--round_timeout SEC`, issue #40; default 0 = off): the first upload of a round arms a timer
+(`_arm_round_timer`). When it expires and the round is still in RECEIVING, the PS aggregates the fresh uploads
+it has (`Round r: aggregated k/n workers after timeout`), advances the version and switches to SENDING; only the
+k' participants (fresh plus stale) are waited for in SENDING. A straggler that uploads later has an older
+version: its update is discarded, it joins the round in progress and receives that round's parameters, so it
+never wedges the phase machine. A round of stale uploads only ends at the timer and serves the current
+parameters without a model update. Completing a round cancels its timer and bumps `_round_token`, so a timer
+that fires late is a no-op. Not available with several parameter servers (their all-reduce assumes equal round
+counts). The finetuning PS (`server/ravan_ps.py`, `--sync_mode sync`) has no phases: it discards stale named
+gradients and RAVAN states, and the timer aggregates the pending uploads at expiry.
 
 ## gRPC protocol (`shared/grpc_parameter_server/parameter_server.proto`)
 

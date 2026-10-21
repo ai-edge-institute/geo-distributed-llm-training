@@ -22,6 +22,11 @@
                                          incarnation 0; its first step is k and its steps run on from k without
                                          gaps; no evaluation at k; its syncs (N, default 2) stay on the sync
                                          schedule of incarnation 0; no sync checkpoint of the initial model
+  round_timeout <run> --rounds N0,N1,...
+                                         PS --round_timeout (Q13, issue #40; check only): the PS log of ps0 has
+                                         at least one "Round r: aggregated k/n workers after timeout" with
+                                         k < n and at least one "Round r: discarded stale update"; every client
+                                         exited 0 (driver.json, no budget expiry) and logged N<r> syncs
   telemetry  <run> --clients N [--allow-missing t1,t2] [--require t3,t4] [--ps-require t5] [--no-ps]
              [--legacy pretraining|finetuning] [--task pretrain|finetune] [--method none|lora|...]
                                          contract v2 (docs/telemetry.md): points of the run's tag (<run>/run_tag)
@@ -505,12 +510,55 @@ def telemetry(run, argv):
                  f"{sorted(res['clients'])}, tags ok, report timestamps paired{leg}{note}", res)
 
 
+RE_TIMEOUT_AGG = re.compile(r"Round (\d+): aggregated (\d+)/(\d+) workers after timeout")
+RE_STALE = re.compile(r"Round (\d+): discarded stale update from worker (\S+) \(version (-?\d+) < (-?\d+)\)")
+
+
+def round_timeout(run, argv):
+    rounds = [int(x) for x in arg(argv, "--rounds", "").split(",") if x]
+    clients, _ = trace(run)
+    drv = json.load(open(os.path.join(run, "driver.json"))) if os.path.exists(os.path.join(run, "driver.json")) else {}
+    probs = []
+    log = os.path.join(run, "logs", "ps0.log")
+    text = open(log, errors="replace").read() if os.path.exists(log) else ""
+    timed_out = [tuple(int(g) for g in m.groups()) for m in RE_TIMEOUT_AGG.finditer(text)]
+    stale = [(int(m.group(1)), int(m.group(3)), int(m.group(4))) for m in RE_STALE.finditer(text)]
+    partial = [t for t in timed_out if t[1] < t[2]]
+    if not text:
+        probs.append("no PS log (logs/ps0.log)")
+    if not partial:
+        probs.append(f"no round aggregated with fewer workers after timeout ({len(timed_out)} timed-out rounds)")
+    if not stale:
+        probs.append("no discarded stale update")
+    if any(v >= cur for _, v, cur in stale):
+        probs.append(f"a 'stale' update not older than the current version: {stale}")
+    if drv.get("timeout"):
+        probs.append("budget expired")
+    if drv.get("abort"):
+        probs.append(f"driver abort: {drv['abort']}")
+    exits = drv.get("exit", {})
+    syncs = {}
+    for r, n in enumerate(rounds):
+        name = f"client{r}"
+        if exits.get(name) != 0:
+            probs.append(f"{name} exit {exits.get(name)}")
+        syncs[name] = sum(1 for e in clients.get(r, []) if e.get("kind") == "sync")
+        if syncs[name] != n:
+            probs.append(f"{name}: {syncs[name]} syncs, expected {n}")
+    vals = {"timed_out_rounds": timed_out, "stale_updates": stale, "syncs": syncs, "exits": exits,
+            "compare": {}}
+    return write(run, not probs, "; ".join(probs) or
+                 f"{len(timed_out)} rounds aggregated after timeout ({len(partial)} with fewer workers), "
+                 f"{len(stale)} stale updates discarded; syncs {syncs}; clients exit 0", vals)
+
+
 def main(argv):
     if len(argv) < 3:
         sys.exit(__doc__)
     run = os.path.abspath(argv[2])
     _STATS["run"] = run
-    fn = {"multi_ps": multi_ps, "recovery": recovery, "data_shard": data_shard, "resume": resume, "telemetry": telemetry}.get(argv[1])
+    fn = {"multi_ps": multi_ps, "recovery": recovery, "data_shard": data_shard, "resume": resume,
+          "round_timeout": round_timeout, "telemetry": telemetry}.get(argv[1])
     if fn is None:
         sys.exit(__doc__)
     sys.exit(fn(run, argv[3:]))
