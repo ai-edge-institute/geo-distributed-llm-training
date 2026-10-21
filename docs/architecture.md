@@ -2,7 +2,8 @@
 
 This document describes how the backbone is put together: the components and how one training round flows
 through them, the gRPC protocol, then each module in detail. Usage is in `README.md`, finetuning in
-`docs/finetuning.md`, the test harness in `docs/validation.md`. The overview sections are seeded from the
+`docs/finetuning.md`, the test harness in `docs/validation.md`, the mapping to the position paper
+("Democratizing LLM Training with the Edge") in `docs/paper-mapping.md`. The overview sections are seeded from the
 branch study written before the 2026 consolidation and corrected to the merged code.
 
 ## Overview
@@ -31,31 +32,51 @@ branch study written before the 2026 consolidation and corrected to the merged c
                        other parameter servers (server/multi_ps.py)
 ```
 
-- A **client** is one site. It trains on its share of the data (`--rpc_worker_rank` of `--rpc_num_workers`),
-  on one GPU (plain `python -m client.main`), on several GPUs of one node (`torchrun`, FSDP; rank 0 talks to the
-  parameter server), or on the CPU (`device: cpu`).
+- A **client** is one site (the paper's client). The code also calls it a worker: `--rpc_worker_rank` is its index
+  among the `--rpc_num_workers` clients of its parameter server. It trains on one GPU (plain
+  `python -m client.main`), on several GPUs of one node (`torchrun`, FSDP: one process per **FSDP rank**; FSDP
+  rank 0, `master_process` in the code, talks to the parameter server), or on the CPU (`device: cpu`).
 - A **task** holds everything that depends on what is trained: data loaders, model, loss, evaluation and the
-  synchronised payload. `PretrainTask` sends full pseudo-gradients; `FinetuneTask` sends named adapter deltas
-  (LoRA, hybrid LoRA) or RAVAN products.
+  synchronised payload. `PretrainTask` (the paper's Paradigm 1, federated pretraining) sends full
+  pseudo-gradients; `FinetuneTask` (Paradigm 2, federated fine-tuning) sends named adapter deltas (LoRA, hybrid
+  LoRA) or RAVAN products. A pseudo-gradient is `global - local`, the paper's delta with the opposite sign.
 - The **parameter server** owns the global model. After every round it averages the clients' payloads and
   sends the new model back. It keeps the latest model so that a restarted client can rejoin.
 - With several parameter servers (pretraining), each serves its own clients and the servers all-reduce their
   models over a gloo process group.
 
+### Level 1 and Level 2
+
+The paper splits the system into unified building blocks (Level 1) and two application paradigms (Level 2).
+The same split in the code (sections, Algorithm 1 and protocol steps: `docs/paper-mapping.md`):
+
+| Paper | Code |
+|---|---|
+| Level 1: parameter servers | `server/parameter_server.py`, `server/ravan_ps.py`, `server/multi_ps.py` (`--num_ps`, `--ps_rank`, `--ps_sync_interval`) |
+| Level 1: communication (gRPC protocol) | `shared/grpc_parameter_server/` (`.proto`, stubs), `client/parameter_client.py`, `shared/config.py` |
+| Level 1: synchronisation | `client/sync_manager.py`; local steps H = client `--sync_steps` (`--sync_mode sync`), wall-clock interval T = PS `--sync_seconds` (`--sync_mode async`, `CheckSyncStatus`) |
+| Level 1: compression | `shared/compression/` (`--payload_compression`, `--quantization_mode`); `--use_low_precision` |
+| Level 1: fault tolerance | `--restore_from_failure` -> `GetLatestModelState`; client checkpoints (`--save_on_sync`, `eval_interval`) |
+| Level 2: Paradigm 1, federated pretraining | `task_type: pretrain` -> `client/tasks/pretrain_task.py` |
+| Level 2: Paradigm 2, federated fine-tuning | `task_type: finetune` -> `client/tasks/finetune/` (`adaptation: lora` = FedIT, `hybrid_lora`, `ravan`) + `server/ravan_ps.py` |
+
+`BaseTask` (`client/tasks/base_task.py`) is the interface between the two levels.
+
 ### One round
 
-1. **Initial model.** Worker 0 of PS rank 0 negotiates the upload (`NegotiateInitialUpload`) and sends its freshly
-   initialised model (`ReceiveInitialModel`); PS rank 0 broadcasts it to the other parameter servers; every
+1. **Initial model.** The bootstrap client (worker 0 of PS rank 0, the paper's master client) negotiates the upload
+   (`NegotiateInitialUpload`) and sends its freshly initialised model (`ReceiveInitialModel`); PS rank 0 broadcasts it to the other parameter servers; every
    other client downloads it (`SendInitialModel`, `NotifyInitialModelReceived`). A client started with
    `--restore_from_failure` downloads the server's latest model instead (`GetLatestModelState`).
 2. **Local training.** The loop in `client/main.py` runs micro-steps with gradient accumulation up to
    `equivalent_batch_size`; one optimizer step is a "big step". `global_sync_model` (a CPU copy of the last
    global model, master process only) stays untouched.
-3. **Sync decision** (`SyncManager.should_sync`): `--sync_mode sync` after `--sync_interval` big steps (all FSDP
+3. **Sync decision** (`SyncManager.should_sync`): `--sync_mode sync` after `--sync_steps` big steps (all FSDP
    ranks agree with an all-reduce MIN); `--sync_mode async` when the parameter server answers `CheckSyncStatus`
-   with yes (time-based, `--sync_interval` seconds on the server).
+   with yes (time-based, `--sync_seconds` on the server). Both options were called `--sync_interval`, which still
+   works on both sides.
 4. **Upload.** The task builds the payload (`sync_payload`): for pretraining `global_sync_model - local` per
-   parameter. It is serialised with `torch.save` (or the compression codec) and streamed (`ReceiveGradients`)
+   parameter (the pseudo-gradient, the paper's delta with the opposite sign). It is serialised with `torch.save` (or the compression codec) and streamed (`ReceiveGradients`)
    with the number of big steps and the model version it is based on.
 5. **Aggregation.** When all workers of the round have sent, the server divides the summed pseudo-gradients by
    the number of contributors and applies them with SGD at learning rate 1: the new global model is the mean of
@@ -78,16 +99,18 @@ GetLatestModelState (restore) is served in any phase from latest_model_state.
 
 ## gRPC protocol (`shared/grpc_parameter_server/parameter_server.proto`)
 
-| RPC | Direction | Purpose |
-|---|---|---|
-| `NegotiateInitialUpload` | client -> PS | may this worker upload the initial model (worker 0 of PS rank 0) |
-| `ReceiveInitialModel` | client -> PS, stream | initial model upload |
-| `SendInitialModel` / `NotifyInitialModelReceived` | PS -> client, stream / ack | initial model download |
-| `CheckSyncStatus` | client -> PS | time-based sync decision (`--sync_mode async`) |
-| `ReceiveGradients` | client -> PS, stream | pseudo-gradients (pretraining; named deltas for LoRA / hybrid LoRA) |
-| `SendUpdatedParameters` / `NotifyParametersReceived` | PS -> client, stream / ack | new global model |
-| `GetLatestModelState` / `NotifyModelStateReceived` | PS -> client, stream / ack | restore after a failure |
-| `ReceiveRavanState` / `SendRavanUpdate` | client -> PS / PS -> client, streams | RAVAN products (finetuning, `server/ravan_ps.py`) |
+| RPC | Direction | Purpose | Paper (protocol step) |
+|---|---|---|---|
+| `NegotiateInitialUpload` | client -> PS | may this client upload the initial model (the bootstrap client: worker 0 of PS rank 0) | 1, model initialization |
+| `ReceiveInitialModel` | client -> PS, stream | initial model upload | 2, initial parameter upload |
+| `SendInitialModel` / `NotifyInitialModelReceived` | PS -> client, stream / ack | initial model download | 3, initial parameter distribution |
+| `CheckSyncStatus` | client -> PS | time-based sync decision (`--sync_mode async`, PS `--sync_seconds`) | wall-clock interval T |
+| `ReceiveGradients` | client -> PS, stream | pseudo-gradients (pretraining; named deltas for LoRA / hybrid LoRA) | 4, PushDelta |
+| `SendUpdatedParameters` / `NotifyParametersReceived` | PS -> client, stream / ack | new global model | 4, StreamModel |
+| `GetLatestModelState` / `NotifyModelStateReceived` | PS -> client, stream / ack | restore after a failure | 6, latest parameter retrieval |
+| `ReceiveRavanState` / `SendRavanUpdate` | client -> PS / PS -> client, streams | RAVAN products (finetuning, `server/ravan_ps.py`) | 4, for RAVAN |
+
+The `.proto` file carries the same mapping as comments on every RPC.
 
 Payloads are `torch.save` dicts (or `np.savez` archives with `--payload_compression`) streamed in chunks of
 `GRPC_CHUNK_SIZE` = 64 KiB (`shared/config.py`). `--use_low_precision` casts payloads to bf16. The stubs are
@@ -195,7 +218,7 @@ Owns everything that does not depend on what is trained:
   run, site, rank, role, task and method; the task's `measurement` is the v1 measurement it also writes with
   `VIS_LEGACY_MEASUREMENT=1`;
 - the distributed set-up, the parameter-server connection and the initial model exchange
-  (upload by worker 0, download otherwise, `--restore_from_failure`);
+  (upload by the bootstrap client, worker 0; download otherwise; `--restore_from_failure`);
 - `global_sync_model`, the CPU copy of the last global model (master process only, `None` on other
   ranks); it is passed to the sync manager and the task, never created by them;
 - the generic loop: LR schedule, gradient accumulation (`model.no_sync()` while accumulating under FSDP),
@@ -213,7 +236,7 @@ dataloaders (`task.build_dataloaders`), model (`task.build_model`), FSDP wrap, o
 - `on_big_step()` counts optimizer steps since the last sync;
 - `should_sync()`: `--sync_mode async` asks the parameter server (`CheckSyncStatus`) on the master and
   broadcasts the answer to the FSDP ranks; `--sync_mode sync` compares the big-step count with
-  `--sync_interval` and all-reduces the readiness with `MIN` across the FSDP ranks;
+  `--sync_steps` (old name `--sync_interval`) and all-reduces the readiness with `MIN` across the FSDP ranks;
 - `sync(model, global_sync_model, iter_num)`: `task.sync_payload` -> `send_gradients` -> `get_updated_parameters`
   -> `task.apply_sync`, with the round-trip time and byte counters for telemetry, the parameter print and
   the load time. A `Gradients` payload with `names` is sent with them (`send_gradients(..., names=...)`); a
@@ -284,7 +307,8 @@ Adding a task: implement `BaseTask` in `client/tasks/` (a module or a package), 
 
 ## Finetuning task
 
-`task_type: finetune` (issue #12, P3b). Usage and YAML keys: `docs/finetuning.md`.
+`task_type: finetune` (issue #12, P3b), the paper's Paradigm 2 (federated fine-tuning). Usage and YAML keys:
+`docs/finetuning.md`.
 
 ```
 client/tasks/finetune/
@@ -303,7 +327,7 @@ finetuning lineage (refactor-phase2 before the merge with main) behind the hooks
 scenarios Q8 (LoRA QA), Q8b (LoRA text generation), Q9 (RAVAN), Q10 (hybrid LoRA) match the goldens of that
 lineage bit for bit.
 
-| | lora | hybrid_lora | ravan |
+| | lora (the paper's FedIT) | hybrid_lora | ravan |
 |---|---|---|---|
 | model | PEFT `get_peft_model` (r 8, alpha 32, dropout 0.1 by default) | as lora | `RavanLayer` on the target modules (4 heads) |
 | trainable | adapters (+ QA head) | LoRA phase: adapters (+ QA head); LLM phase: backbone | as set up by `apply_ravan_to_model` |
@@ -340,7 +364,7 @@ server/
 and overrides every RPC: `ReceiveGradients` takes named pseudo-gradients (lora, hybrid_lora),
 `ReceiveRavanState` / `SendRavanUpdate` (proto additions) the RAVAN products; aggregation as in the table
 above. `--sync_mode sync` (finetuning only) makes `SendUpdatedParameters` / `SendRavanUpdate` wait until the
-round is aggregated (step-based clients); `async` keeps the time-based `CheckSyncStatus`. `--adaptation` is
+round is aggregated (step-based clients); `async` keeps the time-based `CheckSyncStatus` (`--sync_seconds`). `--adaptation` is
 informational. The initial model comes from worker 0.
 
 ### `server/multi_ps.py`

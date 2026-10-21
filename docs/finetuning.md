@@ -1,9 +1,19 @@
 # Finetuning (LoRA, RAVAN, hybrid LoRA)
 
-Parameter-efficient finetuning of GPT-2 or LLaMA across sites: every client trains adapters on its share of
-the data, a parameter server averages them at every global sync. The code is the finetuning task of the
-modular client (`client/tasks/finetune/`, see "Finetuning task" in `docs/architecture.md`) and the finetuning
-parameter server (`server/ravan_ps.py`).
+Parameter-efficient finetuning of GPT-2 or LLaMA across sites, the position paper's Paradigm 2 (federated
+fine-tuning): every client (site) trains adapters on its share of the data, a parameter server averages them at
+every global sync. The code is the finetuning task of the modular client (`client/tasks/finetune/`, see
+"Finetuning task" in `docs/architecture.md`) and the finetuning parameter server (`server/ravan_ps.py`).
+
+| Paper (Section III-C3) | Here |
+|---|---|
+| "Federated LoRA-based fine-tuning" (a version of FedIT) | `adaptation: lora` |
+| "Hybrid LoRA" | `adaptation: hybrid_lora` |
+| "Multi-headed LoRA Adapters (RAVAN)" | `adaptation: ravan` |
+| "Zeroth-order federated fine-tuning" | not on `main`: archived branch `grpc-FedDisco` (tag `archive/grpc-FedDisco`) |
+| "Federated split learning (FSL-SAGE)" | not on `main`: branch `vis-sl` |
+
+The paper's terms are mapped to the code in `docs/paper-mapping.md`.
 
 ## Quick start (one PS, two clients, one machine)
 
@@ -60,18 +70,23 @@ The data are split across the RPC workers (`--rpc_worker_rank` of `--rpc_num_wor
 
 `python -m server.parameter_server --task_type finetune [--adaptation lora|ravan|hybrid_lora] [--sync_mode async|sync]`
 
-- `--sync_mode sync` with clients started with `--sync_mode sync --sync_interval N`: every client syncs after N
-  big steps and the PS answers once every client has sent (deterministic). `async` (default): the clients ask the
-  PS every big step; it triggers a sync every `--sync_interval` seconds (with two or more clients the first one
-  to ask gets the trigger).
+- `--sync_mode sync` with clients started with `--sync_mode sync --sync_steps N`: every client syncs after N
+  big steps (the paper's local steps H) and the PS answers once every client has sent (deterministic). `async`
+  (default): the clients ask the PS every big step; it triggers a sync every `--sync_seconds` seconds (the
+  paper's interval T; with two or more clients the first one to ask gets the trigger).
+- `--sync_steps` (client) and `--sync_seconds` (PS) were both called `--sync_interval`; the old name still works
+  on both sides, and the commands above use it.
 - The multi-PS flags (`--num_ps`, ...) are refused with `--task_type finetune`.
 
 ## What is synchronised
 
-- lora: the adapters (and the QA head): each client sends `global - local` per parameter with
-  `requires_grad`, the PS averages them per parameter (new global value = mean of the clients' values).
+- lora (FedIT): the adapters (and the QA head): each client sends `global - local` per parameter with
+  `requires_grad` (the pseudo-gradient, the paper's delta with the opposite sign), the PS averages them per
+  parameter (new global value = mean of the clients' values).
 - hybrid_lora: as lora, for the parameters of the current phase (LoRA phase: adapters; LLM phase: backbone).
-- ravan: the products `s_i * R_i`; the PS averages them; each client loads the mean into R and resets the
+  With `--sync_steps` larger than `hybrid_lora.lora_phase_iters` a sync falls in the LLM phase, so the backbone
+  is shared and the adapters stay private, as in the paper.
+- ravan: the products `s_i * R_i` (the paper's heads H_i are the `lora_R_` parameters); the PS averages them; each client loads the mean into R and resets the
   scaling to 1.
 
 ## Evaluation and telemetry
