@@ -7,7 +7,4 @@ export MAX_SYNC_ROUNDS=200 # 33 hrs, with 10 mins sync interval -> 33*6 = 198 ro
 
 echo "Sync Interval: $SYNC_INTERVAL"
 echo "Max Sync Rounds: $MAX_SYNC_ROUNDS"
-# echo "Telemetry Collection Endpoint: $3"
-# export OTEL_EXPORTER_OTLP_ENDPOINT=$3:4317
-# export OTEL_SERVICE_NAME="test"
-torchrun --standalone --nproc_per_node=1 -m client.main --config "client/config/openwebtext_1_fedavg.yaml" --rpc_worker_rank 1 --rpc_master_addr=localhost --disable_opentele --sync_mode "sync" --sync_interval $SYNC_INTERVAL --max_sync_rounds $MAX_SYNC_ROUNDS --rpc_master_port 4343
+torchrun --standalone --nproc_per_node=1 -m client.main --config "client/config/openwebtext_1_fedavg.yaml" --rpc_worker_rank 1 --rpc_master_addr=localhost --sync_mode "sync" --sync_interval $SYNC_INTERVAL --max_sync_rounds $MAX_SYNC_ROUNDS --rpc_master_port 4343

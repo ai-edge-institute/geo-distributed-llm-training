@@ -1,23 +1,55 @@
-version: '3.8'
+# Local stack: InfluxDB 2 + Grafana for the telemetry (contract v2.1, docs/telemetry.md), one parameter server
+# and one client. Settings come from the environment or an `.env` file next to this file:
+#   GDLT_INFLUX_TOKEN   admin token of the new InfluxDB instance, used by PS and client too (required)
+#   GDLT_INFLUX_ORG     organisation (default aiedge)
+#   GDLT_INFLUX_BUCKET  bucket (default gdlt_backbone)
+#   GDLT_RUN_NAME       run tag of PS and client (default compose_demo)
+#   INFLUXDB_ADMIN_PASSWORD, GRAFANA_ADMIN_PASSWORD  web logins (defaults change-me-please / admin)
+# The first `docker compose up` initialises InfluxDB with org, bucket and token (DOCKER_INFLUXDB_INIT_*); later
+# starts reuse the influxdb-data volume. In Grafana (http://localhost:3000) add an InfluxDB data source with
+# query language Flux, URL http://influxdb:8086, the org and the token.
 services:
-  otel-collector:
-    image: grafana/otel-lgtm
+  influxdb:
+    image: influxdb:2.7
     ports:
-      - "3000:3000"  # Grphana endpoint
-      - "4317:4317"  # OTLP endpoint
-      - "4318:4318"  # Another OTLP endpoint
+      - "8086:8086"
+    environment:
+      - DOCKER_INFLUXDB_INIT_MODE=setup
+      - DOCKER_INFLUXDB_INIT_USERNAME=admin
+      - DOCKER_INFLUXDB_INIT_PASSWORD=${INFLUXDB_ADMIN_PASSWORD:-change-me-please}
+      - DOCKER_INFLUXDB_INIT_ORG=${GDLT_INFLUX_ORG:-aiedge}
+      - DOCKER_INFLUXDB_INIT_BUCKET=${GDLT_INFLUX_BUCKET:-gdlt_backbone}
+      - DOCKER_INFLUXDB_INIT_ADMIN_TOKEN=${GDLT_INFLUX_TOKEN:?set GDLT_INFLUX_TOKEN}
+    volumes:
+      - influxdb-data:/var/lib/influxdb2
+
+  grafana:
+    image: grafana/grafana:12.0.0
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-admin}
+    volumes:
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - influxdb
 
   client:
     build:
       context: .
       dockerfile: client.Dockerfile
     environment:
-      - OTEL_EXPORTER_OTLP_ENDPOINT=otel-collector:4317
-      - OTEL_SERVICE_NAME=test_client
       - CONFIG=client/config/shakespear_char.yaml
       - RPC_MASTER_ADDR=parameter-server
       - RPC_WORKER_RANK=0
       - USE_LOW_PRECISION=true
+      - ENABLE_STATS_UPLOAD=true
+      - RUN_NAME=${GDLT_RUN_NAME:-compose_demo}
+      - GDLT_SITE=compose
+      - GDLT_INFLUX_URL=http://influxdb:8086
+      - GDLT_INFLUX_ORG=${GDLT_INFLUX_ORG:-aiedge}
+      - GDLT_INFLUX_TOKEN=${GDLT_INFLUX_TOKEN:?set GDLT_INFLUX_TOKEN}
+      - GDLT_INFLUX_BUCKET=${GDLT_INFLUX_BUCKET:-gdlt_backbone}
     runtime: nvidia  # Enable the NVIDIA runtime
     deploy:
       resources:
@@ -26,17 +58,31 @@ services:
             - driver: nvidia
               count: all  # Use all available GPUs
               capabilities: [gpu]
+    depends_on:
+      - influxdb
+      - parameter-server
 
   parameter-server:
     build:
       context: .
       dockerfile: server.Dockerfile  # Specify your Dockerfile name if different
     environment:
-      - OTEL_EXPORTER_OTLP_ENDPOINT=otel-collector:4317
       - RPC_MASTER_PORT=4242
       - RPC_NUM_WORKERS=1  # You can adjust this based on your needs
       - SYNC_INTERVAL=60  # Synchronization interval
       - LOG_FOLDER=ps_logs  # Folder for logs
       - USE_LOW_PRECISION=false  # Change to true if needed
+      - GDLT_RUN_NAME=${GDLT_RUN_NAME:-compose_demo}  # scripts/ps/run_ps.sh: --enable_stats_upload --run_name
+      - GDLT_SITE=compose
+      - GDLT_INFLUX_URL=http://influxdb:8086
+      - GDLT_INFLUX_ORG=${GDLT_INFLUX_ORG:-aiedge}
+      - GDLT_INFLUX_TOKEN=${GDLT_INFLUX_TOKEN:?set GDLT_INFLUX_TOKEN}
+      - GDLT_INFLUX_BUCKET=${GDLT_INFLUX_BUCKET:-gdlt_backbone}
     ports:
       - "4242:4242"  # Expose gRPC server port
+    depends_on:
+      - influxdb
+
+volumes:
+  influxdb-data:
+  grafana-data:

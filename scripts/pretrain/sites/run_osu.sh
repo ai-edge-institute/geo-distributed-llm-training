@@ -9,7 +9,12 @@ if [ -f sites.env ]; then set -a; . ./sites.env; set +a; fi   # site settings: c
 NUM_GPUS=${NUM_GPUS:-2}
 if [ -n "${CUDA_ID:-}" ]; then export CUDA_VISIBLE_DEVICES=$CUDA_ID; fi
 STATS_ARGS=()
-if [ -n "${VIS_INFLUX_URL:-}" ]; then STATS_ARGS=(--enable_stats_upload --stats_upload_rank 0); fi
+if [ -n "${GDLT_INFLUX_URL:-${VIS_INFLUX_URL:-}}" ]; then
+    STATS_ARGS=(--enable_stats_upload --stats_upload_rank 0)
+    # one run tag for every site and the PSs (the Wisconsin YAML has its own run_name)
+    if [ -n "${GDLT_RUN_NAME:-}" ]; then STATS_ARGS+=(--run_name "$GDLT_RUN_NAME"); fi
+fi
+export GDLT_SITE=${GDLT_SITE:-osu}   # site tag of the telemetry
 
 echo "Client rank 0 -> $PS0_ADDR:${RPC_MASTER_PORT:-4262} ($NUM_GPUS GPUs, telemetry Worker 0)"
 torchrun --standalone --nproc_per_node=$NUM_GPUS -m client.main \

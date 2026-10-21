@@ -182,14 +182,15 @@ runs_ps/<port>/           parameter-server log (git-ignored)
 
 ## Telemetry
 
-Telemetry contract v2 ([`docs/telemetry.md`](telemetry.md)). `--enable_stats_upload` creates a
+Telemetry contract v2.1 ([`docs/telemetry.md`](telemetry.md)). `--enable_stats_upload` creates a
 `TelemetryExporter` (`client/utils/telemetry.py`; `FluxdbExporter` in `metric_utils.py` is an alias) in every
-client process. It reads `VIS_INFLUX_URL`, `VIS_INFLUX_ORG`, `VIS_INFLUX_TOKEN`, `VIS_INFLUX_BUCKET` and writes
-the measurement `backbone` with the tags `run`, `site`, `rank`, `role`, `task`, `method`, `type`, through an
-asynchronous batched writer (retries, flushing `close()`). The master process reports on logged iterations, after
-each evaluation and once per sync round (from `SyncManager`, with the timing phases taken from
-`ParameterClient.last_timing`); the GPU-utilisation thread reports `gpu_util` once per second. The parameter
-servers (`--enable_stats_upload --run_name`) report one point per type per round (`PSRoundStats`).
+client process. It reads `GDLT_INFLUX_URL`, `GDLT_INFLUX_ORG`, `GDLT_INFLUX_TOKEN`, `GDLT_INFLUX_BUCKET` (fallback
+`VIS_INFLUX_*`) and writes the measurement `backbone` with the tags `run`, `site`, `rank`, `role`, `task`,
+`method`, `type` (plus `gpu` on `gpu_util`), through an asynchronous batched writer (retries, flushing `close()`).
+The master process writes a step report on logged iterations, an eval report after each evaluation and a sync
+report once per sync round, each with only the types its event measured (from `SyncManager`, with the timing phases
+taken from `ParameterClient.last_timing`); the GPU-utilisation thread reports `gpu_util` once per second. The
+parameter servers (`--enable_stats_upload --run_name`) report one point per type per round (`PSRoundStats`).
 `VIS_LEGACY_MEASUREMENT=1` also writes the contract-v1 layout (measurement of the task, tag `client`).
 
 ## Client entry and tasks

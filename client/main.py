@@ -130,8 +130,7 @@ class ProgramArguments(BaseSettings):
     payload_compression: Literal["off", "quant", "quant_huffman"] = Field(default="off", description="Compression of the per-round payloads (gradients out, parameters in); the parameter server must use the same setting. off (default): torch.save payloads; quant: min-max quantisation (--quantization_mode); quant_huffman: quantisation + Huffman coding. Not with --use_low_precision.")
     quantization_mode: Literal["minmax_uint8", "minmax_uint16"] = Field(default="minmax_uint16", description="Quantisation of --payload_compression quant / quant_huffman: minmax_uint8 or minmax_uint16 (default).")
     save_on_sync: bool = Field(default=False, description="Save a checkpoint at every global synchronization.")
-    disable_opentele: bool = Field(default=True, action="store_false", description="Deprecated. This argument is retained for backward compatibility only and currently has no effect. Metrics reporting is disabled by default. To enable it, use `enable_stats_upload` instead.")
-    enable_stats_upload: bool = Field(default=False, action="store_true", description="Enable metrics reporting to the visualization server (telemetry contract v2, docs/telemetry.md): InfluxDB from VIS_INFLUX_URL/ORG/TOKEN/BUCKET, run tag = the run name (--run_name), site tag = GDLT_SITE (default the hostname).")
+    enable_stats_upload: bool = Field(default=False, action="store_true", description="Enable metrics reporting to the visualization server (telemetry contract v2.1, docs/telemetry.md): InfluxDB from GDLT_INFLUX_URL/ORG/TOKEN/BUCKET (fallback VIS_INFLUX_*), run tag = the base run name (--run_name, else the YAML run_name or the config stem; never --run_name_suffix), site tag = GDLT_SITE (default the hostname).")
     sync_mode: str = Field("async", description="Synchronization cadence. 'async' (default, wall-clock): after every big step the client asks the parameter server (CheckSyncStatus), which says yes once its --sync_seconds have passed (the paper's interval T). 'sync' (step-based): the client syncs every --sync_steps big steps (the paper's local steps H).")
     sync_interval: int = Field(60, validation_alias=AliasChoices("sync_steps", "sync_interval"), description="Big steps (optimizer steps) between two synchronizations in 'sync' mode (default 60; the paper's local steps H). Not used in 'async' mode, where the parameter server's --sync_seconds sets the cadence. --sync_interval is the old name of this option and still works.")
     max_sync_rounds: int = Field(-1, description="Maximum number of synchronization rounds before termination (-1 for unlimited)")
@@ -222,18 +221,21 @@ def main():
                          "RAVAN states are sent uncompressed)")
 
     # Initialize metrics collection
-    if args.disable_opentele:
-        logger.warning("`disable_opentele` is deprecated. This argument is retained for backward compatibility only and currently has no effect. Metrics reporting is disabled by default. To enable it, use `enable_stats_upload` instead.")
-
     fstats: TelemetryExporter | None = None
     if args.enable_stats_upload:
         method = getattr(task, "method", None)
+        # run tag: the base run name, without --run_name_suffix (which only names the run directory), so
+        # that several clients of one run share one dashboard run while keeping their own directories
+        run_tag = config.run_name
+        if not args.run_name and args.run_name_suffix and run_tag.endswith(f"_{args.run_name_suffix}"):
+            run_tag = run_tag[: -len(args.run_name_suffix) - 1]
         fstats = TelemetryExporter(
             measurement=task.measurement,   # v1 measurement, written only with VIS_LEGACY_MEASUREMENT=1
-            run=config.run_name,
+            run=run_tag,
             task=config.task_type.value,
             method=getattr(method, "value", method) or "none",
             rank=args.rpc_worker_rank if args.stats_upload_rank is None else args.stats_upload_rank,
+            gpu=dist_local_rank,   # tag of this process' gpu_util points (FSDP ranks share the rank tag)
         )
         fstats.epoch_tot = config.num_epochs
     
@@ -466,7 +468,9 @@ def main():
 
         if master_process and fstats:
             fstats.epoch_curr = epoch
-            fstats.step_tot = int(len(train_loader)/config.batch_size)
+            # optimizer (big) steps per epoch: len(train_loader) is already the number of batches
+            # (iterations) per epoch, of which every gradient_accumulation_steps-th steps the optimizer
+            fstats.step_tot = len(train_loader) // max(1, config.gradient_accumulation_steps)
 
         logger.info(f"epoch {epoch:05d} " f"| num_steps_per_epoch {len(train_loader)} ")
         for batch in train_loader:

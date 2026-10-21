@@ -6,6 +6,9 @@ if [ -f sites.env ]; then set -a; . ./sites.env; set +a; fi   # site settings: c
 
 : "${PS_DIST_MASTER_ADDR:?set PS_DIST_MASTER_ADDR (address of PS rank 0 for the PS group) in sites.env}"
 NUM_WORKERS=${PS1_WORKERS:-1}
+export GDLT_SITE=${GDLT_SITE:-ps1}   # site tag of the PS telemetry (two PSs of one run need different sites)
+STATS_ARGS=()
+if [ -n "${GDLT_RUN_NAME:-}" ]; then STATS_ARGS=(--enable_stats_upload --run_name "$GDLT_RUN_NAME"); fi
 echo "PS rank 1/2, port ${RPC_MASTER_PORT:-4262}, $NUM_WORKERS worker(s), all-reduce every ${PS_ALLREDUCE_INTERVAL:-1} round(s)"
 python -m server.parameter_server \
     --rpc_master_port "${RPC_MASTER_PORT:-4262}" \
@@ -17,4 +20,5 @@ python -m server.parameter_server \
     --dist_master_addr "$PS_DIST_MASTER_ADDR" \
     --dist_master_port "${PS_DIST_MASTER_PORT:-39500}" \
     --payload_compression "${SITE_PAYLOAD_COMPRESSION:-quant}" \
-    --quantization_mode "${SITE_QUANTIZATION_MODE:-minmax_uint16}"
+    --quantization_mode "${SITE_QUANTIZATION_MODE:-minmax_uint16}" \
+    "${STATS_ARGS[@]}"

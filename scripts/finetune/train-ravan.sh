@@ -7,10 +7,6 @@ cd "$(dirname "$(readlink -f "$0")")/../.."   # jump to repo root regardless of 
 
 export PYTHONPATH="${PYTHONPATH:-}:$(pwd)"
 
-# Disable telemetry to prevent hang
-export OTEL_SDK_DISABLED=true
-export OTEL_EXPORTER_OTLP_ENDPOINT=""
-
 # Configuration
 RPC_MASTER_ADDR="localhost"
 RPC_MASTER_PORT=4242

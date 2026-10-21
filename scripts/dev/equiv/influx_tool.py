@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """influx_tool.py - local InfluxDB helper for the telemetry scenarios (Q5, Q5c, E6). Standard library only.
 
-  influx_tool.py env                 print `export VIS_INFLUX_*=...` lines for eval in the driver
-                                     (never written to a file; the token is not logged)
+  influx_tool.py env                 print `export GDLT_INFLUX_*=...` lines (and the same values as VIS_INFLUX_*,
+                                     which refs before P7.3 read) for eval in the driver (never written to a
+                                     file; the token is not logged)
   influx_tool.py ensure-bucket       create the scratch bucket once if it does not exist
   influx_tool.py count --start ISO --stop ISO [--measurement backbone] [--run TAG]
                                      contract v2 (measurement backbone, the default):
                                      JSON {"types": {type: n}, "clients": {"role:rank": n},
-                                     "by": {"type|role:rank": n}, "tags": {tag: [values]}, "untagged": n}
+                                     "by": {"type|role:rank": n}, "tags": {tag: [values]}, "untagged": n,
+                                     "gpu_tags": {"role:rank": [gpu tag values of its gpu_util points]}}
                                      contract v1 (--measurement pretraining|finetuning):
                                      JSON {"types": {type: n}, "clients": {client: n}, "by": {"type|client": n}}
   influx_tool.py times --start ISO --stop ISO --run TAG --types a,b
@@ -91,11 +93,11 @@ def flux_str(v):
 
 def count_v2(start, stop, run):
     run_filter = f" and r.run == {flux_str(run)}" if run else ""
-    cols = ["type"] + V2_TAGS
+    cols = ["type"] + V2_TAGS + ["gpu"]   # gpu: tag of the gpu_util points only (contract v2.1)
     flux = (f'from(bucket: "{BUCKET}") |> range(start: {start}, stop: {stop}) '
             f'|> filter(fn: (r) => r._measurement == "backbone" and r._field == "value"{run_filter}) '
             f'|> group(columns: {json.dumps(cols)}) |> count() |> keep(columns: {json.dumps(cols + ["_value"])})')
-    by, types, clients, tags, untagged = {}, {}, {}, {t: set() for t in V2_TAGS}, 0
+    by, types, clients, tags, untagged, gpu_tags = {}, {}, {}, {t: set() for t in V2_TAGS}, 0, {}
     for row in csv.DictReader(io.StringIO(query(flux))):
         if not row.get("_value") or not row.get("type") or row["_value"] == "_value":   # repeated header rows
             continue
@@ -109,10 +111,12 @@ def count_v2(start, stop, run):
         by[key] = by.get(key, 0) + n
         types[row["type"]] = types.get(row["type"], 0) + n
         clients[who] = clients.get(who, 0) + n
+        if row["type"] == "gpu_util":
+            gpu_tags.setdefault(who, set()).add(row.get("gpu", ""))
     print(json.dumps({"bucket": BUCKET, "measurement": "backbone", "run": run, "start": start, "stop": stop,
                       "types": dict(sorted(types.items())), "clients": dict(sorted(clients.items())),
                       "by": dict(sorted(by.items())), "tags": {t: sorted(v) for t, v in tags.items()},
-                      "untagged": untagged}))
+                      "untagged": untagged, "gpu_tags": {k: sorted(v) for k, v in sorted(gpu_tags.items())}}))
 
 
 def times(start, stop, run, types_):
@@ -155,8 +159,9 @@ def main(argv):
             if BUCKET.endswith("_synth"):
                 sys.exit(f"influx_tool: refusing to point a run at {BUCKET!r}: *_synth buckets hold synthetic data only")
             url, org, token = read_config()
-            for k, v in (("VIS_INFLUX_URL", url), ("VIS_INFLUX_ORG", org), ("VIS_INFLUX_TOKEN", token), ("VIS_INFLUX_BUCKET", BUCKET)):
-                print(f"export {k}={shlex.quote(v)}")
+            for k, v in (("URL", url), ("ORG", org), ("TOKEN", token), ("BUCKET", BUCKET)):
+                for prefix in ("GDLT_INFLUX_", "VIS_INFLUX_"):
+                    print(f"export {prefix}{k}={shlex.quote(v)}")
         elif cmd == "ensure-bucket":
             ensure_bucket()
         elif cmd == "count":

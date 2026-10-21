@@ -17,7 +17,6 @@ echo "Repo root: $PWD"
 
 # Configuration for single GPU
 export PYTHONPATH="$PWD:${PYTHONPATH:-}"
-export OTEL_SDK_DISABLED=true
 
 NUM_WORKERS=1  # Single worker for single GPU
 NUM_EPOCHS=3
