@@ -1,74 +1,74 @@
 {"how": "sent", "inc": 0, "kind": "init", "mb": 12.54, "version": 0}
 {"inc": 0, "kind": "batch0", "text": "tensor([50, 50,  1, 57, 58])", "which": "X"}
 {"inc": 0, "kind": "batch0", "text": "tensor([50,  1, 57, 58, 39])", "which": "Y"}
-{"epoch": 0, "inc": 0, "iter": 0, "kind": "step", "loss": 10.8143, "lr": null, "ms": 365.35}
-{"epoch": 0, "inc": 0, "iter": 1, "kind": "step", "loss": 10.8258, "lr": null, "ms": 192.53}
-{"epoch": 0, "inc": 0, "iter": 2, "kind": "step", "loss": 10.8283, "lr": null, "ms": 180.72}
-{"epoch": 0, "inc": 0, "iter": 3, "kind": "step", "loss": 10.8121, "lr": null, "ms": 225.41}
-{"epoch": 0, "inc": 0, "iter": 4, "kind": "step", "loss": 10.8233, "lr": null, "ms": 187.28}
-{"epoch": 0, "inc": 0, "iter": 5, "kind": "step", "loss": 10.8169, "lr": null, "ms": 177.62}
-{"epoch": 0, "inc": 0, "iter": 6, "kind": "step", "loss": 10.8126, "lr": null, "ms": 182.78}
-{"epoch": 0, "inc": 0, "iter": 7, "kind": "step", "loss": 10.8297, "lr": null, "ms": 198.33}
-{"epoch": 0, "inc": 0, "iter": 8, "kind": "step", "loss": 10.8184, "lr": null, "ms": 176.11}
-{"epoch": 0, "inc": 0, "iter": 9, "kind": "step", "loss": 10.8111, "lr": null, "ms": 2792.64}
-{"epoch": 0, "inc": 0, "iter": 10, "kind": "step", "loss": 10.8113, "lr": null, "ms": 182.65}
-{"epoch": 0, "inc": 0, "iter": 11, "kind": "step", "loss": 10.8186, "lr": null, "ms": 217.7}
-{"epoch": 0, "inc": 0, "iter": 12, "kind": "step", "loss": 10.8081, "lr": null, "ms": 182.57}
-{"epoch": 0, "inc": 0, "iter": 13, "kind": "step", "loss": 10.8011, "lr": null, "ms": 181.64}
-{"epoch": 0, "inc": 0, "iter": 14, "kind": "step", "loss": 10.7942, "lr": null, "ms": 185.07}
-{"epoch": 0, "inc": 0, "iter": 15, "kind": "step", "loss": 10.7877, "lr": null, "ms": 186.67}
-{"epoch": 0, "inc": 0, "iter": 16, "kind": "step", "loss": 10.7914, "lr": null, "ms": 177.23}
-{"epoch": 0, "inc": 0, "iter": 17, "kind": "step", "loss": 10.7907, "lr": null, "ms": 193.71}
-{"epoch": 0, "inc": 0, "iter": 18, "kind": "step", "loss": 10.7899, "lr": null, "ms": 178.01}
-{"epoch": 0, "inc": 0, "iter": 19, "kind": "step", "loss": 10.787, "lr": null, "ms": 3053.49}
-{"epoch": 0, "inc": 0, "iter": 20, "kind": "step", "loss": 10.7642, "lr": null, "ms": 182.82}
-{"epoch": 0, "inc": 0, "iter": 21, "kind": "step", "loss": 10.7623, "lr": null, "ms": 180.14}
-{"epoch": 0, "inc": 0, "iter": 22, "kind": "step", "loss": 10.7668, "lr": null, "ms": 177.28}
-{"epoch": 0, "inc": 0, "iter": 23, "kind": "step", "loss": 10.7678, "lr": null, "ms": 187.79}
-{"epoch": 0, "inc": 0, "iter": 24, "kind": "step", "loss": 10.7561, "lr": null, "ms": 181.13}
-{"epoch": 0, "inc": 0, "iter": 25, "kind": "step", "loss": 10.733, "lr": null, "ms": 182.1}
-{"epoch": 0, "inc": 0, "iter": 26, "kind": "step", "loss": 10.7464, "lr": null, "ms": 176.8}
-{"epoch": 0, "inc": 0, "iter": 27, "kind": "step", "loss": 10.75, "lr": null, "ms": 185.3}
-{"epoch": 0, "inc": 0, "iter": 28, "kind": "step", "loss": 10.7093, "lr": null, "ms": 184.35}
-{"epoch": 0, "inc": 0, "iter": 29, "kind": "step", "loss": 10.7157, "lr": null, "ms": 2586.51}
-{"epoch": 0, "inc": 0, "iter": 30, "kind": "step", "loss": 10.687, "lr": null, "ms": 178.61}
-{"epoch": 0, "inc": 0, "iter": 31, "kind": "step", "loss": 10.6974, "lr": null, "ms": 188.4}
-{"epoch": 0, "inc": 0, "iter": 32, "kind": "step", "loss": 10.6812, "lr": null, "ms": 182.47}
-{"epoch": 0, "inc": 0, "iter": 33, "kind": "step", "loss": 10.6777, "lr": null, "ms": 181.75}
-{"epoch": 0, "inc": 0, "iter": 34, "kind": "step", "loss": 10.6809, "lr": null, "ms": 188.92}
-{"epoch": 0, "inc": 0, "iter": 35, "kind": "step", "loss": 10.6921, "lr": null, "ms": 188.42}
-{"epoch": 0, "inc": 0, "iter": 36, "kind": "step", "loss": 10.6276, "lr": null, "ms": 181.29}
-{"epoch": 0, "inc": 0, "iter": 37, "kind": "step", "loss": 10.6335, "lr": null, "ms": 181.58}
-{"epoch": 0, "inc": 0, "iter": 38, "kind": "step", "loss": 10.6158, "lr": null, "ms": 180.5}
-{"epoch": 0, "inc": 0, "iter": 39, "kind": "step", "loss": 10.6402, "lr": null, "ms": 2966.72}
-{"epoch": 0, "inc": 0, "iter": 40, "kind": "step", "loss": 10.5646, "lr": null, "ms": 179.47}
-{"epoch": 0, "inc": 0, "iter": 41, "kind": "step", "loss": 10.5779, "lr": null, "ms": 187.94}
-{"epoch": 0, "inc": 0, "iter": 42, "kind": "step", "loss": 10.5695, "lr": null, "ms": 180.03}
-{"epoch": 0, "inc": 0, "iter": 43, "kind": "step", "loss": 10.6024, "lr": null, "ms": 186.18}
-{"epoch": 0, "inc": 0, "iter": 44, "kind": "step", "loss": 10.4855, "lr": null, "ms": 178.04}
-{"epoch": 0, "inc": 0, "iter": 45, "kind": "step", "loss": 10.5025, "lr": null, "ms": 178.43}
-{"epoch": 0, "inc": 0, "iter": 46, "kind": "step", "loss": 10.5015, "lr": null, "ms": 178.0}
-{"epoch": 0, "inc": 0, "iter": 47, "kind": "step", "loss": 10.486, "lr": null, "ms": 186.95}
-{"epoch": 0, "inc": 0, "iter": 48, "kind": "step", "loss": 10.4187, "lr": null, "ms": 185.75}
-{"epoch": 0, "inc": 0, "iter": 49, "kind": "step", "loss": 10.3792, "lr": null, "ms": 2582.54}
-{"epoch": 0, "inc": 0, "iter": 50, "kind": "step", "loss": 10.4299, "lr": null, "ms": 191.65}
-{"epoch": 0, "inc": 0, "iter": 51, "kind": "step", "loss": 10.4254, "lr": null, "ms": 185.97}
-{"epoch": 0, "inc": 0, "iter": 52, "kind": "step", "loss": 10.3438, "lr": null, "ms": 175.35}
-{"epoch": 0, "inc": 0, "iter": 53, "kind": "step", "loss": 10.3563, "lr": null, "ms": 176.46}
-{"epoch": 0, "inc": 0, "iter": 54, "kind": "step", "loss": 10.3368, "lr": null, "ms": 176.99}
-{"epoch": 0, "inc": 0, "iter": 55, "kind": "step", "loss": 10.3613, "lr": null, "ms": 183.35}
-{"epoch": 0, "inc": 0, "iter": 56, "kind": "step", "loss": 10.2852, "lr": null, "ms": 177.69}
-{"epoch": 0, "inc": 0, "iter": 57, "kind": "step", "loss": 10.2633, "lr": null, "ms": 176.01}
-{"epoch": 0, "inc": 0, "iter": 58, "kind": "step", "loss": 10.2719, "lr": null, "ms": 177.41}
+{"epoch": 0, "inc": 0, "iter": 0, "kind": "step", "loss": 10.8143, "lr": null, "ms": 403.17}
+{"epoch": 0, "inc": 0, "iter": 1, "kind": "step", "loss": 10.8258, "lr": null, "ms": 210.4}
+{"epoch": 0, "inc": 0, "iter": 2, "kind": "step", "loss": 10.8283, "lr": null, "ms": 198.68}
+{"epoch": 0, "inc": 0, "iter": 3, "kind": "step", "loss": 10.8121, "lr": null, "ms": 219.83}
+{"epoch": 0, "inc": 0, "iter": 4, "kind": "step", "loss": 10.8233, "lr": null, "ms": 204.69}
+{"epoch": 0, "inc": 0, "iter": 5, "kind": "step", "loss": 10.8169, "lr": null, "ms": 205.83}
+{"epoch": 0, "inc": 0, "iter": 6, "kind": "step", "loss": 10.8126, "lr": null, "ms": 199.29}
+{"epoch": 0, "inc": 0, "iter": 7, "kind": "step", "loss": 10.8297, "lr": null, "ms": 210.18}
+{"epoch": 0, "inc": 0, "iter": 8, "kind": "step", "loss": 10.8184, "lr": null, "ms": 203.91}
+{"epoch": 0, "inc": 0, "iter": 9, "kind": "step", "loss": 10.8111, "lr": null, "ms": 3112.26}
+{"epoch": 0, "inc": 0, "iter": 10, "kind": "step", "loss": 10.8113, "lr": null, "ms": 200.57}
+{"epoch": 0, "inc": 0, "iter": 11, "kind": "step", "loss": 10.8186, "lr": null, "ms": 247.99}
+{"epoch": 0, "inc": 0, "iter": 12, "kind": "step", "loss": 10.8081, "lr": null, "ms": 204.23}
+{"epoch": 0, "inc": 0, "iter": 13, "kind": "step", "loss": 10.8011, "lr": null, "ms": 204.62}
+{"epoch": 0, "inc": 0, "iter": 14, "kind": "step", "loss": 10.7942, "lr": null, "ms": 197.32}
+{"epoch": 0, "inc": 0, "iter": 15, "kind": "step", "loss": 10.7877, "lr": null, "ms": 210.11}
+{"epoch": 0, "inc": 0, "iter": 16, "kind": "step", "loss": 10.7914, "lr": null, "ms": 204.99}
+{"epoch": 0, "inc": 0, "iter": 17, "kind": "step", "loss": 10.7907, "lr": null, "ms": 206.06}
+{"epoch": 0, "inc": 0, "iter": 18, "kind": "step", "loss": 10.7899, "lr": null, "ms": 199.19}
+{"epoch": 0, "inc": 0, "iter": 19, "kind": "step", "loss": 10.787, "lr": null, "ms": 3424.26}
+{"epoch": 0, "inc": 0, "iter": 20, "kind": "step", "loss": 10.7642, "lr": null, "ms": 205.04}
+{"epoch": 0, "inc": 0, "iter": 21, "kind": "step", "loss": 10.7623, "lr": null, "ms": 206.16}
+{"epoch": 0, "inc": 0, "iter": 22, "kind": "step", "loss": 10.7668, "lr": null, "ms": 199.37}
+{"epoch": 0, "inc": 0, "iter": 23, "kind": "step", "loss": 10.7678, "lr": null, "ms": 212.77}
+{"epoch": 0, "inc": 0, "iter": 24, "kind": "step", "loss": 10.7561, "lr": null, "ms": 204.62}
+{"epoch": 0, "inc": 0, "iter": 25, "kind": "step", "loss": 10.733, "lr": null, "ms": 204.84}
+{"epoch": 0, "inc": 0, "iter": 26, "kind": "step", "loss": 10.7464, "lr": null, "ms": 198.98}
+{"epoch": 0, "inc": 0, "iter": 27, "kind": "step", "loss": 10.75, "lr": null, "ms": 210.95}
+{"epoch": 0, "inc": 0, "iter": 28, "kind": "step", "loss": 10.7093, "lr": null, "ms": 215.78}
+{"epoch": 0, "inc": 0, "iter": 29, "kind": "step", "loss": 10.7157, "lr": null, "ms": 2877.04}
+{"epoch": 0, "inc": 0, "iter": 30, "kind": "step", "loss": 10.687, "lr": null, "ms": 200.42}
+{"epoch": 0, "inc": 0, "iter": 31, "kind": "step", "loss": 10.6974, "lr": null, "ms": 210.87}
+{"epoch": 0, "inc": 0, "iter": 32, "kind": "step", "loss": 10.6812, "lr": null, "ms": 203.93}
+{"epoch": 0, "inc": 0, "iter": 33, "kind": "step", "loss": 10.6777, "lr": null, "ms": 205.27}
+{"epoch": 0, "inc": 0, "iter": 34, "kind": "step", "loss": 10.6809, "lr": null, "ms": 200.29}
+{"epoch": 0, "inc": 0, "iter": 35, "kind": "step", "loss": 10.6921, "lr": null, "ms": 210.04}
+{"epoch": 0, "inc": 0, "iter": 36, "kind": "step", "loss": 10.6276, "lr": null, "ms": 205.24}
+{"epoch": 0, "inc": 0, "iter": 37, "kind": "step", "loss": 10.6335, "lr": null, "ms": 204.85}
+{"epoch": 0, "inc": 0, "iter": 38, "kind": "step", "loss": 10.6158, "lr": null, "ms": 199.33}
+{"epoch": 0, "inc": 0, "iter": 39, "kind": "step", "loss": 10.6402, "lr": null, "ms": 3264.98}
+{"epoch": 0, "inc": 0, "iter": 40, "kind": "step", "loss": 10.5646, "lr": null, "ms": 200.0}
+{"epoch": 0, "inc": 0, "iter": 41, "kind": "step", "loss": 10.5779, "lr": null, "ms": 208.53}
+{"epoch": 0, "inc": 0, "iter": 42, "kind": "step", "loss": 10.5695, "lr": null, "ms": 197.78}
+{"epoch": 0, "inc": 0, "iter": 43, "kind": "step", "loss": 10.6024, "lr": null, "ms": 205.85}
+{"epoch": 0, "inc": 0, "iter": 44, "kind": "step", "loss": 10.4855, "lr": null, "ms": 198.21}
+{"epoch": 0, "inc": 0, "iter": 45, "kind": "step", "loss": 10.5025, "lr": null, "ms": 197.87}
+{"epoch": 0, "inc": 0, "iter": 46, "kind": "step", "loss": 10.5015, "lr": null, "ms": 197.17}
+{"epoch": 0, "inc": 0, "iter": 47, "kind": "step", "loss": 10.486, "lr": null, "ms": 205.83}
+{"epoch": 0, "inc": 0, "iter": 48, "kind": "step", "loss": 10.4187, "lr": null, "ms": 197.48}
+{"epoch": 0, "inc": 0, "iter": 49, "kind": "step", "loss": 10.3792, "lr": null, "ms": 2867.3}
+{"epoch": 0, "inc": 0, "iter": 50, "kind": "step", "loss": 10.4299, "lr": null, "ms": 198.02}
+{"epoch": 0, "inc": 0, "iter": 51, "kind": "step", "loss": 10.4254, "lr": null, "ms": 204.38}
+{"epoch": 0, "inc": 0, "iter": 52, "kind": "step", "loss": 10.3438, "lr": null, "ms": 198.26}
+{"epoch": 0, "inc": 0, "iter": 53, "kind": "step", "loss": 10.3563, "lr": null, "ms": 199.67}
+{"epoch": 0, "inc": 0, "iter": 54, "kind": "step", "loss": 10.3368, "lr": null, "ms": 197.94}
+{"epoch": 0, "inc": 0, "iter": 55, "kind": "step", "loss": 10.3613, "lr": null, "ms": 204.84}
+{"epoch": 0, "inc": 0, "iter": 56, "kind": "step", "loss": 10.2852, "lr": null, "ms": 196.87}
+{"epoch": 0, "inc": 0, "iter": 57, "kind": "step", "loss": 10.2633, "lr": null, "ms": 196.98}
+{"epoch": 0, "inc": 0, "iter": 58, "kind": "step", "loss": 10.2719, "lr": null, "ms": 198.09}
 {"epoch": 0, "inc": 0, "iter": 9, "kind": "eval", "val_loss": 10.8016}
 {"epoch": 0, "inc": 0, "iter": 19, "kind": "eval", "val_loss": 10.7734}
 {"epoch": 0, "inc": 0, "iter": 29, "kind": "eval", "val_loss": 10.6866}
 {"epoch": 0, "inc": 0, "iter": 39, "kind": "eval", "val_loss": 10.585}
 {"epoch": 0, "inc": 0, "iter": 49, "kind": "eval", "val_loss": 10.3624}
 {"epoch": 0, "inc": 0, "iter": 59, "kind": "eval", "val_loss": 10.2073}
-{"inc": 0, "iter": 19, "kind": "sync", "load_s": 0.02, "recv_mb": 12.53, "rtt_ms": 153.0, "sent_mb": 12.53, "seq": 1, "version": 1}
-{"inc": 0, "iter": 39, "kind": "sync", "load_s": 0.0, "recv_mb": 12.53, "rtt_ms": 132.0, "sent_mb": 12.53, "seq": 2, "version": 2}
-{"inc": 0, "iter": 59, "kind": "sync", "load_s": 0.0, "recv_mb": 12.53, "rtt_ms": 156.0, "sent_mb": 12.53, "seq": 3, "version": null}
+{"inc": 0, "iter": 19, "kind": "sync", "load_s": 0.01, "recv_mb": 12.53, "rtt_ms": 111.0, "sent_mb": 12.53, "seq": 1, "version": 1}
+{"inc": 0, "iter": 39, "kind": "sync", "load_s": 0.0, "recv_mb": 12.53, "rtt_ms": 128.0, "sent_mb": 12.53, "seq": 2, "version": 2}
+{"inc": 0, "iter": 59, "kind": "sync", "load_s": 0.0, "recv_mb": 12.53, "rtt_ms": 108.0, "sent_mb": 12.53, "seq": 3, "version": null}
 {"after_sync": 0, "inc": 0, "iter": null, "kind": "params", "layer": "transformer.wpe.weight", "text": "Parameter containing: tensor([[ 0.0044, -0.0005, 0.0491, ..., 0.0182, 0.0304, -0.0108], [-0.0145, 0.0429, 0.0015, ..., 0.0058, 0.0279, 0.0008], [-0.0085, 0.0015, 0.0039, ..., -0.0053, -0.0208, 0.0019], ..., [-0.0153, 0.0039, 0.0400, ..., -0.0129, -0.0151, -0.0174], [ 0.0012, -0.0337, -0.0061, ..., -0.0237, 0.0027, -0.0064], [ 0.0101, -0.0340, 0.0227, ..., -0.0061, 0.0103, 0.0003]], requires_grad=True)", "values": [0.0044, -0.0005, 0.0491, 0.0182, 0.0304, -0.0108, -0.0145, 0.0429, 0.0015, 0.0058, 0.0279, 0.0008, -0.0085, 0.0015, 0.0039, -0.0053, -0.0208, 0.0019, -0.0153, 0.0039, 0.04, -0.0129, -0.0151, -0.0174, 0.0012, -0.0337, -0.0061, -0.0237, 0.0027, -0.0064, 0.0101, -0.034, 0.0227, -0.0061, 0.0103, 0.0003]}
 {"after_sync": 1, "inc": 0, "iter": 19, "kind": "params", "layer": "transformer.wpe.weight", "text": "Parameter containing: tensor([[ 0.0039, -0.0002, 0.0492, ..., 0.0176, 0.0300, -0.0103], [-0.0150, 0.0434, 0.0017, ..., 0.0053, 0.0279, 0.0013], [-0.0091, 0.0019, 0.0038, ..., -0.0057, -0.0204, 0.0024], ..., [-0.0153, 0.0042, 0.0398, ..., -0.0129, -0.0150, -0.0169], [ 0.0014, -0.0332, -0.0061, ..., -0.0242, 0.0025, -0.0059], [ 0.0104, -0.0335, 0.0227, ..., -0.0064, 0.0100, 0.0005]], requires_grad=True)", "values": [0.0039, -0.0002, 0.0492, 0.0176, 0.03, -0.0103, -0.015, 0.0434, 0.0017, 0.0053, 0.0279, 0.0013, -0.0091, 0.0019, 0.0038, -0.0057, -0.0204, 0.0024, -0.0153, 0.0042, 0.0398, -0.0129, -0.015, -0.0169, 0.0014, -0.0332, -0.0061, -0.0242, 0.0025, -0.0059, 0.0104, -0.0335, 0.0227, -0.0064, 0.01, 0.0005]}
 {"after_sync": 2, "inc": 0, "iter": 39, "kind": "params", "layer": "transformer.wpe.weight", "text": "Parameter containing: tensor([[ 0.0025, 0.0011, 0.0493, ..., 0.0163, 0.0291, -0.0088], [-0.0162, 0.0448, 0.0023, ..., 0.0039, 0.0274, 0.0028], [-0.0104, 0.0033, 0.0044, ..., -0.0071, -0.0197, 0.0039], ..., [-0.0151, 0.0053, 0.0392, ..., -0.0138, -0.0139, -0.0156], [ 0.0012, -0.0321, -0.0060, ..., -0.0254, 0.0029, -0.0046], [ 0.0108, -0.0322, 0.0223, ..., -0.0073, 0.0099, 0.0017]], requires_grad=True)", "values": [0.0025, 0.0011, 0.0493, 0.0163, 0.0291, -0.0088, -0.0162, 0.0448, 0.0023, 0.0039, 0.0274, 0.0028, -0.0104, 0.0033, 0.0044, -0.0071, -0.0197, 0.0039, -0.0151, 0.0053, 0.0392, -0.0138, -0.0139, -0.0156, 0.0012, -0.0321, -0.006, -0.0254, 0.0029, -0.0046, 0.0108, -0.0322, 0.0223, -0.0073, 0.0099, 0.0017]}
@@ -77,6 +77,7 @@
 {"inc": 0, "iter": 39, "kind": "ckpt_save", "what": "sync"}
 {"inc": 0, "kind": "ckpt", "name": "best-49-0-10.3624.pt"}
 {"inc": 0, "kind": "ckpt", "name": "best-59-0-10.2073.pt"}
+{"inc": 0, "kind": "ckpt", "name": "ckpt.pt"}
 {"inc": 0, "kind": "ckpt", "name": "sync-model_version-0-iter-0-epoch-0.pt"}
 {"inc": 0, "kind": "ckpt", "name": "sync-model_version-1-iter-19-epoch-0.pt"}
 {"inc": 0, "kind": "ckpt", "name": "sync-model_version-2-iter-39-epoch-0.pt"}
