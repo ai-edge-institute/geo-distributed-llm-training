@@ -5,7 +5,7 @@ import inspect
 import math
 
 sys.path.append('../')
-from client.utils.utils import print_color
+from client.utils.utils import print_color, LATEST_CHECKPOINT
 
 from transformers import LlamaConfig
 
@@ -51,6 +51,40 @@ def configure_determinism(enabled=False):
     torch.use_deterministic_algorithms(True, warn_only=True)
     return True
 
+def resume_checkpoint_path(out_dir):
+    """<out_dir>/ckpt.pt, the checkpoint `init_from: resume` loads; a clear error when it is missing."""
+    path = os.path.join(out_dir, LATEST_CHECKPOINT)
+    if not os.path.isfile(path):
+        raise FileNotFoundError(
+            f"init_from: resume needs {path}: the latest regular checkpoint of the run directory, written by a "
+            f"run with the same run_name, --runs_root and --rpc_worker_rank")
+    return path
+
+
+GPT_SHAPE_ARGS = ['n_layer', 'n_head', 'n_embd', 'block_size', 'bias', 'vocab_size']
+
+
+def gpt_args_from_checkpoint(checkpoint, model_args):
+    """The GPT-2 arguments to rebuild the model of a checkpoint (init_from: resume).
+
+    The shape arguments come from the checkpoint's model_args (the YAML model section of the run that wrote
+    it); vocab_size and block_size are then taken from the embedding tensors, because the YAML often leaves
+    vocab_size unset (a scratch model defaults to 50304, the GPT-2 weights have 50257) and a model loaded with
+    the GPT-2 weights keeps its 1024 positions. Returns a new dict.
+    """
+    args = dict(model_args)
+    saved = checkpoint.get('model_args') or {}
+    for k in GPT_SHAPE_ARGS:
+        if saved.get(k) is not None:
+            args[k] = saved[k]
+    state_dict = checkpoint['model']
+    for suffix, field in (('transformer.wte.weight', 'vocab_size'), ('transformer.wpe.weight', 'block_size')):
+        shapes = [v.shape[0] for k, v in state_dict.items() if k.endswith(suffix) and torch.is_tensor(v)]
+        if shapes:
+            args[field] = int(shapes[0])
+    return args
+
+
 def initialize_model(init_from, model_config: ModelConfig, print_info=False, out_dir=None):
     """out_dir: checkpoint directory (TrainingConfig.out_dir); needed for init_from=resume (ckpt.pt)."""
     model_args = model_config.dict()
@@ -85,13 +119,11 @@ def initialize_model(init_from, model_config: ModelConfig, print_info=False, out
             raise ValueError("init_from=resume needs the checkpoint directory (out_dir)")
         if model_config.name == ModelTypeEnum.gpt2:
             print_color(f"Resuming training from {out_dir}", 'yellow')
-            ckpt_path = os.path.join(out_dir, 'ckpt.pt')
+            ckpt_path = resume_checkpoint_path(out_dir)
             checkpoint = torch.load(ckpt_path, map_location="cpu", weights_only=False)
-            checkpoint_model_args = checkpoint['model_args']
             # force these config attributes to be equal otherwise we can't even resume training
             # the rest of the attributes (e.g. dropout) can stay as desired from command line
-            for k in ['n_layer', 'n_head', 'n_embd', 'block_size', 'bias', 'vocab_size']:
-                model_args[k] = checkpoint_model_args[k]
+            model_args = gpt_args_from_checkpoint(checkpoint, model_args)
             gptconf = GPTConfig(**model_args)
             model = GPT(gptconf)
             state_dict = checkpoint['model']
@@ -104,7 +136,7 @@ def initialize_model(init_from, model_config: ModelConfig, print_info=False, out
             model.load_state_dict(state_dict)
         elif model_config.name == ModelTypeEnum.llama_1b or model_config.name == ModelTypeEnum.llama_8b:
             print_color(f"Resuming training from {out_dir}", 'yellow')
-            ckpt_path = os.path.join(out_dir, 'ckpt.pt')
+            ckpt_path = resume_checkpoint_path(out_dir)
             checkpoint = torch.load(ckpt_path, map_location="cpu", weights_only=False)
             if model_config.name == ModelTypeEnum.llama_1b:
                 config = LlamaConfig.from_pretrained("meta-llama/Llama-3.2-1B")
