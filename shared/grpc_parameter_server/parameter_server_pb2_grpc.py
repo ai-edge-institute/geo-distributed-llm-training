@@ -26,7 +26,12 @@ if _version_not_supported:
 
 
 class ParameterServerStub(object):
-    """Missing associated documentation comment in .proto file."""
+    """Client <-> parameter server (PS) protocol. Every call is made by a client (a site; under FSDP only its rank 0)
+    over one outbound connection. Names of the position paper "Democratizing LLM Training with the Edge" (Section
+    III-B5, protocol steps 1-6, and Algorithm 1) are given per RPC; docs/paper-mapping.md has the full table.
+    The "gradients" of this protocol are pseudo-gradients, global - local, i.e. the negative of the paper's
+    delta = phi_c - phi_PS; the PS averages them and applies them with SGD at learning rate 1.0.
+    """
 
     def __init__(self, channel):
         """Constructor.
@@ -97,77 +102,104 @@ class ParameterServerStub(object):
 
 
 class ParameterServerServicer(object):
-    """Missing associated documentation comment in .proto file."""
+    """Client <-> parameter server (PS) protocol. Every call is made by a client (a site; under FSDP only its rank 0)
+    over one outbound connection. Names of the position paper "Democratizing LLM Training with the Edge" (Section
+    III-B5, protocol steps 1-6, and Algorithm 1) are given per RPC; docs/paper-mapping.md has the full table.
+    The "gradients" of this protocol are pseudo-gradients, global - local, i.e. the negative of the paper's
+    delta = phi_c - phi_PS; the PS averages them and applies them with SGD at learning rate 1.0.
+    """
 
     def ReceiveGradients(self, request_iterator, context):
-        """Missing associated documentation comment in .proto file."""
+        """Step 4 "Periodical parameter synchronization", upload half (the paper's PushDelta; Algorithm 1 line 9):
+        the client streams its pseudo-gradients (pretraining: every parameter in parameters() order; LoRA and
+        hybrid LoRA: named, trainable parameters only) with its big steps and the model version they are based on.
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
     def SendUpdatedParameters(self, request, context):
-        """Missing associated documentation comment in .proto file."""
+        """Step 4 "Periodical parameter synchronization", download half (the paper's StreamModel): the new global
+        model (pretraining) or global state (finetuning), after the round is aggregated (Algorithm 1 lines 12 and
+        5). Acknowledged with NotifyParametersReceived.
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
     def ReceiveInitialModel(self, request_iterator, context):
-        """Missing associated documentation comment in .proto file."""
+        """Step 2 "Initial parameter upload" (a single PushDelta in the paper): the bootstrap client (worker 0, the
+        paper's master client) streams Theta_0 to PS rank 0 (Algorithm 1 line 2).
+        PS rank 0 forwards it to the other parameter servers (multi-PS).
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
     def SendInitialModel(self, request, context):
-        """Missing associated documentation comment in .proto file."""
+        """Step 3 "Initial parameter distribution": every other client downloads Theta_0. Acknowledged with
+        NotifyInitialModelReceived.
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
     def GetLatestModelState(self, request, context):
-        """Missing associated documentation comment in .proto file."""
+        """Step 6 "Latest parameter retrieval" (Algorithm 1 line 10): a client restarted with --restore_from_failure
+        downloads the latest global model. Acknowledged with NotifyModelStateReceived.
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
     def CheckSyncStatus(self, request, context):
-        """Missing associated documentation comment in .proto file."""
+        """Wall-clock cadence (the paper's interval T): asked after every big step by clients in --sync_mode async;
+        true once the PS --sync_seconds have passed since the last sync. Not used in --sync_mode sync.
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
     def NotifyParametersReceived(self, request, context):
-        """Missing associated documentation comment in .proto file."""
+        """Acknowledges SendUpdatedParameters (and SendRavanUpdate).
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
     def NotifyModelStateReceived(self, request, context):
-        """Missing associated documentation comment in .proto file."""
+        """Acknowledges GetLatestModelState.
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
     def NotifyInitialModelReceived(self, request, context):
-        """Missing associated documentation comment in .proto file."""
+        """Acknowledges SendInitialModel.
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
     def NegotiateInitialUpload(self, request, context):
-        """Missing associated documentation comment in .proto file."""
+        """Step 1 "Model initialization": decides which client bootstraps the model. Only worker 0 talking to PS
+        rank 0 is allowed to upload; every other client downloads (SendInitialModel).
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
     def ReceiveRavanState(self, request_iterator, context):
         """Finetuning (RAVAN): state-based synchronisation, served by server/ravan_ps.py
+        Step 4, upload half, for RAVAN (reparametrisation phi = {H_i}): the client sends the products s_i * R_i.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
     def SendRavanUpdate(self, request, context):
-        """Missing associated documentation comment in .proto file."""
+        """Step 4, download half, for RAVAN: the mean of the products. Acknowledged with NotifyParametersReceived.
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
@@ -244,7 +276,12 @@ def add_ParameterServerServicer_to_server(servicer, server):
 
  # This class is part of an EXPERIMENTAL API.
 class ParameterServer(object):
-    """Missing associated documentation comment in .proto file."""
+    """Client <-> parameter server (PS) protocol. Every call is made by a client (a site; under FSDP only its rank 0)
+    over one outbound connection. Names of the position paper "Democratizing LLM Training with the Edge" (Section
+    III-B5, protocol steps 1-6, and Algorithm 1) are given per RPC; docs/paper-mapping.md has the full table.
+    The "gradients" of this protocol are pseudo-gradients, global - local, i.e. the negative of the paper's
+    delta = phi_c - phi_PS; the PS averages them and applies them with SGD at learning rate 1.0.
+    """
 
     @staticmethod
     def ReceiveGradients(request_iterator,
