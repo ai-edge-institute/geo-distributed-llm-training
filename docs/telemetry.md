@@ -126,6 +126,7 @@ One point per type per round, written when every client has acknowledged the rou
 | `bytes_out` | bytes | parameters sent in the round (all clients) |
 | `allreduce_ms` | ms | all-reduce between parameter servers in the round (0 without one) |
 | `comp_ratio` | 0-1 | compression on: received payload / raw tensor bytes (`numel * element_size` at the wire dtype) of the round's updates; the same definition as the client's `comp_ratio` |
+| `stale_updates` | count | client updates of the round discarded because they were based on an older model version (issue #40); written when the PS runs with `--round_timeout`, or when the round discarded at least one update |
 
 Several parameter servers of one run write the same series unless each gets its own `GDLT_SITE`.
 
