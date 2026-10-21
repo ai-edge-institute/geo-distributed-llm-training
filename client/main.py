@@ -40,7 +40,7 @@ from client.tasks.pretrain_task import PretrainTask
 
 from typing import Literal, Optional
 
-from pydantic import Field
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings
 
 def create_logger(config: TrainingConfig, dist_local_rank):
@@ -131,8 +131,8 @@ class ProgramArguments(BaseSettings):
     save_on_sync: bool = Field(default=False, description="Save a checkpoint at every global synchronization.")
     disable_opentele: bool = Field(default=True, action="store_false", description="Deprecated. This argument is retained for backward compatibility only and currently has no effect. Metrics reporting is disabled by default. To enable it, use `enable_stats_upload` instead.")
     enable_stats_upload: bool = Field(default=False, action="store_true", description="Enable metrics reporting to the visualization server (telemetry contract v2, docs/telemetry.md): InfluxDB from VIS_INFLUX_URL/ORG/TOKEN/BUCKET, run tag = the run name (--run_name), site tag = GDLT_SITE (default the hostname).")
-    sync_mode: str = Field("async", description="Synchronization mode: 'async' (time-based) or 'sync' (step-based)")
-    sync_interval: int = Field(60, description="Synchronization interval only applicable to 'sync' mode: big steps for 'sync'")
+    sync_mode: str = Field("async", description="Synchronization cadence. 'async' (default, wall-clock): after every big step the client asks the parameter server (CheckSyncStatus), which says yes once its --sync_seconds have passed (the paper's interval T). 'sync' (step-based): the client syncs every --sync_steps big steps (the paper's local steps H).")
+    sync_interval: int = Field(60, validation_alias=AliasChoices("sync_steps", "sync_interval"), description="Big steps (optimizer steps) between two synchronizations in 'sync' mode (default 60; the paper's local steps H). Not used in 'async' mode, where the parameter server's --sync_seconds sets the cadence. --sync_interval is the old name of this option and still works.")
     max_sync_rounds: int = Field(-1, description="Maximum number of synchronization rounds before termination (-1 for unlimited)")
     seed: Optional[int] = Field(None, description="Fixed seed term: replaces int(time.time()) in the per-process seeds (RANDOM_SEED * rpc_worker_rank + dist_rank + seed) of the model init and the data order. Takes precedence over the GDLT_SEED environment variable. Default: time-based, every run differs.")
     deterministic: bool = Field(default=False, description="Call torch.use_deterministic_algorithms(True, warn_only=True) and set CUBLAS_WORKSPACE_CONFIG=:4096:8 when it is unset. GDLT_DETERMINISTIC=1 in the environment does the same.")
@@ -151,8 +151,16 @@ def args_from_model(parser: argparse.ArgumentParser, model: ProgramArguments) ->
         }
         if field.annotation is bool:
             arguments["action"] = "store_true"
+        # A field with validation_alias=AliasChoices(...) is offered under every alias, in the order given
+        # (--sync_steps and its old name --sync_interval); the value always lands in the field's own name.
+        option_names = [name]
+        if isinstance(field.validation_alias, AliasChoices):
+            option_names = [alias for alias in field.validation_alias.choices if isinstance(alias, str)]
+            if name not in option_names:
+                option_names.append(name)
+            arguments["metavar"] = option_names[0].upper()
 
-        parser.add_argument(f"--{name}", **arguments)
+        parser.add_argument(*[f"--{option}" for option in option_names], **arguments)
 
     args = parser.parse_args()
     argument_parser_output = vars(args)
