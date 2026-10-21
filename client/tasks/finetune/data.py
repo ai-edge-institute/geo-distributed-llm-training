@@ -4,8 +4,10 @@ question answering on a tokenised SQuAD split.
 Carried over from ``init_dataloader`` of the finetuning branch's ``client/train.py`` (refactor-phase2
 before the merge with main); the data order is unchanged:
 
-* the data is split across the RPC workers (``rpc_worker_rank`` of ``rpc_num_workers``), not across the
-  FSDP ranks of one client;
+* ``data_shard: none`` (default): the data is split across the RPC workers (``rpc_worker_rank`` of
+  ``rpc_num_workers``), not across the FSDP ranks of one client; ``data_shard: client``: the training data is
+  split into the global shard ``rpc_worker_rank * world_size + rank`` of ``rpc_num_workers * world_size``
+  (``client/utils/data_shard.py``); the validation data keeps the RPC split in both modes;
 * text generation: ``IterableTextDataset`` on ``client/data/<dataset>/{train,val}.bin``, the training split
   shuffled with ``base_seed``;
 * question answering: ``torch.load`` of ``client/data/<dataset>/{train,val}_<model>.bin`` (written by
@@ -22,17 +24,20 @@ from torch.utils.data import DataLoader
 
 from client.utils.IterableTextDataset import IterableTextDataset
 from client.utils.config import FinetuneTaskEnum
+from client.utils.data_shard import client_shard, log_shard
 
 
-def build_finetune_datasets(config, base_seed, rpc_worker_rank, rpc_num_workers, logger):
-    """Return ``(train_dataset, val_dataset)`` for ``config.finetune_task``."""
+def build_finetune_datasets(config, base_seed, rpc_worker_rank, rpc_num_workers, logger, rank=-1, world_size=-1):
+    """Return ``(train_dataset, val_dataset)`` for ``config.finetune_task``; ``rank``/``world_size`` are the
+    torchrun ones (-1 without torchrun), used only by ``data_shard: client``."""
+    if config.data_shard == "client":
+        train_rank, train_world = client_shard(rpc_worker_rank, rpc_num_workers, rank, world_size)
+    else:
+        train_rank, train_world = rpc_worker_rank, rpc_num_workers
     if config.finetune_task == FinetuneTaskEnum.text_generation:
         data_dir = os.path.join("client/data", config.dataset)
         train_file_path = os.path.join(data_dir, "train.bin")
         val_file_path = os.path.join(data_dir, "val.bin")
-
-        rank = rpc_worker_rank
-        world_size = rpc_num_workers
 
         train_dataset = IterableTextDataset(
             train_file_path,
@@ -42,17 +47,19 @@ def build_finetune_datasets(config, base_seed, rpc_worker_rank, rpc_num_workers,
             model_name=config.model.name,
             shuffle=True,
             base_seed=base_seed,
-            rank=rank,
-            world_size=world_size,
+            rank=train_rank,
+            world_size=train_world,
         )
+        log_shard(logger, config.data_shard, train_rank, train_world, train_dataset.data_len, "windows",
+                  f", window starts [{train_dataset.start_idx}, {train_dataset.start_idx + train_dataset.data_len})")
         val_dataset = IterableTextDataset(
             val_file_path,
             config.model.block_size,
             "val",
             logger=logger,
             model_name=config.model.name,
-            rank=rank,
-            world_size=world_size,
+            rank=rpc_worker_rank,
+            world_size=rpc_num_workers,
         )
     elif config.finetune_task == FinetuneTaskEnum.question_answering:
         data_dir = os.path.join("client/data", config.dataset)
@@ -64,25 +71,31 @@ def build_finetune_datasets(config, base_seed, rpc_worker_rank, rpc_num_workers,
         full_train_dataset = torch.load(train_file_path, weights_only=False)
         full_val_dataset = torch.load(val_file_path, weights_only=False)
 
-        # Split dataset between workers
-        if rpc_num_workers > 1:
-            total_train_samples = len(full_train_dataset)
-            total_val_samples = len(full_val_dataset)
+        # Split the training data into the shard of this process (none: the RPC worker) and the validation
+        # data between the RPC workers
+        total_train_samples = len(full_train_dataset)
+        train_start_idx, train_end_idx = 0, total_train_samples
+        if train_world > 1:
+            train_start_idx = (total_train_samples * train_rank) // train_world
+            train_end_idx = (total_train_samples * (train_rank + 1)) // train_world
+            train_indices = list(range(train_start_idx, train_end_idx))
+            train_dataset = torch.utils.data.Subset(full_train_dataset, train_indices)
+        else:
+            train_dataset = full_train_dataset
+        log_shard(logger, config.data_shard, train_rank, train_world, len(train_dataset), "examples",
+                  f", examples [{train_start_idx}, {train_end_idx})")
 
-            train_start_idx = (total_train_samples * rpc_worker_rank) // rpc_num_workers
-            train_end_idx = (total_train_samples * (rpc_worker_rank + 1)) // rpc_num_workers
+        if rpc_num_workers > 1:
+            total_val_samples = len(full_val_dataset)
 
             val_start_idx = (total_val_samples * rpc_worker_rank) // rpc_num_workers
             val_end_idx = (total_val_samples * (rpc_worker_rank + 1)) // rpc_num_workers
 
-            train_indices = list(range(train_start_idx, train_end_idx))
             val_indices = list(range(val_start_idx, val_end_idx))
 
-            train_dataset = torch.utils.data.Subset(full_train_dataset, train_indices)
             val_dataset = torch.utils.data.Subset(full_val_dataset, val_indices)
         else:
-            # Single worker: use full datasets
-            train_dataset = full_train_dataset
+            # Single worker: full validation set
             val_dataset = full_val_dataset
             print(f"📊 SINGLE WORKER - Using full datasets:")
             print(f"   Train: {len(train_dataset)} samples")
@@ -92,10 +105,11 @@ def build_finetune_datasets(config, base_seed, rpc_worker_rank, rpc_num_workers,
     return train_dataset, val_dataset
 
 
-def init_finetune_dataloader(config, base_seed, rpc_worker_rank, rpc_num_workers, logger, dataloader_workers=8):
+def init_finetune_dataloader(config, base_seed, rpc_worker_rank, rpc_num_workers, logger, dataloader_workers=8,
+                             rank=-1, world_size=-1):
     """Return ``(train_loader, val_loader)`` for ``config.finetune_task``."""
     train_dataset, val_dataset = build_finetune_datasets(
-        config, base_seed, rpc_worker_rank, rpc_num_workers, logger
+        config, base_seed, rpc_worker_rank, rpc_num_workers, logger, rank=rank, world_size=world_size
     )
     shuffle_train = config.finetune_task == FinetuneTaskEnum.question_answering
     device = config.device

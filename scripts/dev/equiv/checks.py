@@ -37,6 +37,12 @@
                                          compute_time), i.e. no stale value is resent; --legacy also requires
                                          the contract-v1 points (VIS_LEGACY_MEASUREMENT=1) for every client
 
+  data_shard <run> --clients N [--mode client|none]
+                                         data_shard (issue #37, Q12/E4s): every process of every client logged
+                                         one "data_shard=<mode> shard <g>/<n> (<k> windows|examples, ...)" line
+                                         (stdout and the logger copy count once);
+                                         the shards are 0..n-1, each owned once; their training ranges are
+                                         pairwise disjoint (mode client); n = N for single-process clients
 check.json: {"pass": bool, "message": str, "values": {..., "compare": {...}}}; compare.py requires the
 "compare" values of golden and candidate to be equal.
 """
@@ -354,6 +360,50 @@ def resume(run, argv):
                  f"syncs {b_sync} on the schedule of phase A {a_sync}", vals)
 
 
+SHARD_RE = re.compile(r"data_shard=(\w+) shard (\d+)/(\d+) \((\d+) (windows|examples), "
+                      r"(?:window starts|examples) \[(\d+), (\d+)\)\)")
+
+
+def data_shard(run, argv):
+    nclients = arg(argv, "--clients", 2, int)
+    mode = arg(argv, "--mode", "client")
+    probs, shards = [], {}
+    logs = sorted(f for f in os.listdir(os.path.join(run, "logs")) if re.match(r"client\d+\.log$", f))
+    if len(logs) != nclients:
+        probs.append(f"{len(logs)} client logs, expected {nclients}")
+    for name in logs:
+        found = (SHARD_RE.search(l) for l in open(os.path.join(run, "logs", name), errors="replace"))
+        lines = sorted({m.groups() for m in found if m})   # print and logger.info write the same line
+        if not lines:
+            probs.append(f"{name}: no data_shard line")
+        for md, g, n, k, unit, a, b in lines:
+            if md != mode:
+                probs.append(f"{name}: data_shard={md}, expected {mode}")
+            key = int(g)
+            if key in shards:
+                probs.append(f"shard {g} logged twice ({shards[key]['log']}, {name})")
+            shards[key] = {"log": name, "n": int(n), "items": int(k), "unit": unit, "range": [int(a), int(b)]}
+            if int(b) - int(a) != int(k):
+                probs.append(f"{name}: shard {g} range [{a}, {b}) does not hold {k} {unit}")
+    counts = {s["n"] for s in shards.values()}
+    if len(counts) != 1:
+        probs.append(f"shard counts differ: {sorted(counts)}")
+    elif mode == "client":
+        n = counts.pop()
+        if sorted(shards) != list(range(n)):
+            probs.append(f"shards {sorted(shards)} logged, expected 0..{n - 1}")
+        if n < nclients:
+            probs.append(f"{n} shards for {nclients} clients")
+        ranges = sorted((s["range"][0], s["range"][1], g) for g, s in shards.items())
+        for (a0, b0, g0), (a1, b1, g1) in zip(ranges, ranges[1:]):
+            if a1 < b0:
+                probs.append(f"shards {g0} [{a0}, {b0}) and {g1} [{a1}, {b1}) overlap")
+    vals = {"shards": {str(g): s for g, s in sorted(shards.items())}}
+    vals["compare"] = {"shards": {str(g): [s["n"], s["items"], s["range"]] for g, s in sorted(shards.items())}}
+    desc = ", ".join(f"{g}/{s['n']} [{s['range'][0]}, {s['range'][1]}) {s['log']}" for g, s in sorted(shards.items()))
+    return write(run, not probs, "; ".join(probs) or f"data_shard={mode}: {desc}; disjoint", vals)
+
+
 def _influx(*args):
     p = subprocess.run([sys.executable, os.path.join(HERE, "influx_tool.py"), *args],
                        capture_output=True, text=True, timeout=300)
@@ -460,7 +510,7 @@ def main(argv):
         sys.exit(__doc__)
     run = os.path.abspath(argv[2])
     _STATS["run"] = run
-    fn = {"multi_ps": multi_ps, "recovery": recovery, "resume": resume, "telemetry": telemetry}.get(argv[1])
+    fn = {"multi_ps": multi_ps, "recovery": recovery, "data_shard": data_shard, "resume": resume, "telemetry": telemetry}.get(argv[1])
     if fn is None:
         sys.exit(__doc__)
     sys.exit(fn(run, argv[3:]))

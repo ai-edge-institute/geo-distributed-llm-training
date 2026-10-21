@@ -178,6 +178,7 @@ E-tier state is compared through `state_stats.json`, not element-wise, and the l
 | Q2 | Q1 with 2 clients on one card | 1 | gpu |
 | Q3 | 2 PS (gloo) x 1 client, ps_sync_interval 1, 2 rounds; check: PS states equal | 1 | gpu |
 | Q4 | Q2, client 1 killed after round 1 and restored; check: restored == PS, 3 rounds | 1 | gpu |
+| Q12 | data sharding (issue #37): Q2 with `data_shard: client`; check `checks.py data_shard`: shards 0/2 and 1/2, one per client, disjoint window ranges | 1 | gpu |
 | Q1c | Q1 on CPU only (`device: cpu`, no visible card; refs from T1.4 on) | 0 | cpu |
 | Q11 | resume (issue #36): Q1 topology, phase A 2 rounds with `always_save_checkpoint` (checkpoint every 10 iterations, the last at 39) exits, the PS is replaced by a fresh one, phase B (`client0-r1`, same run directory) starts with `init_from: resume` and runs 2 rounds; check `checks.py resume`: resumed at phase A's latest checkpoint, first step = that iteration, no repeated eval, syncs on phase A's schedule, `ckpt.pt` == the latest named checkpoint | 1 | gpu |
 | Q5 | Q2 + `--enable_stats_upload` on clients and PS to the local InfluxDB, bucket `gdlt_refactor_test`; check: telemetry contract v2 (`docs/telemetry.md`): every client and PS type, tags, one timestamp per report (`checks.py telemetry`); settings in `scenarios/_telemetry.sh` | 1 | gpu |
@@ -187,6 +188,7 @@ E-tier state is compared through `state_stats.json`, not element-wise, and the l
 | E2 | Llama-3.2-1B from scratch, 1 PS + 2 clients, 2 rounds x 1 big step, no checkpoints | 2 | fsdp |
 | E3 | GPT-2 124M, 2 PS x 1 client, 3 rounds; check: PS states equal | 2 | fsdp |
 | E4 | GPT-2 124M FedAvg configs, 1 PS + 3 clients, 3 rounds x 20 big steps | 3 | fedavg |
+| E4s | E4 with `data_shard: client` (issue #37): client r trains on shard r/3; own golden; check `checks.py data_shard` | 3 | fedavg |
 | E5 | E1 topology with a kill and restore after round 1, 3 rounds | 2 | fsdp |
 | E6 | E4 + upload (clients and PS, contract v2) to the local stack (compare with E4 runs: `--scenario-alias E6=E4`); `GDLT_INFLUX_BUCKET=gdlt_backbone GDLT_RUN_TAG=<tag> GDLT_SITES="osu utaustin umich"` makes it a dashboard run | 3 | fedavg |
 | E7 | E1 topology with `--payload_compression quant --quantization_mode minmax_uint16` on client and PS; golden from `golden-commopt` (flag style picked from the ref) | 2 | fsdp |

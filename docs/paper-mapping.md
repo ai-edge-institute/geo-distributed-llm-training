@@ -118,7 +118,7 @@ The paper evaluates five distributed fine-tuning algorithms (Section III-C3). Th
 | Paper | Status on `main` | Tracked in |
 |---|---|---|
 | straggler "timeout T at the PS": clients that time out share their current parameters | the PS waits for every client of a round (the finetuning PS in `sync` mode answers a waiting client with the current global state after 600 s; the pending round is not aggregated) | #40 |
-| per-client data partitions ("their local datasets") | pretraining splits the token file by FSDP rank only, so single-process clients read the same data and differ only by their shuffle seed; finetuning splits by client but not by FSDP rank | #37 |
+| per-client data partitions ("their local datasets") | opt-in: YAML `data_shard: client` gives every client (and every FSDP rank) its own contiguous shard of one shared training file; the default `none` keeps the legacy splits (pretraining by FSDP rank only, finetuning by client only); separate per-site datasets are not modelled | #37 |
 | one-time token on rejoin; "TLS encryption and access control" at the PS | not implemented: `grpc.insecure_channel` / `add_insecure_port` | - |
 | quantisation chosen from "the observed network link rate"; adaptive compression (IV-C) | static `--payload_compression` / `--quantization_mode` / `--use_low_precision` | - |
 | restore "its last saved optimizer states" | `--restore_from_failure` loads the PS model only; the resume path (`init_from: resume`) is being fixed | #36 |
