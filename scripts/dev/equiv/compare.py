@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """compare.py <golden-dir> <candidate-dir> --profile cpu|gpu|fsdp|fedavg|feature [--md] [--normalise-paths]
                                           [--rename-map FILE] [--tolerances FILE] [--no-state]
-                                          [--scenario-alias CAND=GOLDEN]
+                                          [--scenario-alias CAND=GOLDEN] [--declared-new REGEX]
 
 Compares two harness run directories and prints one row per check: metric, golden, candidate,
 max |d|, tolerance, pass/fail. Exit 1 on any failure, 2 on a usage error.
@@ -18,6 +18,9 @@ payload MB), initial model, restored-worker sends, outdated gradients; per check
 --normalise-paths   strip the run directories (and .../work|runs/... prefixes) from compared strings.
 --scenario-alias    CAND=GOLDEN: a candidate of scenario CAND may be compared with a golden of scenario GOLDEN
                     (a scenario that only adds to another, e.g. E6=E4: E4 plus the telemetry upload).
+--declared-new      REGEX: candidate checkpoint files whose name matches REGEX and that the golden lacks are a
+                    declared addition (listed in a passing row) instead of extra files, e.g. '^ckpt[.]pt$' for
+                    goldens recorded before ckpt.pt existed (issue #36). Files the golden has are compared as usual.
 Tolerances come from tolerances.json next to this file (or --tolerances).
 """
 import argparse
@@ -29,6 +32,11 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+DECLARED_NEW = None   # --declared-new: compiled regex over checkpoint file names
+
+
+def declared_new(name):
+    return DECLARED_NEW is not None and DECLARED_NEW.search(os.path.basename(name)) is not None
 
 
 # ------------------------------------------------------------------ loading
@@ -273,8 +281,11 @@ def check_client(t, r, g_ev, c_ev, tol, norm, rename):
     if gn or cn:
         miss = sorted(set(gn) - set(cn))
         extra = sorted(set(cn) - set(gn))
+        new = [x for x in extra if declared_new(x[1])]
+        extra = [x for x in extra if not declared_new(x[1])]
         t.add(f"{label} checkpoint names", f"{len(gn)} files", f"{len(cn)} files", None, "same set", not miss and not extra,
-              "; ".join(x for x in (f"missing {miss[:2]}" if miss else "", f"extra {extra[:2]}" if extra else "") if x))
+              "; ".join(x for x in (f"missing {miss[:2]}" if miss else "", f"extra {extra[:2]}" if extra else "",
+                                    f"declared new {new[:2]}" if new else "") if x))
 
 
 def ckpt_name(name, tol, rename, norm):
@@ -384,6 +395,11 @@ def check_state(t, G, C, tol, rename):
             t.add(f"state {key}", "file" if key in g_files else "stats", "file" if ck in c_files else "stats", None,
                   f"atol {atol:g}", False, "golden and candidate hold different state forms")
     extra = sorted(set(c_index.values()) - seen)
+    new = [k for k in extra if declared_new(k)]
+    extra = [k for k in extra if not declared_new(k)]
+    if new:
+        t.add("state declared new checkpoints", "-", f"{len(new)}", None, f"--declared-new {DECLARED_NEW.pattern}", True,
+              ", ".join(new[:4]))
     if extra:
         t.add("state extra checkpoints", "-", f"{len(extra)}", None, "same set", False, ", ".join(extra[:3]))
 
@@ -432,7 +448,11 @@ def main(argv=None):
     ap.add_argument("--rename-map")
     ap.add_argument("--tolerances", default=os.path.join(HERE, "tolerances.json"))
     ap.add_argument("--no-state", action="store_true", help="skip the tensor/state checks")
+    ap.add_argument("--declared-new", metavar="REGEX",
+                    help="candidate checkpoint names matching REGEX that the golden lacks are a declared addition")
     a = ap.parse_args(argv)
+    global DECLARED_NEW
+    DECLARED_NEW = re.compile(a.declared_new) if a.declared_new else None
     for d in (a.golden, a.candidate):
         if not os.path.isdir(os.path.join(d, "trace")):
             print(f"compare.py: {d} has no trace/ directory", file=sys.stderr)

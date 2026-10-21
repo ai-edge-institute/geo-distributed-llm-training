@@ -14,6 +14,14 @@
              [--ps-restore-log no]       the PS does not log restore sends (finetuning PS): the restore is
                                          taken from the client trace only (default: exactly one PS send)
              [--extra-problems "a; b"]   problems found by the scenario itself, reported with the others
+  resume     <run> [--client R] [--rounds N]
+                                         init_from: resume (Q11): incarnation 0 of client R (default 0) ran
+                                         and exited 0 with ckpt.pt == its latest regular checkpoint; incarnation
+                                         1 logged "Resumed from <ckpt.pt>: iteration k, best_val_loss v" with
+                                         k = the iteration of that checkpoint > 0 and v = the best val loss of
+                                         incarnation 0; its first step is k and its steps run on from k without
+                                         gaps; no evaluation at k; its syncs (N, default 2) stay on the sync
+                                         schedule of incarnation 0; no sync checkpoint of the initial model
   telemetry  <run> --clients N [--allow-missing t1,t2] [--require t3,t4] [--ps-require t5] [--no-ps]
              [--legacy pretraining|finetuning] [--task pretrain|finetune] [--method none|lora|...]
                                          contract v2 (docs/telemetry.md): points of the run's tag (<run>/run_tag)
@@ -235,6 +243,110 @@ def recovery(run, argv):
                  f"victim client{victim} killed after round 1, restored version {v}, restored model == PS model, {total_rounds} rounds", vals)
 
 
+RE_RESUMED = re.compile(r"Resumed from (\S+): iteration (\d+), best_val_loss (\S+)")
+RE_REGULAR_CKPT = re.compile(r"^(?:best-)?(\d+)-(\d+)-[-+]?[\d.]+\.pt$")
+
+
+def resume(run, argv):
+    r = arg(argv, "--client", 0, int)
+    rounds = arg(argv, "--rounds", 2, int)
+    clients, ps = trace(run)
+    probs, vals = [], {}
+    drv = json.load(open(os.path.join(run, "driver.json"))) if os.path.exists(os.path.join(run, "driver.json")) else {}
+    ex = drv.get("exit", {})
+    vals["exit"] = ex
+    for n in (f"client{r}", f"client{r}-r1"):
+        if ex.get(n) != 0:
+            probs.append(f"{n} exit {ex.get(n)}, expected 0")
+    ev = clients.get(r, [])
+    a = [e for e in ev if e.get("inc", 0) == 0]
+    b = [e for e in ev if e.get("inc", 0) == 1]
+    if not b:
+        probs.append(f"client{r} has no resumed incarnation (inc 1) in the trace")
+    # incarnation 0: its latest regular checkpoint and ckpt.pt (same bytes)
+    stats_path = os.path.join(run, "state", "state_stats.json")
+    stats = json.load(open(stats_path)) if os.path.exists(stats_path) else {}
+    regular = []
+    for key, st in stats.items():
+        lab, _, name = key.partition("/")
+        m = RE_REGULAR_CKPT.match(name)
+        if lab == f"client{r}" and m:
+            regular.append((int(m.group(1)), name, st.get("sha256")))
+    latest = max(regular) if regular else None
+    a_ckpt = stats.get(f"client{r}/ckpt.pt")
+    vals["phase_a_latest"] = latest[1] if latest else None
+    if latest is None:
+        probs.append(f"client{r}: no regular checkpoint in phase A")
+    elif a_ckpt is None:
+        probs.append(f"client{r}: phase A wrote no ckpt.pt")
+    elif a_ckpt.get("sha256") != latest[2]:
+        probs.append(f"client{r}: ckpt.pt differs from the latest regular checkpoint {latest[1]}")
+    k_a = latest[0] if latest else None
+    vals["phase_a_ckpt_iter"] = k_a
+    if a_ckpt is not None and a_ckpt.get("scalars", {}).get("iter_num") != k_a:
+        probs.append(f"client{r}: ckpt.pt iter_num {a_ckpt.get('scalars', {}).get('iter_num')}, expected {k_a}")
+    # incarnation 1: the Resumed line
+    found = None
+    for name in (f"client{r}-r1.train.log", f"client{r}-r1.log"):
+        p = os.path.join(run, "logs", name)
+        if os.path.exists(p):
+            for line in open(p, errors="replace"):
+                m = RE_RESUMED.search(re.sub(r"\x1b\[[0-9;]*m", "", line))
+                if m:
+                    found = m
+                    break
+        if found:
+            break
+    if not found:
+        probs.append(f"client{r}-r1: no 'Resumed from ...' line")
+        k = None
+    else:
+        k = int(found.group(2))
+        vals["resumed_iter"] = k
+        vals["resumed_best_val_loss"] = found.group(3)
+        if not found.group(1).endswith("/ckpt/rank%d/ckpt.pt" % r) and not found.group(1).endswith("/ckpt.pt"):
+            probs.append(f"client{r}-r1: resumed from {found.group(1)}, not a ckpt.pt")
+        if k <= 0:
+            probs.append(f"client{r}-r1: resumed at iteration {k}, expected > 0")
+        if k_a is not None and k != k_a:
+            probs.append(f"client{r}-r1: resumed at iteration {k}, phase A's latest checkpoint is iteration {k_a}")
+        a_evals = [e["val_loss"] for e in a if e["kind"] == "eval" and e.get("val_loss") is not None]
+        if a_evals and found.group(3) != f"{min(a_evals):.4f}":
+            probs.append(f"client{r}-r1: best_val_loss {found.group(3)}, phase A's best eval {min(a_evals):.4f}")
+    steps = [e["iter"] for e in b if e["kind"] == "step"]
+    vals["phase_b_steps"] = [steps[0], steps[-1], len(steps)] if steps else []
+    if not steps:
+        probs.append(f"client{r}-r1: no step lines")
+    elif k is not None:
+        if steps[0] != k:
+            probs.append(f"client{r}-r1: first step {steps[0]}, expected the resumed iteration {k}")
+        if steps != list(range(steps[0], steps[0] + len(steps))):
+            probs.append(f"client{r}-r1: steps not contiguous from {steps[0]}")
+    b_evals = [e["iter"] for e in b if e["kind"] == "eval"]
+    vals["phase_b_evals"] = b_evals
+    if k is not None and k in b_evals:
+        probs.append(f"client{r}-r1: evaluated again at the resumed iteration {k}")
+    a_sync = [e["iter"] for e in a if e["kind"] == "sync"]
+    b_sync = [e["iter"] for e in b if e["kind"] == "sync"]
+    vals["syncs"] = [a_sync, b_sync]
+    if len(b_sync) != rounds:
+        probs.append(f"client{r}-r1: {len(b_sync)} syncs, expected {rounds}")
+    if a_sync:
+        period = a_sync[0] + 1
+        off = [i for i in b_sync if (i + 1) % period]
+        if off:
+            probs.append(f"client{r}-r1: syncs {off} off phase A's schedule (every {period} iterations)")
+    b_names = [e["name"] for e in b if e["kind"] == "ckpt"]
+    if any(n.startswith("sync-model_version-") and "-iter-0-" in n for n in b_names):
+        probs.append(f"client{r}-r1: wrote a sync checkpoint of the initial model")
+    vals["phase_b_ckpts"] = sorted(b_names)
+    vals["compare"] = {k2: vals.get(k2) for k2 in ("phase_a_ckpt_iter", "resumed_iter", "resumed_best_val_loss",
+                                                 "phase_b_steps", "phase_b_evals", "syncs")}
+    return write(run, not probs, "; ".join(probs) or
+                 f"resumed at iteration {k} from ckpt.pt (= {vals['phase_a_latest']}), first step {steps[0] if steps else None}, "
+                 f"syncs {b_sync} on the schedule of phase A {a_sync}", vals)
+
+
 def _influx(*args):
     p = subprocess.run([sys.executable, os.path.join(HERE, "influx_tool.py"), *args],
                        capture_output=True, text=True, timeout=300)
@@ -330,7 +442,7 @@ def main(argv):
         sys.exit(__doc__)
     run = os.path.abspath(argv[2])
     _STATS["run"] = run
-    fn = {"multi_ps": multi_ps, "recovery": recovery, "telemetry": telemetry}.get(argv[1])
+    fn = {"multi_ps": multi_ps, "recovery": recovery, "resume": resume, "telemetry": telemetry}.get(argv[1])
     if fn is None:
         sys.exit(__doc__)
     sys.exit(fn(run, argv[3:]))
