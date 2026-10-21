@@ -46,7 +46,8 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
                  master_port=29500,  # Port for distributed communication
                  payload_compression='off',  # shared/compression: off | quant | quant_huffman
                  quantization_mode='minmax_uint16',  # minmax_uint8 | minmax_uint16
-                 telemetry=None):  # client.utils.telemetry.PSRoundStats (--enable_stats_upload) or None
+                 telemetry=None,  # client.utils.telemetry.PSRoundStats (--enable_stats_upload) or None
+                 round_timeout=0.0):  # seconds from a round's first upload to its forced aggregation (0 = off)
         self.lock = threading.Lock()
         self.telemetry = telemetry
         self.init_condition = threading.Condition(self.lock)
@@ -61,6 +62,15 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         self.model = None
         self.optimizer = None
         self.init_send_counter = num_workers - 1
+
+        # Round timeout (--round_timeout, issue #40): a timer armed by the first upload of a round
+        # aggregates the uploads that arrived when it expires. _round_token identifies the armed timer;
+        # completing a round bumps it, so a timer that fires late finds a different token and does nothing.
+        self.round_timeout = float(round_timeout or 0.0)
+        self._round_timer = None
+        self._round_token = 0
+        # Uploads that joined the round being sent (fresh and stale); the acknowledgements to expect
+        self._round_participants = num_workers
 
         # Tracking training statistics
         self.total_big_steps = 0
@@ -88,6 +98,10 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
         self.log_and_print(f"Parameter Server initialized with {num_workers} workers and {sync_interval}s sync interval")
         if self.enable_ps_allreduce:
             self.log_and_print(f"Multi-PS setup: rank {ps_rank}/{num_ps}, sync interval: {ps_sync_interval}")
+        if self.round_timeout > 0:
+            self.log_and_print(f"Round timeout: {self.round_timeout:g}s from the first upload of a round")
+            if self.telemetry is not None:
+                self.telemetry.report_stale = True
 
         self.use_low_precision = use_low_precision
         self.dtype = torch.bfloat16 if use_low_precision else torch.float32
@@ -236,8 +250,13 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
                 raw = raw_tensor_bytes(grads, self.dtype) if self.codec.enabled else None
                 self.telemetry.received(data_size, raw)
 
+            first_of_round = self.curr_update_size == 0
             if worker_model_version != self.latest_model_version:
                 self.log_and_print(f"Received outdated gradients (version {worker_model_version}). Current version: {self.latest_model_version}. Discarding.")
+                self.log_and_print(f"Round {self.client_ps_round_counter + 1}: discarded stale update from worker {context.peer()} "
+                                   f"(version {worker_model_version} < {self.latest_model_version})")
+                if self.telemetry is not None:
+                    self.telemetry.stale()
             else:
                 if self.accumulated_grads is None:
                     self.accumulated_grads = [g.float().clone() for g in grads]  # Convert to float32
@@ -251,55 +270,100 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             self.log_and_print(f"Received gradients (version {worker_model_version}) from worker. Current update size: {self.curr_update_size}/{self.batch_update_size}. Big steps: {big_steps}")
 
             if self.curr_update_size >= self.batch_update_size:
-                # Assert that the number of accumulated gradients matches the number of model parameters
-                assert len(list(self.model.parameters())) == len(self.accumulated_grads), \
-                    "Mismatch between number of model parameters and accumulated gradients"
-                
-                # Average the gradients based on the number of workers that have sent gradients
-                self.log_and_print(f"Averaging gradients based on {self.total_aggregated_worker_num} workers")
-                for grad in self.accumulated_grads:
-                    grad /= self.total_aggregated_worker_num
-                
-                # Apply gradients to the model; We do not average the gradients here
-                for param, grad in zip(self.model.parameters(), self.accumulated_grads):
-                    assert param.shape == grad.shape, \
-                        f"Shape mismatch: param {param.shape}, grad {grad.shape}"
-                    param.grad = grad
+                self._complete_round(timed_out=False)
+            elif first_of_round and self.round_timeout > 0:
+                self._arm_round_timer()
 
-                # Step the optimizer
-                self.optimizer.step()
-                self.optimizer.zero_grad()
-                self.log_and_print(f"All gradients received and applied. Total big steps: {self.total_big_steps}. Switching to SENDING phase.")
-                
-                # Increment round counter after local model update
-                self.client_ps_round_counter += 1
-                
-                # Check if it's time for PS-to-PS sync
-                if (self.enable_ps_allreduce and 
-                    self.client_ps_round_counter % self.ps_sync_interval == 0):
-                    # Phase transition: RECEIVING → ALLREDUCE_SYNC → SENDING
-                    self.phase = Phase.ALLREDUCE_SYNC
-                    self.log_and_print(f"Round {self.client_ps_round_counter}: triggering PS all-reduce sync.")
-                    all_reduce_start_time = time.time()
-                    self.perform_model_allreduce()
-                    all_reduce_end_time = time.time()
-                    self.phase = Phase.SENDING
-                    self.log_and_print(f"PS all-reduce sync complete. Time taken: {all_reduce_end_time - all_reduce_start_time:.2f} seconds. Switching to SENDING phase.")
-                    if self.telemetry is not None:
-                        self.telemetry.aggregated(self.total_aggregated_worker_num,
-                                                  all_reduce_end_time - all_reduce_start_time)
-                else:
-                    # Normal path: RECEIVING → SENDING
-                    self.phase = Phase.SENDING
-                    self.log_and_print(f"Round {self.client_ps_round_counter}: local update only. Switching to SENDING phase.")
-                    if self.telemetry is not None:
-                        self.telemetry.aggregated(self.total_aggregated_worker_num, 0.0)
-
-                self.latest_model_state = copy.deepcopy(self.model.state_dict())
-                self.latest_model_version += 1
-                self.grad_condition.notify_all()
-        
         return parameter_server_pb2.EmptyResponse()
+
+    # ---- round completion and the round timeout (--round_timeout)
+    def _arm_round_timer(self):
+        """Called under the lock by the first upload of a round (round timeout on)."""
+        self._round_token += 1
+        timer = threading.Timer(self.round_timeout, self._on_round_timeout, args=(self._round_token,))
+        timer.daemon = True
+        self._round_timer = timer
+        timer.start()
+
+    def _cancel_round_timer(self):
+        if self._round_timer is not None:
+            self._round_timer.cancel()
+            self._round_timer = None
+        self._round_token += 1   # a timer already firing finds another token and returns
+
+    def _on_round_timeout(self, token):
+        with self.grad_condition:
+            if token != self._round_token or self.phase != Phase.RECEIVING or self.curr_update_size == 0:
+                return
+            self._round_timer = None
+            self._complete_round(timed_out=True)
+
+    def _complete_round(self, timed_out):
+        """Aggregate the round (called under the lock in RECEIVING): by the upload that completes it, or by the
+        round timer with the uploads that arrived (at least one). Switches to SENDING."""
+        self._cancel_round_timer()
+        self._round_participants = self.curr_update_size
+        if timed_out:
+            self.log_and_print(f"Round {self.client_ps_round_counter + 1}: aggregated {self.total_aggregated_worker_num}/"
+                               f"{self.batch_update_size} workers after timeout")
+        if self.total_aggregated_worker_num == 0:
+            # only stale uploads: nothing to apply; their senders get the current parameters
+            self.log_and_print(f"Round {self.client_ps_round_counter + 1}: no update of the current version among "
+                               f"{self.curr_update_size} upload(s); serving the current parameters (version "
+                               f"{self.latest_model_version}) without a model update. Switching to SENDING phase.")
+            self.phase = Phase.SENDING
+            if self.telemetry is not None:
+                self.telemetry.aggregated(0, 0.0)
+            self.grad_condition.notify_all()
+            return
+
+        # Assert that the number of accumulated gradients matches the number of model parameters
+        assert len(list(self.model.parameters())) == len(self.accumulated_grads), \
+            "Mismatch between number of model parameters and accumulated gradients"
+
+        # Average the gradients based on the number of workers that have sent gradients
+        self.log_and_print(f"Averaging gradients based on {self.total_aggregated_worker_num} workers")
+        for grad in self.accumulated_grads:
+            grad /= self.total_aggregated_worker_num
+
+        # Apply gradients to the model; We do not average the gradients here
+        for param, grad in zip(self.model.parameters(), self.accumulated_grads):
+            assert param.shape == grad.shape, \
+                f"Shape mismatch: param {param.shape}, grad {grad.shape}"
+            param.grad = grad
+
+        # Step the optimizer
+        self.optimizer.step()
+        self.optimizer.zero_grad()
+        self.log_and_print(f"All gradients received and applied. Total big steps: {self.total_big_steps}. Switching to SENDING phase.")
+
+        # Increment round counter after local model update
+        self.client_ps_round_counter += 1
+
+        # Check if it's time for PS-to-PS sync
+        if (self.enable_ps_allreduce and 
+            self.client_ps_round_counter % self.ps_sync_interval == 0):
+            # Phase transition: RECEIVING → ALLREDUCE_SYNC → SENDING
+            self.phase = Phase.ALLREDUCE_SYNC
+            self.log_and_print(f"Round {self.client_ps_round_counter}: triggering PS all-reduce sync.")
+            all_reduce_start_time = time.time()
+            self.perform_model_allreduce()
+            all_reduce_end_time = time.time()
+            self.phase = Phase.SENDING
+            self.log_and_print(f"PS all-reduce sync complete. Time taken: {all_reduce_end_time - all_reduce_start_time:.2f} seconds. Switching to SENDING phase.")
+            if self.telemetry is not None:
+                self.telemetry.aggregated(self.total_aggregated_worker_num,
+                                          all_reduce_end_time - all_reduce_start_time)
+        else:
+            # Normal path: RECEIVING → SENDING
+            self.phase = Phase.SENDING
+            self.log_and_print(f"Round {self.client_ps_round_counter}: local update only. Switching to SENDING phase.")
+            if self.telemetry is not None:
+                self.telemetry.aggregated(self.total_aggregated_worker_num, 0.0)
+
+        self.latest_model_state = copy.deepcopy(self.model.state_dict())
+        self.latest_model_version += 1
+        self.grad_condition.notify_all()
 
     def NotifyParametersReceived(self, request, context):
         with self.grad_condition:
@@ -307,7 +371,7 @@ class ParameterServer(parameter_server_pb2_grpc.ParameterServerServicer):
             self.log_and_print(f"Notified that parameters (version {self.latest_model_version}) were received. Remaining updates: {self.curr_update_size}")
 
             if self.telemetry is not None:
-                self.telemetry.notified(self.batch_update_size)
+                self.telemetry.notified(self._round_participants)
             if self.curr_update_size == 0:
                 self.accumulated_grads = None
                 self.total_big_steps = 0
@@ -508,6 +572,14 @@ def parse_arguments():
                              "paper's interval T): CheckSyncStatus answers yes once this much time has passed since the last "
                              "sync. Clients in --sync_mode sync count big steps instead (client --sync_steps) and do not use "
                              "it. --sync_interval is the old name of this option and still works.")
+    parser.add_argument('--round_timeout', type=float, default=0.0, metavar='SECONDS',
+                        help="Round timeout (the paper's straggler timeout at the PS; default 0 = off: a round waits for every "
+                             "one of --rpc_num_workers uploads). When on, a timer starts at the first upload of a round; when "
+                             "it expires the PS aggregates the uploads that arrived, advances the model version and sends the "
+                             "new parameters. An upload based on an older model version (a straggler's) is discarded with a "
+                             "log line and its sender gets the parameters of the round it joined; telemetry counts it in "
+                             "stale_updates. Pretraining: single PS only (refused with --num_ps > 1). Finetuning: needs "
+                             "--sync_mode sync.")
     parser.add_argument('--log_folder', type=str, default='runs_ps', help='Parent folder of the PS logs; the log goes to <log_folder>/<rpc_master_port>/parameter_server.log.')
     parser.add_argument('--use_low_precision', action='store_true', help='Use low precision (BF16) for gradient and parameter communication.')
     parser.add_argument('--payload_compression', choices=list(PAYLOAD_COMPRESSION_MODES), default='off',
@@ -517,7 +589,7 @@ def parse_arguments():
                         help='Quantisation of --payload_compression quant / quant_huffman (default minmax_uint16).')
     parser.add_argument('--enable_stats_upload', action='store_true',
                         help='Write the per-round PS telemetry (contract v2.1, role ps: round, aggregated_workers, bytes_in, '
-                             'bytes_out, allreduce_ms, comp_ratio; docs/telemetry.md) to InfluxDB (GDLT_INFLUX_URL/ORG/TOKEN/BUCKET, fallback VIS_INFLUX_*). '
+                             'bytes_out, allreduce_ms, comp_ratio, stale_updates; docs/telemetry.md) to InfluxDB (GDLT_INFLUX_URL/ORG/TOKEN/BUCKET, fallback VIS_INFLUX_*). '
                              'Site tag: GDLT_SITE (default the hostname).')
     parser.add_argument('--run_name', type=str, default=None,
                         help='Run tag of the PS telemetry: the clients\' base run name (without --run_name_suffix). Default: '
@@ -556,16 +628,24 @@ def parse_arguments():
             setattr(args, name, default)
     if args.sync_mode is None:
         args.sync_mode = 'async'
+    if args.round_timeout < 0:
+        parser.error(f"--round_timeout: must be >= 0 seconds (got {args.round_timeout:g}); 0 turns it off")
+    if args.round_timeout > 0 and args.num_ps > 1:
+        parser.error("--round_timeout: not supported with --num_ps > 1 (the parameter servers all-reduce after the same "
+                     "number of rounds, and timed-out rounds would make their round counts differ)")
+    if args.round_timeout > 0 and args.task_type == 'finetune' and args.sync_mode != 'sync':
+        parser.error("--round_timeout: the finetuning PS needs --sync_mode sync (in async mode it answers update "
+                     "requests without waiting for a round)")
     return args
 
 def serve(rpc_master_port, rpc_num_workers, sync_interval, log_folder, use_low_precision,
           ps_rank=0, num_ps=1, ps_sync_interval=1, master_addr='localhost', master_port=29500,
-          payload_compression='off', quantization_mode='minmax_uint16', telemetry=None):
+          payload_compression='off', quantization_mode='minmax_uint16', telemetry=None, round_timeout=0.0):
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=rpc_num_workers))
     parameter_server = ParameterServer(rpc_num_workers, sync_interval, log_folder, use_low_precision,
                                        ps_rank, num_ps, ps_sync_interval, master_addr, master_port,
                                        payload_compression=payload_compression, quantization_mode=quantization_mode,
-                                       telemetry=telemetry)
+                                       telemetry=telemetry, round_timeout=round_timeout)
     parameter_server_pb2_grpc.add_ParameterServerServicer_to_server(parameter_server, server)
     server.add_insecure_port(f'[::]:{rpc_master_port}')
     parameter_server.log_and_print(f"Parameter server starting on [::]:{rpc_master_port}")
@@ -591,12 +671,12 @@ def main():
         from server.ravan_ps import serve_finetune
         serve_finetune(args.rpc_master_port, args.rpc_num_workers, args.sync_interval, args.log_folder,
                        args.use_low_precision, sync_mode=args.sync_mode, adaptation=args.adaptation,
-                       telemetry=telemetry)
+                       telemetry=telemetry, round_timeout=args.round_timeout)
         return
     serve(args.rpc_master_port, args.rpc_num_workers, args.sync_interval, args.log_folder, args.use_low_precision,
           args.ps_rank, args.num_ps, args.ps_sync_interval, args.dist_master_addr, args.dist_master_port,
           payload_compression=args.payload_compression, quantization_mode=args.quantization_mode,
-          telemetry=telemetry)
+          telemetry=telemetry, round_timeout=args.round_timeout)
 
 if __name__ == "__main__":
     main()

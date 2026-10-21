@@ -14,6 +14,10 @@ log format but has its own round state:
 * ``--sync_mode sync`` (step-based clients): ``SendUpdatedParameters`` / ``SendRavanUpdate`` answer only
   after the round the caller contributed to is aggregated (600 s timeout); ``async`` (default): the clients
   poll ``CheckSyncStatus`` (time-based, every ``--sync_interval`` seconds).
+* Stale updates (``sync`` mode, issue #40): an upload based on an older model version is discarded with a
+  log line (``stale_updates`` in telemetry); its sender gets the current global state.
+* ``--round_timeout SEC`` (``sync`` mode only; 0 = off): a timer starts at the first upload of a round;
+  when it expires the uploads that arrived are aggregated and the version advances.
 * The initial model comes from worker 0 (``NegotiateInitialUpload`` allows worker 0 only) and is handed
   to the other workers as uploaded.
 
@@ -81,7 +85,7 @@ class RavanParameterServer(ParameterServer):
     """
 
     def __init__(self, num_workers, sync_interval, log_folder, use_low_precision=False,
-                 sync_mode="async", sync_wait_timeout=600.0, adaptation=None, telemetry=None):
+                 sync_mode="async", sync_wait_timeout=600.0, adaptation=None, telemetry=None, round_timeout=0.0):
         self.rpc_num_workers = num_workers
         self.telemetry = telemetry   # client.utils.telemetry.PSRoundStats (--enable_stats_upload) or None
         self.sync_interval = sync_interval
@@ -93,6 +97,15 @@ class RavanParameterServer(ParameterServer):
         self.sync_mode = sync_mode
         self.sync_wait_timeout = sync_wait_timeout
         self.adaptation = adaptation
+        # Round timeout (issue #40; sync mode only, the entry point refuses it in async mode). The timer of
+        # the pending round carries _round_token; an aggregation bumps the token, so a late timer is a no-op.
+        self.round_timeout = float(round_timeout or 0.0)
+        self._round_timer = None
+        self._round_token = 0
+        if self.round_timeout > 0:
+            self.logger.info(f"Round timeout: {self.round_timeout:g}s from the first upload of a round")
+            if telemetry is not None:
+                telemetry.report_stale = True
         self.use_low_precision = use_low_precision
         if use_low_precision:
             self.logger.warning("--use_low_precision has no effect on the finetuning PS (states are sent as received)")
@@ -172,18 +185,19 @@ class RavanParameterServer(ParameterServer):
             data, size_mb = self._deserialize_chunked_data(request_iterator)
 
             with self.lock:
-                # one {parameter name: pseudo-gradient} dict per worker
-                if 'names' in data:
-                    self.accumulated_gradients.append(dict(zip(data['names'], data['grads'])))
-                else:
+                if 'names' not in data:
                     raise ValueError(
                         "gradient payload without 'names': this PS needs the client to send "
                         "the parameter name of every pseudo-gradient"
                     )
-                self.gradient_versions.append(data['model_version'])
                 self.total_data_received += size_mb
                 if self.telemetry is not None:
                     self.telemetry.received(round(size_mb * 1024 * 1024))
+                if self._discard_stale(data['model_version'], context):
+                    return parameter_server_pb2.EmptyResponse()
+                # one {parameter name: pseudo-gradient} dict per worker
+                self.accumulated_gradients.append(dict(zip(data['names'], data['grads'])))
+                self.gradient_versions.append(data['model_version'])
 
                 self.logger.info(
                     f"Received gradients ({size_mb:.2f}MB) - "
@@ -192,6 +206,8 @@ class RavanParameterServer(ParameterServer):
 
                 if len(self.accumulated_gradients) >= self.rpc_num_workers:
                     self._aggregate_gradients()
+                elif len(self.accumulated_gradients) == 1:
+                    self._arm_round_timer(self._aggregate_gradients, lambda: len(self.accumulated_gradients))
 
             return parameter_server_pb2.EmptyResponse()
 
@@ -230,6 +246,7 @@ class RavanParameterServer(ParameterServer):
     def _aggregate_gradients(self):
         if not self.accumulated_gradients:
             return
+        self._cancel_round_timer()
 
         self.logger.info("Aggregating LoRA gradients...")
 
@@ -276,11 +293,13 @@ class RavanParameterServer(ParameterServer):
             data, size_mb = self._deserialize_chunked_data(request_iterator)
 
             with self.lock:
-                self.accumulated_ravan_states.append(data['ravan_state'])
-                self.ravan_versions.append(data['version'])
                 self.total_data_received += size_mb
                 if self.telemetry is not None:
                     self.telemetry.received(round(size_mb * 1024 * 1024))
+                if self._discard_stale(data['version'], context):
+                    return parameter_server_pb2.EmptyResponse()
+                self.accumulated_ravan_states.append(data['ravan_state'])
+                self.ravan_versions.append(data['version'])
 
                 self.logger.info(
                     f"Received RAVAN state ({size_mb:.2f}MB) with {len(data['ravan_state'])} parameters - "
@@ -294,6 +313,8 @@ class RavanParameterServer(ParameterServer):
                 # Trigger aggregation if we have enough states
                 if len(self.accumulated_ravan_states) >= self.rpc_num_workers:
                     self._aggregate_ravan_states()
+                elif len(self.accumulated_ravan_states) == 1:
+                    self._arm_round_timer(self._aggregate_ravan_states, lambda: len(self.accumulated_ravan_states))
 
             return parameter_server_pb2.EmptyResponse()
 
@@ -342,6 +363,7 @@ class RavanParameterServer(ParameterServer):
         """Aggregate RAVAN states from all clients."""
         if not self.accumulated_ravan_states:
             return
+        self._cancel_round_timer()
 
         self.logger.info(f"Aggregating RAVAN states from {len(self.accumulated_ravan_states)} clients...")
 
@@ -368,6 +390,46 @@ class RavanParameterServer(ParameterServer):
 
         self.logger.info(f"RAVAN aggregation complete - new version: {self.model_version}")
         self.round_condition.notify_all()
+
+    # ==================== Stale updates and the round timeout (issue #40) ====================
+
+    def _discard_stale(self, version, context):
+        """Sync mode, called with self.lock held: True (and logged, counted) when the upload is based on an
+        older model version than the current one. Its sender then fetches the current state. Async mode
+        aggregates whatever arrives, as before."""
+        if self.sync_mode != "sync" or version == self.model_version:
+            return False
+        self.logger.info(f"Round {self.model_version + 1}: discarded stale update from worker {context.peer()} "
+                         f"(version {version} < {self.model_version})")
+        if self.telemetry is not None:
+            self.telemetry.stale()
+        return True
+
+    def _arm_round_timer(self, aggregate, pending):
+        """Called with self.lock held by the first upload of a round (round timeout on): when the timer
+        expires and the round is still pending, ``aggregate()`` merges the ``pending()`` uploads it has."""
+        if self.round_timeout <= 0:
+            return
+        self._round_token += 1
+        token = self._round_token
+
+        def expire():
+            with self.lock:
+                if token != self._round_token or pending() == 0:
+                    return
+                self.logger.info(f"Round {self.model_version + 1}: aggregated {pending()}/{self.rpc_num_workers} "
+                                 f"workers after timeout")
+                aggregate()
+
+        self._round_timer = threading.Timer(self.round_timeout, expire)
+        self._round_timer.daemon = True
+        self._round_timer.start()
+
+    def _cancel_round_timer(self):
+        if self._round_timer is not None:
+            self._round_timer.cancel()
+            self._round_timer = None
+        self._round_token += 1
 
     def _wait_for_round(self, predicate, what):
         """Sync mode only; called with self.lock held. Block until the pending round is aggregated."""
@@ -515,12 +577,13 @@ class RavanParameterServer(ParameterServer):
 
 
 def serve_finetune(rpc_master_port, rpc_num_workers, sync_interval, log_folder, use_low_precision=False,
-                   sync_mode="async", adaptation=None, telemetry=None):
+                   sync_mode="async", adaptation=None, telemetry=None, round_timeout=0.0):
     """Start the finetuning PS (``--task_type finetune``) and log its statistics every minute."""
     # The sync-mode waits block in handler threads: keep more threads than clients
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=10))
     parameter_server = RavanParameterServer(rpc_num_workers, sync_interval, log_folder, use_low_precision,
-                                            sync_mode=sync_mode, adaptation=adaptation, telemetry=telemetry)
+                                            sync_mode=sync_mode, adaptation=adaptation, telemetry=telemetry,
+                                            round_timeout=round_timeout)
     parameter_server_pb2_grpc.add_ParameterServerServicer_to_server(parameter_server, server)
 
     listen_addr = f'[::]:{rpc_master_port}'
@@ -529,7 +592,8 @@ def serve_finetune(rpc_master_port, rpc_num_workers, sync_interval, log_folder, 
     logger = parameter_server.logger
     logger.info(f"Starting RAVAN Parameter Server on {listen_addr}")
     logger.info(f"Configuration: workers={rpc_num_workers}, sync_interval={sync_interval}s, sync_mode={sync_mode}"
-                + (f", adaptation={adaptation}" if adaptation else ""))
+                + (f", adaptation={adaptation}" if adaptation else "")
+                + (f", round_timeout={round_timeout:g}s" if round_timeout else ""))
 
     server.start()
 
