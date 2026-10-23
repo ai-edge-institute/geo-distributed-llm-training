@@ -3,7 +3,7 @@ import math
 import time
 
 from client.utils.utils import print_color
-from client.utils.config import ModelTypeEnum
+from client.utils.config import ModelTypeEnum, is_llama
 
 import torch
 
@@ -14,7 +14,7 @@ class IterableTextDataset(IterableDataset):
         self.block_size = block_size
         
         # Determine dtype based on model type
-        if model_name == ModelTypeEnum.llama_1b or model_name == ModelTypeEnum.llama_8b:
+        if is_llama(model_name):
             # LLaMA models have large vocab size (~128k), need uint32
             dtype = np.uint32
             print_color(f"Using uint32 for LLaMA model: {model_name}", 'yellow')

@@ -16,6 +16,7 @@ from client.utils.training_utils import (
     print_layer_params,
     seed_everything,
     configure_determinism,
+    make_checkpoint,
 )
 
 import torch
@@ -31,7 +32,7 @@ from client.parameter_client import ParameterClient
 
 from client.utils.training_utils import get_lr, setup_distributed_training
 
-from client.utils.config import TrainingConfig, RANDOM_SEED, ModelTypeEnum, TaskTypeEnum, resolve_run_paths
+from client.utils.config import TrainingConfig, RANDOM_SEED, TaskTypeEnum, resolve_run_paths
 
 from client.utils.telemetry import TelemetryExporter
 
@@ -421,14 +422,7 @@ def main():
         logger.info("Resumed run: no sync checkpoint of the initial model (the resumed run wrote it)")
     elif args.save_on_sync and master_process:
         # We save the beginning model state before starting training
-        checkpoint = {
-            "model": global_sync_model.state_dict(),
-            "optimizer": local_optimizer.state_dict(),
-            "model_args": config.model.model_dump(),
-            "iter_num": 0,
-            "best_val_loss": 1e9,
-            "config": config,
-        }
+        checkpoint = make_checkpoint(global_sync_model.state_dict(), local_optimizer, config, 0, 1e9, sync=True)
         sync_checkpoint_name = (
             f"sync-model_version-{model_version}-iter-{0}-epoch-{0}.pt"
         )
@@ -558,27 +552,14 @@ def main():
                                 cpu_state = model.state_dict()
 
                             if master_process:
-                                checkpoint = {
-                                    "model": cpu_state,
-                                    "optimizer": local_optimizer.state_dict(),
-                                    "model_args": config.model.model_dump() if config.model.name == ModelTypeEnum.gpt2 else None,
-                                    "iter_num": iter_num,
-                                    "best_val_loss": best_val_loss,
-                                    "config": config,
-                                }
+                                checkpoint = make_checkpoint(cpu_state, local_optimizer, config, iter_num, best_val_loss)
 
                                 curr_epoch = (
                                     f"{iter_num}-{epoch}-{round(val_loss.item(), 4)}.pt"
                                 )
                         else:
-                            checkpoint = {
-                                "model": raw_model.state_dict(),
-                                "optimizer": local_optimizer.state_dict(),
-                                "model_args": config.model.model_dump() if config.model.name == ModelTypeEnum.gpt2 else None,
-                                "iter_num": iter_num,
-                                "best_val_loss": best_val_loss,
-                                "config": config,
-                            }
+                            checkpoint = make_checkpoint(raw_model.state_dict(), local_optimizer, config, iter_num,
+                                                         best_val_loss)
 
                             curr_epoch = (
                                 f"{iter_num}-{epoch}-{round(val_loss.item(), 4)}.pt"
@@ -653,18 +634,10 @@ def main():
                             f"Saving checkpoint at global sync (iter {iter_num})"
                         )
 
-                        checkpoint = {
-                            "model": (
-                                global_sync_model.state_dict()
-                                if dist_training
-                                else model.state_dict()
-                            ),
-                            "optimizer": local_optimizer.state_dict(),
-                            "model_args": config.model.model_dump(),
-                            "iter_num": iter_num,
-                            "best_val_loss": best_val_loss,
-                            "config": config,
-                        }
+                        checkpoint = make_checkpoint(
+                            global_sync_model.state_dict() if dist_training else model.state_dict(),
+                            local_optimizer, config, iter_num, best_val_loss, sync=True,
+                        )
 
                         sync_checkpoint_name = f"sync-model_version-{sync_manager.model_version}-iter-{iter_num}-epoch-{epoch}.pt"
                         sync_checkpoint_manager.save_checkpoint(
