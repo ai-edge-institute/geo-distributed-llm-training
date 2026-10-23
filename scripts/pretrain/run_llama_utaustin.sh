@@ -3,13 +3,13 @@ cd "$(dirname "$(readlink -f "$0")")/../.."   # jump to repo root regardless of 
 
 # Usage: run_llama_utaustin.sh [num_gpus] [ps_host]
 # Defaults come from sites.env (copy of sites.env.example) when present; arguments win.
-# All cards of the node are used unless CUDA_ID is set.
+# All cards of the node are used unless SITE_CUDA_ID is set.
 if [ -f sites.env ]; then set -a; . ./sites.env; set +a; fi
 
-export NUM_GPUS=${1:-${NUM_GPUS:-4}}
-export RPC_MASTER_ADDR=${2:-${RPC_MASTER_ADDR:?parameter-server host: argument 2 or RPC_MASTER_ADDR in sites.env}}
-export RPC_MASTER_PORT=${RPC_MASTER_PORT:-4242}
-if [ -n "${CUDA_ID:-}" ]; then export CUDA_VISIBLE_DEVICES=$CUDA_ID; fi
+NUM_GPUS=${1:-${NUM_GPUS:-4}}
+PS_ADDR=${2:-${SITE_PS_ADDR:?parameter-server host: argument 2 or SITE_PS_ADDR in sites.env}}
+PS_PORT=${SITE_PS_PORT:-4242}
+if [ -n "${SITE_CUDA_ID:-}" ]; then export CUDA_VISIBLE_DEVICES=$SITE_CUDA_ID; fi
 STATS_ARGS=()
 if [ -n "${GDLT_INFLUX_URL:-${VIS_INFLUX_URL:-}}" ]; then
     STATS_ARGS=(--enable_stats_upload)
@@ -18,4 +18,4 @@ fi
 export GDLT_SITE=${GDLT_SITE:-utaustin}   # site tag of the telemetry
 echo "Running with $NUM_GPUS GPUs"
 
-torchrun --standalone --nproc_per_node=$NUM_GPUS -m client.main --config "client/config/openwebtext_llama.yaml" --rpc_worker_rank "1" --rpc_master_addr=$RPC_MASTER_ADDR --rpc_master_port=$RPC_MASTER_PORT "${STATS_ARGS[@]}"
+torchrun --standalone --nproc_per_node=$NUM_GPUS -m client.main --config "client/config/openwebtext_llama.yaml" --rpc_worker_rank "1" --rpc_master_addr="$PS_ADDR" --rpc_master_port="$PS_PORT" "${STATS_ARGS[@]}"
