@@ -10,8 +10,7 @@ describe v2 and need the same bump (the `gpu` tag of `gpu_util`, the per-event r
 `comp_ratio` denominator).
 
 Code: `client/utils/telemetry.py` (`TelemetryExporter` for the clients, `PSTelemetryExporter` and
-`PSRoundStats` for the parameter servers, `InfluxWriter`). `client/utils/metric_utils.py` keeps the old
-name `FluxdbExporter` as an alias of the client exporter.
+`PSRoundStats` for the parameter servers, `InfluxWriter`).
 
 ## Switching it on
 

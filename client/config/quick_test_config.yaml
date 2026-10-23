@@ -40,6 +40,5 @@ sharding_strategy: full_shard
 
 always_save_checkpoint: false
 max_checkpoints: 3
-wandb_log: false
 
 init_from: gpt2
