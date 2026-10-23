@@ -16,13 +16,21 @@ class BackendEnum(str, Enum):
     nccl = "nccl"
     glue = "gloo"
 
+# Older spellings of init_from: hf, accepted in a YAML (and in the pickled config of an older checkpoint)
+INIT_FROM_ALIASES = {"gpt2": "hf", "pretrain": "hf"}
+
+
 class InitFromEnum(str, Enum):
+    """Where the model of a run starts. ``hf``: the Hugging Face weights of ``model.name`` (GPT-2 or LLaMA);
+    ``gpt2`` and ``pretrain`` are accepted as older spellings of ``hf`` (``INIT_FROM_ALIASES``)."""
     scratch = "scratch"
     resume = "resume"
-    pretrain = "pretrain"
-    gpt2 = "gpt2"
-    llama = "llama"
-    hf = "hf"           # finetuning: the Hugging Face pretrained weights of the model (GPT-2 or LLaMA)
+    hf = "hf"
+
+    @classmethod
+    def _missing_(cls, value):
+        alias = INIT_FROM_ALIASES.get(value)
+        return cls(alias) if alias else None
 
 class TaskTypeEnum(str, Enum):
     pretrain = "pretrain"
@@ -128,7 +136,10 @@ class TrainingConfig(BaseModel):
     hf_model_id: Optional[str] = Field(
         None, description="Finetuning, init_from hf: Hugging Face model id or local snapshot directory. Default by "
                           "model.name (gpt2, meta-llama/Llama-3.2-1B, meta-llama/Llama-3.1-8B)")
-    init_from: InitFromEnum = Field(InitFromEnum.scratch, description="Where to init from")
+    init_from: InitFromEnum = Field(
+        InitFromEnum.scratch,
+        description="Where the model starts: scratch (random weights), resume (the run directory's ckpt.pt), hf (the "
+                    "Hugging Face weights of model.name; gpt2 and pretrain are accepted as older spellings of hf)")
     run_name: Optional[str] = Field(
         None,
         description="Filesystem identifier of this logical experiment: the subdirectory under --runs_root. "
@@ -183,6 +194,14 @@ class TrainingConfig(BaseModel):
 
     # Runtime output paths (not YAML fields): set by resolve_run_paths()
     _run_paths: Optional[RunPaths] = PrivateAttr(default=None)
+
+    @field_validator("init_from", mode="before")
+    @classmethod
+    def _init_from_alias(cls, value):
+        # gpt2 / pretrain -> hf
+        if isinstance(value, str) and not isinstance(value, InitFromEnum):
+            return INIT_FROM_ALIASES.get(value, value)
+        return value
 
     @field_validator("adaptation", mode="before")
     @classmethod

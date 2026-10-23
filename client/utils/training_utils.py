@@ -85,9 +85,6 @@ def gpt_args_from_checkpoint(checkpoint, model_args):
     return args
 
 
-# init_from values that load the Hugging Face weights of the model (gpt2 and pretrain are older spellings of hf)
-PRETRAINED_INIT = (InitFromEnum.hf, InitFromEnum.gpt2, InitFromEnum.pretrain)
-
 UNWANTED_PREFIX = '_orig_mod.'   # the prefix torch.compile gives the keys of a compiled model's state dict
 
 
@@ -138,7 +135,7 @@ def initialize_model(init_from, model_config: ModelConfig, *, crop_to_config, pr
       * ``resume``: ``<out_dir>/ckpt.pt``; GPT-2 takes its shape from the checkpoint (``gpt_args_from_checkpoint``),
         LLaMA the architecture of its name. ``load_resumed_state=False`` leaves the weights to the caller (the
         finetuning task loads them after wrapping the model in its adapter);
-      * ``hf`` (and its older spellings ``gpt2``, ``pretrain``): the Hugging Face weights, GPT-2 through
+      * ``hf`` (the YAML may say ``gpt2`` or ``pretrain``): the Hugging Face weights, GPT-2 through
         ``GPT.from_pretrained('gpt2')`` (1024 positions, vocabulary 50257, biases), LLaMA through
         ``Llama.from_pretrained(hf_model_id or HF_MODEL_IDS[name])``.
 
@@ -185,7 +182,7 @@ def initialize_model(init_from, model_config: ModelConfig, *, crop_to_config, pr
             raise NotImplementedError(f"Unknown model type: {model_config.name}")
         if load_resumed_state:
             load_model_state(model, checkpoint['model'])
-    elif init_from in PRETRAINED_INIT:
+    elif init_from == InitFromEnum.hf:
         if model_config.name == ModelTypeEnum.gpt2:
             print_color(f"Initializing from OpenAI GPT-2 weights: gpt2", 'yellow')
             override_args = dict(dropout=model_args['dropout'])

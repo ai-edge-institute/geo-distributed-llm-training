@@ -323,7 +323,7 @@ run directories; `python -m client.main --help`). Frequently used YAML keys:
 | `batch_size`, `equivalent_batch_size` | micro-batch per process; the gradient accumulation fills up to the equivalent batch |
 | `learning_rate`, `min_lr`, `warmup_iters`, `lr_decay_iters`, `weight_decay`, `beta1`, `beta2`, `grad_clip` | optimizer and schedule (AdamW, cosine decay) |
 | `eval_interval`, `eval_iters`, `log_interval` | evaluation and logging cadence (iterations) |
-| `init_from` | `scratch` (default), `resume` (the run directory's `ckpt.pt`), `gpt2` (GPT-2 weights), `hf` (Hugging Face weights, finetuning) |
+| `init_from` | `scratch` (default), `resume` (the run directory's `ckpt.pt`), `hf` (the Hugging Face weights of `model.name`: GPT-2 or LLaMA, both tasks; `gpt2` and `pretrain` are accepted as older spellings of `hf`). Pretraining crops a GPT-2 loaded with the weights to the YAML `block_size`, finetuning keeps its 1024 positions |
 | `model.name`, `model.n_layer`, `model.n_head`, `model.n_embd`, `model.block_size`, `model.dropout` | model (`gpt2` default, `llama_1b`, `llama_8b`) |
 | `device`, `sharding_strategy` | `cuda` (default) or `cpu`; FSDP sharding under `torchrun` |
 | `max_checkpoints`, `max_sync_checkpoints` | how many regular / sync checkpoints are kept |
