@@ -149,16 +149,18 @@ client/
     finetune/             FinetuneTask: task.py, adapters.py, data.py, evaluation.py
   model/                  gpt2.py (nanoGPT: GPT, Block, CausalSelfAttention, MLP), llama.py (LlamaForCausalLM wrapper)
   utils/
-    config.py             TrainingConfig, ModelConfig, AdaptationConfig, enums, run paths
-    training_utils.py     initialize_model, configure_optimizers, get_lr, seed_term, configure_determinism,
-                          setup_distributed_training
+    config.py             TrainingConfig, ModelConfig, AdaptationConfig, enums, is_llama, HF_MODEL_IDS, run paths
+    training_utils.py     initialize_model (the model factory of both tasks), make_checkpoint, load_model_state,
+                          configure_optimizers, get_lr, seed_term, configure_determinism, setup_distributed_training
+    evaluation.py         model_loss (GPT-2 / LLaMA / QA loss dispatch), estimate_loss (validation loss), QA metrics
+    data.py               dataset and DataLoader builders (the split rules come from the tasks)
     IterableTextDataset.py  memory-mapped token stream split by shard and dataloader worker
     data_shard.py         data_shard: none | client (global shard index of a process)
-    fsdp_utils.py         bf16 support check, mixed-precision policies
+    fsdp_utils.py         bf16 support check, mixed-precision policies, FSDP policy, full-state gather, broadcast
+                          of a full state from rank 0
     telemetry.py          TelemetryExporter, PS exporter, InfluxWriter (telemetry contract v2)
-    metric_utils.py       FluxdbExporter, alias of TelemetryExporter
     ravan_integration.py  RAVAN layers and their application to a model
-    utils.py              CheckpointManager, YAML loading, colour printing
+    utils.py              CheckpointManager, colour printing
   config/                 YAML configurations
   data/<dataset>/         prepare.py per dataset
   sample.py               sampling from a checkpoint; dispatches on its saved TrainingConfig
@@ -214,7 +216,7 @@ runs_ps/<port>/           parameter-server log (git-ignored)
 ## Telemetry
 
 Telemetry contract v2.1 ([`docs/telemetry.md`](telemetry.md)). `--enable_stats_upload` creates a
-`TelemetryExporter` (`client/utils/telemetry.py`; `FluxdbExporter` in `metric_utils.py` is an alias) in every
+`TelemetryExporter` (`client/utils/telemetry.py`) in every
 client process. It reads `GDLT_INFLUX_URL`, `GDLT_INFLUX_ORG`, `GDLT_INFLUX_TOKEN`, `GDLT_INFLUX_BUCKET` (fallback
 `VIS_INFLUX_*`) and writes the measurement `backbone` with the tags `run`, `site`, `rank`, `role`, `task`,
 `method`, `type` (plus `gpu` on `gpu_util`), through an asynchronous batched writer (retries, flushing `close()`).

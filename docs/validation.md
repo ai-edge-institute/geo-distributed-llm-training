@@ -542,8 +542,9 @@ Other sources of nondeterminism on `main`, and how the harness handles them:
 - Single-process clients never upload `loss_train` before T1.4 (the loss stays a tensor and the exporter
   accepts only int/float), so Q5 allows the gap; from T1.4 on the point count of `loss_train` equals the
   number of logged steps and Q5 is compared against a golden recorded at T1.4.
-- `shakespear_char_cpu.yaml` and `shakespear_char_small.yaml` use the old flat layout (no `model:`,
-  no `log_dir`) and do not validate against `TrainingConfig`; the scenarios use `shakespear_char.yaml`.
+- `shakespear_char_cpu.yaml` and `shakespear_char_small.yaml` used the old flat layout (no `model:`,
+  no `log_dir`) and did not validate against `TrainingConfig` (removed in P7.12); the scenarios use
+  `shakespear_char.yaml`.
 - `--max_sync_rounds` breaks out before the sync checkpoint of the last round, so N rounds leave N sync
   checkpoints (version 0 at start plus versions 1..N-1).
 - The E-tier dataloader keeps a shuffled int64 index array of the whole shard per worker (about 72 GB

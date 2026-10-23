@@ -1,12 +1,9 @@
-import os
-import pickle
 from dataclasses import dataclass
 from pathlib import Path
 from pydantic import AliasChoices, BaseModel, Field, PrivateAttr, field_validator, model_validator
 import yaml
 from typing import List, Literal, Optional, Union
 from enum import Enum
-import torch
 
 RANDOM_SEED = 4096  # Random seed for initializing the model
 MAX_RETRY_ATTEMPTS = 1  # Attempts per client RPC exchange (client/parameter_client.py); 1 = no retry
@@ -14,7 +11,7 @@ MAX_RETRY_ATTEMPTS = 1  # Attempts per client RPC exchange (client/parameter_cli
 
 class BackendEnum(str, Enum):
     nccl = "nccl"
-    glue = "gloo"
+    gloo = "gloo"
 
 # Older spellings of init_from: hf, accepted in a YAML (and in the pickled config of an older checkpoint)
 INIT_FROM_ALIASES = {"gpt2": "hf", "pretrain": "hf"}
@@ -143,7 +140,7 @@ class TrainingConfig(BaseModel):
     run_name: Optional[str] = Field(
         None,
         description="Filesystem identifier of this logical experiment: the subdirectory under --runs_root. "
-                    "If unset, the config file stem is used. Distinct from wandb_run_name.")
+                    "If unset, the config file stem is used.")
     eval_interval: int = Field(1000, description="Interval for evaluation during training")
     eval_iters: int = Field(200, description="Number of evaluation iterations")
     eval_only: bool = Field(False, description="if True, script exits right after the first eval")
@@ -152,9 +149,6 @@ class TrainingConfig(BaseModel):
     always_save_checkpoint: bool = Field(True, description="Always save checkpoint flag")
     max_checkpoints: int = Field(10, description="Maximum number of checkpoints to save")
     max_sync_checkpoints: int = Field(100, description="Maximum number of sync checkpoints to save")
-    wandb_log: bool = Field(True, description="Log to Weights & Biases")
-    wandb_project: str = Field("shakespeare-char", description="Weights & Biases project name")
-    wandb_run_name: str = Field("mini-gpt", description="Weights & Biases run name")
     dataset: str = Field("shakespeare_char", description="Dataset name")
     data_shard: Literal["none", "client"] = Field(
         "none",
@@ -187,7 +181,6 @@ class TrainingConfig(BaseModel):
     
     # Device settings
     device: str = Field('cuda', description="Device for training: 'cpu', 'cuda', etc.")
-    dtype: str = Field('bfloat16' if torch.cuda.is_available() and torch.cuda.is_bf16_supported() else 'float16', description="Data type for training")
     
     # Model configuration
     model: ModelConfig = Field(..., description="Configuration for the model")
@@ -291,19 +284,3 @@ def resolve_run_paths(config: TrainingConfig, *, config_path: str, rpc_worker_ra
         artifacts_dir=str(run_dir / "artifacts" / f"rank{rpc_worker_rank}"),
     )
     return config
-
-
-# learning rate decay scheduler (cosine with warmup), based on nanoGPT
-def retrieve_vocab_size(config):
-    data_dir = os.path.join('data', config.dataset)
-    meta_path = os.path.join(data_dir, 'meta.pkl')
-    if os.path.exists(meta_path):
-        with open(meta_path, 'rb') as f:
-            meta = pickle.load(f)
-        meta_vocab_size = meta.get('vocab_size')
-        if meta_vocab_size:
-            config.vocab_size = meta_vocab_size
-            print(f"Found vocab_size = {meta_vocab_size} (inside {meta_path})")
-    return config
-# Example usage:
-# config = TrainingConfig.from_yaml('path/to/config.yaml')

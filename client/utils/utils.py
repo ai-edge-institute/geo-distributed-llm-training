@@ -1,4 +1,3 @@
-import yaml
 import os
 import shutil
 import torch
@@ -64,43 +63,6 @@ class CheckpointManager:
             shutil.copyfile(checkpoint_path, tmp_path)
         os.replace(tmp_path, latest_path)
 
-
-#===============================================================================
-# Load YAML configuration file
-#===============================================================================
-def load_yaml_config(file_path):
-    if file_path is None:
-        return {}
-    with open(file_path, 'r') as file:
-        return yaml.safe_load(file)
-
-def update_default_configs(default_config, yaml_config):
-    for key, value in yaml_config.items():
-        if key in default_config:
-            # Check the type of the default value
-            default_value_type = type(default_config[key])
-            
-            # Handle string values that need to be converted to floats or ints
-            if isinstance(value, str) and default_value_type in [float, int]:
-                try:
-                    if default_value_type is float:
-                        value = float(value)
-                    elif default_value_type is int:
-                        value = int(value)
-                except ValueError:
-                    # If conversion fails, raise an error
-                    raise ValueError(f"Cannot convert value '{value}' to type {default_value_type} for key '{key}'")
-            elif default_config[key] is not None and not isinstance(value, default_value_type):
-                # If the types are incompatible, raise an error
-                raise TypeError(f"Expected value of type {default_value_type} for key '{key}', but got {type(value)}")
-            
-            # Update the default configuration with the new value
-            default_config[key] = value
-        else:
-            # If the key is not in the default configuration, raise an error
-            raise ValueError(f"Invalid configuration key: {key}")
-    
-    return default_config
 
 #===============================================================================
 # Colorful print

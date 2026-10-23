@@ -54,10 +54,11 @@ client/
     pretrain_task.py     PretrainTask: GPT-2 / LLaMA pretraining (task_type: pretrain, the default)
     finetune/            FinetuneTask: LoRA / RAVAN / hybrid LoRA (task_type: finetune)
   model/                 gpt2.py (nanoGPT GPT-2), llama.py (Hugging Face LLaMA)
-  utils/                 config (TrainingConfig), training utilities, IterableTextDataset, FSDP policies,
+  utils/                 config (TrainingConfig), model factory and training utilities, loss and evaluation,
+                         data builders, IterableTextDataset, FSDP helpers,
                          InfluxDB exporter (telemetry.py), RAVAN layers, checkpoint manager
   config/                YAML configurations (shakespear_char.yaml = the baby GPT-2 used for tests)
-  data/<dataset>/        prepare.py per dataset (shakespeare_char, shakespeare, openwebtext_gpt, openwebtext_llama, squad)
+  data/<dataset>/        prepare.py per dataset (shakespeare_char, openwebtext_gpt, openwebtext_llama, squad)
   sample.py              text generation / QA from any client checkpoint (python -m client.sample)
   train.py               deprecated shim for python -m client.train
 server/
@@ -125,7 +126,7 @@ Stop the parameter server when the client has finished. For a second client, sta
 `--rpc_num_workers 2` and a second client with `--rpc_worker_rank 1`.
 
 Without a GPU: copy the YAML, add `device: cpu`, and start the client with `CUDA_VISIBLE_DEVICES=` (this is what
-the CI runs; `client/config/shakespear_char_cpu.yaml` predates the current config schema and is refused).
+the CI runs).
 
 ### Synchronisation
 

@@ -402,11 +402,6 @@ class TelemetryExporter(_Tagged):
         self._emit([("gpu_util", float(value))], "" if self.gpu is None else f",gpu={_esc_tag(self.gpu)}")
 
 
-class FluxdbExporter(TelemetryExporter):
-    """Contract-v1 name of the client exporter, kept for existing callers: it writes the contract-v2 points
-    (and the v1 measurement when ``VIS_LEGACY_MEASUREMENT=1``)."""
-
-
 class PSTelemetryExporter(_Tagged):
     """Parameter-server exporter (``role=ps``, ``rank=ps``): one point per type per completed round, all
     at one timestamp (``round``, ``aggregated_workers``, ``bytes_in``, ``bytes_out``, ``allreduce_ms``, and

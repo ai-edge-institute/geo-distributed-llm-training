@@ -67,7 +67,7 @@ def calculate_test_accuracy(model, test_dataloader, config, device):
     }
 
 
-def log_epoch_metrics(epoch, train_loss, val_loss, test_accuracy, param_info, logger):
+def log_epoch_metrics(epoch, train_loss, val_loss, test_accuracy, param_info):
     print(
         f"EPOCH {epoch:03d} | "
         f"Train: {train_loss:.4f} | "

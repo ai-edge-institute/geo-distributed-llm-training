@@ -342,7 +342,7 @@ class FinetuneTask(BaseTask):
         if self._last_loss is not None:
             last, scale = self._last_loss
             train_loss = float(last) * (scale if scale is not None else 1)
-        log_epoch_metrics(epoch, train_loss, results["val_loss"], results["test_accuracy"], self.param_info, None)
+        log_epoch_metrics(epoch, train_loss, results["val_loss"], results["test_accuracy"], self.param_info)
 
     # ---------------------------------------------------------------- sync
 
