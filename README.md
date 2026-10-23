@@ -58,7 +58,7 @@ client/
                          InfluxDB exporter (telemetry.py), RAVAN layers, checkpoint manager
   config/                YAML configurations (shakespear_char.yaml = the baby GPT-2 used for tests)
   data/<dataset>/        prepare.py per dataset (shakespeare_char, shakespeare, openwebtext_gpt, openwebtext_llama, squad)
-  sample_gpt.py, sample_llama.py, sample_qa.py   text generation / QA from a checkpoint
+  sample.py              text generation / QA from any client checkpoint (python -m client.sample)
   train.py               deprecated shim for python -m client.train
 server/
   parameter_server.py    gRPC parameter server of both task types (python -m server.parameter_server

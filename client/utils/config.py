@@ -9,8 +9,8 @@ from enum import Enum
 import torch
 
 RANDOM_SEED = 4096  # Random seed for initializing the model
-GRPC_CHUNK_SIZE = 64 * 1024  # 64 KiB, as suggested by grpc documentation
-MAX_RETRY_ATTEMPTS = 1  # Maximum number of retry attempts for RPC calls
+MAX_RETRY_ATTEMPTS = 1  # Attempts per client RPC exchange (client/parameter_client.py); 1 = no retry
+# The gRPC chunk size of the client and the parameter server is shared/config.py:GRPC_CHUNK_SIZE
 
 class BackendEnum(str, Enum):
     nccl = "nccl"

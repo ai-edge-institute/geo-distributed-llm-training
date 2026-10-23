@@ -252,7 +252,6 @@ def main():
     parameter_client = ParameterClient(
         args.rpc_master_addr,
         args.rpc_master_port,
-        args.rpc_worker_rank,
         use_low_precision=args.use_low_precision,
         payload_compression=args.payload_compression,
         quantization_mode=args.quantization_mode,
