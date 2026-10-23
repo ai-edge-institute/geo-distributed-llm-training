@@ -64,7 +64,10 @@ log to `runs_ps/<port>/parameter_server.log`.
 
 Text generation reads `client/data/<dataset>/{train,val}.bin` (uint16 for GPT-2, uint32 for LLaMA, e.g.
 `client/data/openwebtext_llama`). Question answering reads `client/data/<dataset>/{train,val}_<model>.bin`.
-The data are split across the RPC workers (`--rpc_worker_rank` of `--rpc_num_workers`).
+The training data are split by `data_shard`: `none` (default) across the RPC workers (`--rpc_worker_rank` of
+`--rpc_num_workers`), `client` into the global shard `rpc_worker_rank * world_size + rank` of
+`rpc_num_workers * world_size` (disjoint across clients and FSDP ranks, `client/utils/data_shard.py`). The
+validation data are split across the RPC workers in both modes.
 
 ## Parameter server
 

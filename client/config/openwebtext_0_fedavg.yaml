@@ -1,5 +1,5 @@
 batch_size: 40
-dataset: openwebtext
+dataset: openwebtext   # client/data/openwebtext: the GPT-2 bins of client/data/openwebtext_gpt/prepare.py (a link)
 
 run_name: 'openwebtext_0_fedavg'
 

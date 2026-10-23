@@ -52,7 +52,8 @@ class State(SyncPayload, dict):
 class BaseTask(ABC):
     """What the generic training loop needs from a task.
 
-    ``measurement`` is the telemetry measurement name ("pretraining" | "finetuning").
+    ``measurement`` is the name of the contract-v1 telemetry measurement ("pretraining" | "finetuning"), written
+    only with ``VIS_LEGACY_MEASUREMENT=1``; the contract-v2 points go to ``backbone`` with a ``task`` tag.
     """
 
     measurement: str

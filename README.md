@@ -166,7 +166,9 @@ synchronised.
   scratch); the site settings come from `sites.env` (copy `sites.env.example`). `make help` lists the Makefile
   targets of the 2025 two-site demo.
 - **FedAvg configurations**: three clients with `client/config/openwebtext_{0,1,2}_fedavg.yaml`,
-  `scripts/pretrain/run_fedavg_{0,1,2}.sh` against `scripts/ps/run_ps_fedavg.sh`.
+  `scripts/pretrain/run_fedavg_{0,1,2}.sh` against `scripts/ps/run_ps_fedavg.sh`. These YAMLs read
+  `dataset: openwebtext`, for which there is no prepare script: link `client/data/openwebtext` to the GPT-2 bins
+  of `client/data/openwebtext_gpt` (`ln -s openwebtext_gpt client/data/openwebtext`).
 - **Relaunch after a failure**: `scripts/pretrain/run_relaunch.sh <num_gpus> <ps_host>` (`--restore_from_failure`).
 
 FSDP: `torchrun --standalone --nproc_per_node=<gpus> -m client.main ...`; every FSDP rank trains, FSDP rank 0
