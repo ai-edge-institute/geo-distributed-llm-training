@@ -23,8 +23,9 @@ branch study written before the 2026 consolidation and corrected to the merged c
                     v                                            v
  +---------------------------------------------------------------------------+
  | parameter server: python -m server.parameter_server                       |
- |   pretrain: ParameterServer  (phases, averaging, SGD lr 1, restore)        |
- |   finetune: RavanParameterServer (server/ravan_ps.py)                      |
+ |   one ParameterServer servicer, --task_type picks its round strategy:      |
+ |   pretrain: PretrainRounds (phases, averaging, SGD lr 1, multi-PS)         |
+ |   finetune: FinetuneRounds (named deltas, RAVAN states, sync / async)      |
  +-------------------------------------+-------------------------------------+
                                        | --num_ps >= 2 (pretraining only):
                                        | gloo all-reduce every --ps_sync_interval rounds
@@ -52,13 +53,13 @@ The same split in the code (sections, Algorithm 1 and protocol steps: `docs/pape
 
 | Paper | Code |
 |---|---|
-| Level 1: parameter servers | `server/parameter_server.py`, `server/ravan_ps.py`, `server/multi_ps.py` (`--num_ps`, `--ps_rank`, `--ps_sync_interval`) |
+| Level 1: parameter servers | `server/parameter_server.py` (both task types), `server/multi_ps.py` (`--num_ps`, `--ps_rank`, `--ps_sync_interval`) |
 | Level 1: communication (gRPC protocol) | `shared/grpc_parameter_server/` (`.proto`, stubs), `client/parameter_client.py`, `shared/config.py` |
 | Level 1: synchronisation | `client/sync_manager.py`; local steps H = client `--sync_steps` (`--sync_mode sync`), wall-clock interval T = PS `--sync_seconds` (`--sync_mode async`, `CheckSyncStatus`) |
 | Level 1: compression | `shared/compression/` (`--payload_compression`, `--quantization_mode`); `--use_low_precision` |
 | Level 1: fault tolerance | `--restore_from_failure` -> `GetLatestModelState`; client checkpoints (`--save_on_sync`, `eval_interval`) |
 | Level 2: Paradigm 1, federated pretraining | `task_type: pretrain` -> `client/tasks/pretrain_task.py` |
-| Level 2: Paradigm 2, federated fine-tuning | `task_type: finetune` -> `client/tasks/finetune/` (`adaptation: lora` = FedIT, `hybrid_lora`, `ravan`) + `server/ravan_ps.py` |
+| Level 2: Paradigm 2, federated fine-tuning | `task_type: finetune` -> `client/tasks/finetune/` (`adaptation: lora` = FedIT, `hybrid_lora`, `ravan`) + the PS with `--task_type finetune` (`FinetuneRounds` in `server/parameter_server.py`) |
 
 `BaseTask` (`client/tasks/base_task.py`) is the interface between the two levels.
 
@@ -113,8 +114,10 @@ version: its update is discarded, it joins the round in progress and receives th
 never wedges the phase machine. A round of stale uploads only ends at the timer and serves the current
 parameters without a model update. Completing a round cancels its timer and bumps `_round_token`, so a timer
 that fires late is a no-op. Not available with several parameter servers (their all-reduce assumes equal round
-counts). The finetuning PS (`server/ravan_ps.py`, `--sync_mode sync`) has no phases: it discards stale named
-gradients and RAVAN states, and the timer aggregates the pending uploads at expiry.
+counts). The timer, its token and the stale check are one implementation for both task types
+(`ParameterServer._arm_round_timer`, `_complete_round`, `_is_stale`); the finetuning PS (`--task_type finetune
+--sync_mode sync`) has no phases: it drops stale named gradients and RAVAN states (their senders fetch the
+current state), and the timer aggregates the pending uploads at expiry.
 
 ## gRPC protocol (`shared/grpc_parameter_server/parameter_server.proto`)
 
@@ -127,7 +130,7 @@ gradients and RAVAN states, and the timer aggregates the pending uploads at expi
 | `ReceiveGradients` | client -> PS, stream | pseudo-gradients (pretraining; named deltas for LoRA / hybrid LoRA) | 4, PushDelta |
 | `SendUpdatedParameters` / `NotifyParametersReceived` | PS -> client, stream / ack | new global model | 4, StreamModel |
 | `GetLatestModelState` / `NotifyModelStateReceived` | PS -> client, stream / ack | restore after a failure | 6, latest parameter retrieval |
-| `ReceiveRavanState` / `SendRavanUpdate` | client -> PS / PS -> client, streams | RAVAN products (finetuning, `server/ravan_ps.py`) | 4, for RAVAN |
+| `ReceiveRavanState` / `SendRavanUpdate` | client -> PS / PS -> client, streams | RAVAN products (finetuning only; the pretraining PS answers `UNIMPLEMENTED`) | 4, for RAVAN |
 
 The `.proto` file carries the same mapping as comments on every RPC.
 
@@ -163,9 +166,8 @@ client/
   data/<dataset>/         prepare.py per dataset
   sample_gpt.py, sample_llama.py, sample_qa.py
 server/
-  parameter_server.py     ParameterServer servicer, phases, counters, CLI (dispatches --task_type finetune)
-  multi_ps.py             multi-PS functions (gloo)
-  ravan_ps.py             RavanParameterServer (finetuning)
+  parameter_server.py     ParameterServer servicer of both task types, PretrainRounds / FinetuneRounds, CLI
+  multi_ps.py             multi-PS functions (gloo), pretraining only
 shared/
   config.py               GRPC_CHUNK_SIZE
   compression/            PayloadCodec, quantisation, Huffman coding
@@ -356,7 +358,7 @@ client/tasks/finetune/
   data.py         text-generation (.bin) and SQuAD question-answering loaders
   evaluation.py   validation loss, QA exact match / F1, test-accuracy pass, epoch summary
 server/
-  ravan_ps.py     RavanParameterServer(ParameterServer): the finetuning PS
+  parameter_server.py  FinetuneRounds: the finetuning steps of the one PS (--task_type finetune)
 ```
 
 `FinetuneTask` is keyed by `adaptation.method` (`lora | ravan | hybrid_lora`) and `finetune_task`
@@ -391,37 +393,54 @@ RAVAN scalings are 1-element tensors (FSDP refuses scalar parameters). `hybrid_l
 
 ```
 server/
-  parameter_server.py  gRPC servicer (ParameterServer): phases, aggregation, counters, log lines; CLI
-  multi_ps.py          multi-PS all-reduce over a gloo process group (no servicer state)
-  ravan_ps.py          finetuning PS (RavanParameterServer), started with --task_type finetune
+  parameter_server.py  gRPC servicer (ParameterServer) of both task types, the round strategies PretrainRounds and
+                       FinetuneRounds, the CLI and serve()
+  multi_ps.py          multi-PS all-reduce over a gloo process group (no servicer state), pretraining only
 ```
 
-### `server/ravan_ps.py`
+### One servicer, two round strategies
 
-`--task_type finetune` starts `RavanParameterServer`, a subclass of `ParameterServer` that reuses its logger
-and overrides every RPC: `ReceiveGradients` takes named pseudo-gradients (lora, hybrid_lora),
-`ReceiveRavanState` / `SendRavanUpdate` (proto additions) the RAVAN products; aggregation as in the table
-above. `--sync_mode sync` (finetuning only) makes `SendUpdatedParameters` / `SendRavanUpdate` wait until the
-round is aggregated (step-based clients); `async` keeps the time-based `CheckSyncStatus` (`--sync_seconds`). `--adaptation` is
-informational. The initial model comes from worker 0.
+`python -m server.parameter_server --task_type pretrain|finetune` starts the one servicer `ParameterServer`. It
+implements every RPC once: the logger and log format, data-size accounting, the telemetry hooks (`PSRoundStats`),
+the model version (`model_version`, `latest_model_state`), the initial-model handshake, `GetLatestModelState`,
+chunked streaming, the round timer and the stale-update discard, the CLI and `serve()`. The steps in which the
+task types differ are the hooks of a round strategy held as `self.rounds`, one class per task type in the same
+file; a reader finds the differences side by side in the two classes:
+
+| Hook | `PretrainRounds` (`--task_type pretrain`) | `FinetuneRounds` (`--task_type finetune`) |
+|---|---|---|
+| `install_initial_model`, `initial_model_installed` | model + SGD optimizer; multi-PS broadcast from PS rank 0; INIT_SENDING (RECEIVING with one worker) | a copy of the uploaded state is the global state |
+| `initial_model_ready`, `initial_model_acknowledged` | the INIT_SENDING phase; counts acknowledgements, then RECEIVING | worker 0's upload is in (600 s limit); no-op |
+| `decode_gradients` / `decode_ravan_state` | dense pseudo-gradients through `PayloadCodec` (compression) | named pseudo-gradients (`names` required) / RAVAN products |
+| `add_upload` | a stale upload stays in the round (not in the mean) | a stale upload (`--sync_mode sync`) is dropped |
+| `aggregate` | mean of the fresh uploads, SGD lr 1.0; every `--ps_sync_interval` rounds the multi-PS all-reduce (`server/multi_ps.py`) | mean per named parameter subtracted from the global state / mean of the RAVAN products |
+| `wait_for_uploads`, `wait_for_result`, `parameters_acknowledged` | the phase machine (RECEIVING, SENDING, `Notify*` acknowledgements) | `sync`: an update request waits for its round's aggregation; `async`: no waits |
+| `should_sync` (`CheckSyncStatus`) | in RECEIVING, after `--sync_seconds` | after `--sync_seconds` or when a round is full (sync timer thread) |
+| `detailed_log` | every transfer with size and time, `Sent ...` lines | one line per upload and per aggregation; a `Server stats` line every minute |
+| gRPC threads, chunk size | `--rpc_num_workers`, 64 KiB | 10, 1 MiB |
+
+Both strategies keep the log lines that `scripts/dev/equiv/trace.py` and `checks.py` parse; the finetuning PS
+does not log transfers (`detailed_log = False`), as before the merge. `--sync_mode` and `--adaptation` (informational)
+belong to finetuning; the multi-PS flags and `--payload_compression` to pretraining. The initial model comes
+from worker 0 in both. `ReceiveRavanState` / `SendRavanUpdate` answer `UNIMPLEMENTED` with `--task_type pretrain`.
 
 ### `server/multi_ps.py`
 
-Since T1.3 (issue #7) the four multi-PS operations are plain functions; `ParameterServer` keeps thin
+Since T1.3 (issue #7) the four multi-PS operations are plain functions; `PretrainRounds` keeps thin
 delegates with the old method names, the phase machine (`ALLREDUCE_SYNC` between `RECEIVING` and
 `SENDING`), the counters and every log line.
 
 | Function | Called by |
 |---|---|
-| `setup_pytorch_distributed(ps_rank, num_ps, master_addr, master_port)` | `ParameterServer.__init__` when `--num_ps >= 2` |
+| `setup_pytorch_distributed(ps_rank, num_ps, master_addr, master_port)` | `PretrainRounds.__init__` when `--num_ps >= 2` |
 | `receive_initial_model_from_ps0()` -> `nn.Module` | the listener thread of PS ranks >= 1; the result becomes `self.model` |
-| `perform_model_allreduce(model, num_ps)` | `ReceiveGradients` in the `ALLREDUCE_SYNC` phase, every `--ps_sync_interval` rounds |
-| `cleanup_distributed()` | server shutdown (`serve`) |
+| `perform_model_allreduce(model, num_ps)` | `PretrainRounds.aggregate` in the `ALLREDUCE_SYNC` phase, every `--ps_sync_interval` rounds |
+| `cleanup_distributed()` | server shutdown (`serve` -> `PretrainRounds.cleanup`) |
 
 Keyword-only extras keep the servicer's log lines where they were: `perform_model_allreduce` takes
 `after_barrier` / `after_allreduce` callbacks (the "Starting model parameter all-reduce" and "All-reduced
 model parameters" lines), and `receive_initial_model_from_ps0(stats=d)` sets `d["bytes"]` to the payload
-size for the received-data counter. PS rank 0 still broadcasts the initial model from `ReceiveInitialModel`.
+size for the received-data counter. PS rank 0 still broadcasts the initial model from `ReceiveInitialModel` (`PretrainRounds.initial_model_installed`).
 
 Multi-PS all-reduce is pretraining-only infrastructure: every PS averages full model parameters.
 The server accepts `--task_type pretrain|finetune` (default `pretrain`); the multi-PS flags (`--num_ps`,

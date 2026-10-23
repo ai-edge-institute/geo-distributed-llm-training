@@ -61,10 +61,9 @@ client/
   sample_gpt.py, sample_llama.py, sample_qa.py   text generation / QA from a checkpoint
   train.py               deprecated shim for python -m client.train
 server/
-  parameter_server.py    gRPC parameter server (python -m server.parameter_server): aggregation, phases,
-                         fault recovery, CLI
+  parameter_server.py    gRPC parameter server of both task types (python -m server.parameter_server
+                         --task_type pretrain|finetune): aggregation, phases / sync modes, fault recovery, CLI
   multi_ps.py            all-reduce between parameter servers (gloo), pretraining only
-  ravan_ps.py            parameter server of the finetuning task (--task_type finetune)
 shared/
   grpc_parameter_server/ parameter_server.proto and its generated stubs (compile_grpc.sh regenerates them)
   compression/           payload codec: quantisation, Huffman coding

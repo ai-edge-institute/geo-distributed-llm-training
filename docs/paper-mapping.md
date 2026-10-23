@@ -13,9 +13,9 @@ prints them; flags, YAML keys and paths are those of `main`. The last section li
 | "client" (a site; "worker clients") | a **client**: one `python -m client.main` process, or one `torchrun` process group on one node, at one site | The code also calls a client a "worker": `--rpc_worker_rank` (0 .. `--rpc_num_workers` - 1) is the client's index among the clients of its parameter server. |
 | (no paper term) | **FSDP rank**: one process of a client under `torchrun` (`RANK`, `LOCAL_RANK`) | Every FSDP rank trains; FSDP rank 0, called `master_process` in the code, is the only process of a client that talks to the parameter server. `master_process` is not the paper's master client. |
 | "master client" (Client 1), "client 0" in Section III-B4 | the **bootstrap client**: worker 0 (`--rpc_worker_rank 0`) of PS rank 0 | It is the only client that `NegotiateInitialUpload` allows to upload the initial model Θ0; every other client downloads it. |
-| "parameter server (PS)" | `server/parameter_server.py` (`ParameterServer`, pretraining), `server/ravan_ps.py` (`RavanParameterServer`, finetuning) | With several parameter servers, each has a **PS rank** (`--ps_rank`); PS rank 0 distributes Θ0 to the others. |
+| "parameter server (PS)" | `server/parameter_server.py` (`ParameterServer`; `--task_type pretrain`: `PretrainRounds`, `--task_type finetune`: `FinetuneRounds`) | With several parameter servers, each has a **PS rank** (`--ps_rank`); PS rank 0 distributes Θ0 to the others. |
 | "Paradigm 1: Federated Pretraining" | `task_type: pretrain` (YAML, the default); PS `--task_type pretrain` | `client/tasks/pretrain_task.py` |
-| "Paradigm 2: Federated Fine-tuning" | `task_type: finetune` (YAML); PS `--task_type finetune` | `client/tasks/finetune/`, `server/ravan_ps.py` |
+| "Paradigm 2: Federated Fine-tuning" | `task_type: finetune` (YAML); PS `--task_type finetune` | `client/tasks/finetune/`, `server/parameter_server.py` (`FinetuneRounds`) |
 | "Level 1: Unified System Building Blocks" | `shared/`, `server/`, `client/parameter_client.py`, `client/sync_manager.py`, the generic loop of `client/main.py` | See "Level 1 and Level 2" below. |
 | "Level 2: Application Paradigms" | `client/tasks/` (`BaseTask` and its two implementations) | |
 | "deltas" δc := ϕc − ϕPS | **pseudo-gradients** `global - local` = −δc (`Gradients` in `client/tasks/base_task.py`, the `grads` of the payload, the RPC `ReceiveGradients`) | The sign is the opposite of the paper's delta, so that the PS can apply the mean with a plain SGD step (next row). |
@@ -37,13 +37,13 @@ paradigms (Level 2). In this repository:
 
 | Paper (Figure 3) | Code |
 |---|---|
-| Level 1: "Parameter Servers" | `server/parameter_server.py`, `server/ravan_ps.py`, `server/multi_ps.py` (several parameter servers) |
+| Level 1: "Parameter Servers" | `server/parameter_server.py` (both task types), `server/multi_ps.py` (several parameter servers) |
 | Level 1: "gRPC Comm. Protocol" | `shared/grpc_parameter_server/parameter_server.proto` (+ generated stubs), `client/parameter_client.py`, `shared/config.py` (`GRPC_CHUNK_SIZE`) |
 | Level 1: synchronisation | `client/sync_manager.py` (`SyncManager`: when to sync, one round trip), PS `CheckSyncStatus` |
 | Level 1: "Network Compression" | `shared/compression/` (`--payload_compression`, `--quantization_mode`), `--use_low_precision` |
 | Level 1: "Fault Tolerance" | `--restore_from_failure` (client) -> `GetLatestModelState` (PS); client checkpoints (`--save_on_sync`, `eval_interval`) |
 | Level 2: "Pretraining Paradigm" | `client/tasks/pretrain_task.py` (`PretrainTask`, `task_type: pretrain`) |
-| Level 2: "Finetuning Paradigm" | `client/tasks/finetune/` (`FinetuneTask`, `task_type: finetune`) + the finetuning PS `server/ravan_ps.py` |
+| Level 2: "Finetuning Paradigm" | `client/tasks/finetune/` (`FinetuneTask`, `task_type: finetune`) + the finetuning PS (`--task_type finetune`, `FinetuneRounds` in `server/parameter_server.py`) |
 
 The interface between the two levels is `BaseTask` (`client/tasks/base_task.py`): the generic loop and the sync
 manager call `sync_payload` (what to send) and `apply_sync` (how to load the update); everything else the
@@ -56,7 +56,7 @@ paradigm needs (data, model, loss, evaluation, FSDP policy) is a task method or 
 |---|---|
 | III-A Design goals G1-G3 | G1: per-client micro-batch and gradient accumulation (YAML `batch_size`, `equivalent_batch_size`), FSDP inside a client. G2: compression, wall-clock cadence. G3: clients make outbound gRPC calls only; a relaunched client rejoins with `--restore_from_failure` |
 | III-B1 Architecture overview | `docs/architecture.md`, "Overview" |
-| III-B1b "Parameter server (PS)" | `python -m server.parameter_server`; aggregation = mean of the pseudo-gradients + SGD lr 1.0 (pretraining, `ParameterServer.ReceiveGradients`) or the mean of the named deltas per parameter (finetuning, `RavanParameterServer`); a pseudo-gradient based on an outdated model version is discarded (pretraining PS; finetuning PS in `sync` mode). Deployment on AWS is not code; TLS and access control are not implemented (all channels are `grpc.insecure_channel` / `add_insecure_port`) |
+| III-B1b "Parameter server (PS)" | `python -m server.parameter_server`; aggregation = mean of the pseudo-gradients + SGD lr 1.0 (pretraining, `PretrainRounds.aggregate`) or the mean of the named deltas per parameter (finetuning, `FinetuneRounds.aggregate`); a pseudo-gradient based on an outdated model version is discarded (pretraining PS; finetuning PS in `sync` mode). Deployment on AWS is not code; TLS and access control are not implemented (all channels are `grpc.insecure_channel` / `add_insecure_port`) |
 | III-B1c "Multi-PS distributed learning" | `--num_ps`, `--ps_rank`, `--ps_sync_interval` (all-reduce every N client-PS rounds), `--dist_master_addr`, `--dist_master_port`; `server/multi_ps.py`: `torch.distributed` `all_reduce` (sum, then divided by `--num_ps`) over gloo; PS rank 0 broadcasts Θ0. Pretraining only (refused with `--task_type finetune`) |
 | III-B1d "Client" | `python -m client.main` or `torchrun ... -m client.main` (FSDP; YAML `sharding_strategy`); bf16 mixed precision under FSDP when the GPU supports it; the optimizer (AdamW) and its state stay on the client; only pseudo-gradients go over the WAN. The micro-batch size is set in the YAML, not adjusted automatically |
 | III-B1e "Synchronization cadence" | wall-clock: client `--sync_mode async` + PS `--sync_seconds` (`CheckSyncStatus`); step-based: client `--sync_mode sync --sync_steps N`. The finetuning PS also takes `--sync_mode sync`, then it answers the download only after the round is aggregated |
@@ -85,7 +85,7 @@ paradigm needs (data, model, loss, evaluation, FSDP policy) is a task method or 
 | 9 | Compute and send deltas δc := ϕc − ϕPS | `task.sync_payload` builds `global_sync_model - local` (= −δc), `ParameterClient.send_gradients` -> `ReceiveGradients` (RAVAN: `send_ravan_state` -> `ReceiveRavanState`) |
 | 10 | If interrupted: request ϕPS from PS and restart local training | manual relaunch with `--restore_from_failure` -> `GetLatestModelState`; an interruption is not detected automatically |
 | 11 | end for | the PS waits until every client of the round has sent (`--rpc_num_workers`), or, with `--round_timeout`, until the timer started by the round's first upload expires (#40) |
-| 12 | ϕPS = ϕPS + η · (1/N) Σ δc | `ParameterServer.ReceiveGradients`: mean of the pseudo-gradients of the clients whose model version is current, SGD lr 1.0 (η = 1). Finetuning: mean per named parameter (`RavanParameterServer._aggregate_gradients`) or mean of the RAVAN products (`aggregate_ravan_states`) |
+| 12 | ϕPS = ϕPS + η · (1/N) Σ δc | `ParameterServer.ReceiveGradients` -> `PretrainRounds.aggregate`: mean of the pseudo-gradients of the clients whose model version is current, SGD lr 1.0 (η = 1). Finetuning: mean per named parameter (`FinetuneRounds._apply_pseudo_gradients`) or mean of the RAVAN products (`aggregate_ravan_states`) |
 | 13 | Restore and checkpoint global model θPS = θ(ϕPS) | the PS keeps the latest state in memory (`latest_model_state`, served by `GetLatestModelState`); the clients write `global_sync_model` to `sync-*.pt` with `--save_on_sync` |
 | 15 | Output: global model θPS | the last `sync-*.pt` checkpoint of any client (the PS writes nothing to disk) |
 
