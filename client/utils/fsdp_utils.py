@@ -4,12 +4,15 @@ import torch.cuda.nccl as nccl
 import torch.distributed as dist
 
 from torch.distributed.fsdp import (
-    # FullyShardedDataParallel as FSDP,
-    # CPUOffload,
+    FullyShardedDataParallel as FSDP,
+    FullStateDictConfig,
     MixedPrecision,
-    # BackwardPrefetch,
-    # ShardingStrategy,
+    ShardingStrategy,
+    StateDictType,
 )
+import torch.distributed.checkpoint.state_dict as dcp_state_dict
+
+from client.utils.utils import print_color
 
 def bfloat_support():
     # From https://github.com/pytorch/examples/blob/a38cbfc6f817d9015fc67a6309d3a0be9ff94ab6/distributed/FSDP/utils/environment.py
@@ -70,3 +73,52 @@ class MixedPrecisionPolicies:
         reduce_dtype=torch.float32,
         buffer_dtype=torch.float32,
     )
+
+# ---------------------------------------------------------------------------------------------------------------
+# FSDP helpers of both tasks and the entry point (survey finding 10); only the wrap policy is per task.
+
+def sharding_strategy(name):
+    """The FSDP ``ShardingStrategy`` of the YAML ``sharding_strategy`` (``full_shard`` | ``no_shard``)."""
+    if name == "full_shard":
+        return ShardingStrategy.FULL_SHARD
+    if name == "no_shard":
+        return ShardingStrategy.NO_SHARD
+    raise ValueError("Unknown sharding strategy")
+
+
+def fsdp_policy(config, wrapping_policy):
+    """``(sharding_strategy, mixed_precision_policy, wrapping_policy)`` of the FSDP wrap.
+
+    The mixed precision is bf16 (``MixedPrecisionPolicies.bfSixteen``) when ``bfloat_support()``, else float32
+    parameters with bf16 reduction (``bfSixteen_working``); ``wrapping_policy`` is the task's auto-wrap policy.
+    """
+    model_sharding_strategy = sharding_strategy(config.sharding_strategy)
+    if bfloat_support():
+        print_color(f"bf16 ready (CUDA: {torch.version.cuda}, NCCL: {nccl.version()}) for FSDP", "yellow")
+        mp_policy = MixedPrecisionPolicies.bfSixteen
+    else:
+        print_color(f"bf16 not ready (CUDA: {torch.version.cuda}, NCCL: {nccl.version()}), "
+                    f"falling back to float32 computation", "yellow")
+        # XXX: can be unstable as we calc with fp32 but update with fp16
+        mp_policy = MixedPrecisionPolicies.bfSixteen_working
+    return model_sharding_strategy, mp_policy, wrapping_policy
+
+
+def full_state_dict(model):
+    """The full (unsharded) state dict of an FSDP model on rank 0, offloaded to the CPU (other ranks get an
+    empty dict). A collective: every rank calls it."""
+    save_policy = FullStateDictConfig(offload_to_cpu=True, rank0_only=True)
+    with FSDP.state_dict_type(model, StateDictType.FULL_STATE_DICT, save_policy):
+        return model.state_dict()
+
+
+def load_state_from_rank0(model, state_dict, *, master_process, strict=True):
+    """Load ``state_dict`` (a full state dict, given on the master process) into the FSDP ``model`` of every
+    rank: rank 0 passes it with ``broadcast_from_rank0``, the other ranks pass ``{}`` (non-strict) and receive
+    their shards (``torch.distributed.checkpoint.state_dict.set_model_state_dict``). A collective; the dict is
+    passed as it is (it may be filled with the model's other keys). Returns ``set_model_state_dict``'s result."""
+    if master_process:
+        options = dcp_state_dict.StateDictOptions(full_state_dict=True, broadcast_from_rank0=True, strict=strict)
+        return dcp_state_dict.set_model_state_dict(model=model, model_state_dict=state_dict, options=options)
+    options = dcp_state_dict.StateDictOptions(strict=False, full_state_dict=True, broadcast_from_rank0=True)
+    return dcp_state_dict.set_model_state_dict(model=model, model_state_dict={}, options=options)

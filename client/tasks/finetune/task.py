@@ -25,16 +25,7 @@ merge with main), moved behind ``BaseTask``. Where that loop differed from the p
 import os
 
 import torch
-import torch.cuda.nccl as nccl
-
-from torch.distributed.fsdp import (
-    FullyShardedDataParallel as FSDP,
-    ShardingStrategy,
-    FullStateDictConfig,
-    StateDictType,
-)
 from torch.distributed.fsdp.wrap import ModuleWrapPolicy
-import torch.distributed.checkpoint.state_dict as dcp_state_dict
 
 from client.model.gpt2 import CausalSelfAttention, MLP
 from client.tasks.base_task import BaseTask, Gradients, State
@@ -58,7 +49,7 @@ from client.utils.config import (
     HF_MODEL_IDS,
     is_llama,
 )
-from client.utils.fsdp_utils import bfloat_support, MixedPrecisionPolicies
+from client.utils.fsdp_utils import fsdp_policy, full_state_dict, load_state_from_rank0
 from client.utils.ravan_integration import (
     print_ravan_parameters,
     get_ravan_state_dict,
@@ -227,27 +218,6 @@ class FinetuneTask(BaseTask):
             print_ravan_parameters(model)
 
     def fsdp_policy(self, config):
-        if config.sharding_strategy == "full_shard":
-            model_sharding_strategy = ShardingStrategy.FULL_SHARD
-        elif config.sharding_strategy == "no_shard":
-            model_sharding_strategy = ShardingStrategy.NO_SHARD
-        else:
-            raise ValueError("Unknown sharding strategy")
-
-        bf16_ready = bfloat_support()
-        if bf16_ready:
-            print_color(
-                f"bf16 ready (CUDA: {torch.version.cuda}, NCCL: {nccl.version()}) for FSDP",
-                "yellow",
-            )
-            mp_policy = MixedPrecisionPolicies.bfSixteen
-        else:
-            print_color(
-                f"bf16 not ready (CUDA: {torch.version.cuda}, NCCL: {nccl.version()}), falling back to float32",
-                "yellow",
-            )
-            mp_policy = MixedPrecisionPolicies.bfSixteen_working
-
         if is_llama(config):
             from transformers.models.llama.modeling_llama import LlamaDecoderLayer
             wrapping_policy = ModuleWrapPolicy({LlamaDecoderLayer})
@@ -256,7 +226,7 @@ class FinetuneTask(BaseTask):
             wrapping_policy = ModuleWrapPolicy({GPT2Block})
         else:
             wrapping_policy = ModuleWrapPolicy({CausalSelfAttention, MLP})
-        return model_sharding_strategy, mp_policy, wrapping_policy
+        return fsdp_policy(config, wrapping_policy)
 
     def fsdp_kwargs(self, config):
         # adapters and frozen backbone weights share flat parameters
@@ -378,17 +348,11 @@ class FinetuneTask(BaseTask):
 
     # ---------------------------------------------------------------- sync
 
-    def _full_cpu_state(self, model):
-        """FSDP: the full state dict on the master (offloaded to the CPU); a collective on every rank."""
-        save_policy = FullStateDictConfig(offload_to_cpu=True, rank0_only=True)
-        with FSDP.state_dict_type(model, StateDictType.FULL_STATE_DICT, save_policy):
-            return model.state_dict()
-
     def sync_payload(self, model, global_sync_model):
         if self.method == AdaptationEnum.ravan:
             print_color("Extracting RAVAN state for synchronization...", "cyan")
             if self.dist_training:
-                cpu_state = self._full_cpu_state(model)
+                cpu_state = full_state_dict(model)
                 if not self.master_process:
                     return None
                 ravan_state = {}
@@ -412,7 +376,7 @@ class FinetuneTask(BaseTask):
         # The PS averages the deltas of all workers and applies them to its copy (SGD, lr 1.0), i.e.
         # the new global value is the mean of the workers' local values.
         if self.dist_training:
-            cpu_state = self._full_cpu_state(model)
+            cpu_state = full_state_dict(model)
             if not self.master_process:
                 return None
             names, grads = [], []
@@ -442,22 +406,14 @@ class FinetuneTask(BaseTask):
         """Copy the synchronized parameters into the local model and into global_sync_model; every
         other parameter stays local."""
         if self.dist_training:
+            synced = {n: update[n] for n in self._sync_names if n in update} if self.master_process else None
+            # a copy: set_model_state_dict fills the dict with every key
+            load_state_from_rank0(model, dict(synced) if self.master_process else None,
+                                  master_process=self.master_process, strict=False)
             if self.master_process:
-                synced = {n: update[n] for n in self._sync_names if n in update}
-                dcp_state_dict.set_model_state_dict(
-                    model=model,
-                    model_state_dict=dict(synced),  # a copy: set_model_state_dict fills the dict with every key
-                    options=dcp_state_dict.StateDictOptions(full_state_dict=True, broadcast_from_rank0=True, strict=False),
-                )
                 global_params = dict(global_sync_model.named_parameters())
                 for name, value in synced.items():
                     global_params[name].data.copy_(value.to(global_params[name].device))
-            else:
-                dcp_state_dict.set_model_state_dict(
-                    model=model,
-                    model_state_dict={},
-                    options=dcp_state_dict.StateDictOptions(full_state_dict=True, broadcast_from_rank0=True, strict=False),
-                )
             return
         global_params = dict(global_sync_model.named_parameters())
         synced = set(self._sync_names)
@@ -482,18 +438,11 @@ class FinetuneTask(BaseTask):
                         full[name] = torch.ones_like(params[name].data)  # scaling reset to 1 (shape of the model's)
                     else:
                         full[name] = value
-                dcp_state_dict.set_model_state_dict(
-                    model=model,
-                    model_state_dict=dict(full),  # a copy: set_model_state_dict fills the dict with every key
-                    options=dcp_state_dict.StateDictOptions(full_state_dict=True, broadcast_from_rank0=True, strict=False),
-                )
+                # a copy: set_model_state_dict fills the dict with every key
+                load_state_from_rank0(model, dict(full), master_process=True, strict=False)
                 load_ravan_state_dict(global_sync_model, update)
             else:
-                dcp_state_dict.set_model_state_dict(
-                    model=model,
-                    model_state_dict={},
-                    options=dcp_state_dict.StateDictOptions(full_state_dict=True, broadcast_from_rank0=True, strict=False),
-                )
+                load_state_from_rank0(model, None, master_process=False)
             print_color(f"✅ RAVAN state synchronized on {self.device}", "green")
             return
         global_ravan_state = {k: v.to(self.device) for k, v in update.items()}

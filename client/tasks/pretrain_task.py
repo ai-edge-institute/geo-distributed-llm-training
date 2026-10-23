@@ -1,153 +1,36 @@
 """Pretraining task (GPT-2 / LLaMA language modelling on a tokenised ``.bin`` dataset).
 
-Pure extraction from ``client/train.py`` (issue #6, T1.2): ``init_dataloader``, ``set_fsdp_config`` and the
-pseudo-gradient payload (``global_sync_model`` minus the current state). The loss dispatch and the validation
-loss are shared with finetuning (``client/utils/evaluation.py``), the model factory too
-(``client/utils/training_utils.py``). Behaviour, prints and log lines are unchanged.
+Pure extraction from ``client/train.py`` (issue #6, T1.2): the data split, the FSDP wrap policy and the
+pseudo-gradient payload (``global_sync_model`` minus the current state). Shared with finetuning: the loss
+dispatch and the validation loss (``client/utils/evaluation.py``), the model factory
+(``client/utils/training_utils.py``), the dataset and loader builders (``client/utils/data.py``) and the FSDP
+helpers (``client/utils/fsdp_utils.py``). Behaviour, prints and log lines are unchanged.
 """
 
-import os
-import torch
-from torch.utils.data import DataLoader
-import torch.distributed as dist
-import torch.cuda.nccl as nccl
-
-# FSDP
-from torch.distributed.fsdp import (
-    FullyShardedDataParallel as FSDP,
-    ShardingStrategy,
-    FullStateDictConfig,
-    StateDictType,
-)
-from torch.distributed.fsdp.wrap import (
-    ModuleWrapPolicy,
-)
-
-# Import distributed checkpoint utilities
-import torch.distributed.checkpoint.state_dict as dcp_state_dict
+from torch.distributed.fsdp.wrap import ModuleWrapPolicy
 
 from client.model.gpt2 import CausalSelfAttention, MLP
-from client.utils.IterableTextDataset import IterableTextDataset
-from client.utils.data_shard import client_shard, log_shard
-from client.utils.fsdp_utils import bfloat_support, MixedPrecisionPolicies
+from client.utils.data import build_dataloaders, build_text_datasets
+from client.utils.data_shard import client_shard
+from client.utils.fsdp_utils import fsdp_policy, full_state_dict, load_state_from_rank0
 from client.utils.training_utils import initialize_model
 from client.utils.evaluation import estimate_loss, model_loss
-from client.utils.utils import print_color
 from client.tasks.base_task import BaseTask, Gradients
 
 
 def init_dataloader(config, base_seed, logger, rank, world_size, dataloader_workers=8,
                     rpc_worker_rank=0, rpc_num_workers=1):
     # TODO: We can make this more general by allowing different process with diff. batch sizes
-    data_dir = os.path.join("client/data", config.dataset)
-    train_file_path = os.path.join(data_dir, "train.bin")
-    val_file_path = os.path.join(data_dir, "val.bin")
-
     # Training shard (client/utils/data_shard.py): none = the FSDP rank of this client (torchrun RANK /
-    # WORLD_SIZE, -1 without torchrun: the whole file); client = the global shard across clients and ranks
+    # WORLD_SIZE, -1 without torchrun: the whole file); client = the global shard across clients and ranks.
+    # Validation: the FSDP rank of this client.
     if config.data_shard == "client":
-        train_rank, train_world = client_shard(rpc_worker_rank, rpc_num_workers, rank, world_size)
+        train_shard = client_shard(rpc_worker_rank, rpc_num_workers, rank, world_size)
     else:
-        train_rank, train_world = rank, world_size
-    # Create datasets
-    train_dataset = IterableTextDataset(
-        train_file_path,
-        config.model.block_size,
-        "train",
-        logger=logger,
-        shuffle=True,
-        base_seed=base_seed,
-        rank=train_rank,
-        world_size=train_world,
-        model_name=config.model.name,
-    )
-    sharded = train_rank != -1 and train_world != -1
-    log_shard(logger, config.data_shard, train_rank if sharded else 0, train_world if sharded else 1,
-              train_dataset.data_len, "windows",
-              f", window starts [{train_dataset.start_idx}, {train_dataset.start_idx + train_dataset.data_len})")
-    val_dataset = IterableTextDataset(
-        val_file_path,
-        config.model.block_size,
-        "val",
-        logger=logger,
-        rank=rank,
-        world_size=world_size,
-        model_name=config.model.name,
-    )
-
-    # Create data loaders
-    device = config.device
-    device_type = "cuda" if "cuda" in device else "cpu"
-    if device_type == "cuda":
-        train_loader = DataLoader(
-            train_dataset,
-            batch_size=config.batch_size,
-            pin_memory=True,
-            num_workers=dataloader_workers,
-            persistent_workers=True if dataloader_workers > 0 else False,
-        )
-        val_loader = DataLoader(
-            val_dataset,
-            batch_size=config.eval_batch_size,
-            pin_memory=True,
-            num_workers=dataloader_workers,
-            persistent_workers=True if dataloader_workers > 0 else False,
-        )
-    else:
-        # Same loaders as on CUDA (worker count, so the same data order; eval batch size) without
-        # pinned memory. persistent_workers only when there are workers.
-        train_loader = DataLoader(
-            train_dataset,
-            batch_size=config.batch_size,
-            num_workers=dataloader_workers,
-            persistent_workers=True if dataloader_workers > 0 else False,
-        )
-        val_loader = DataLoader(
-            val_dataset,
-            batch_size=config.eval_batch_size,
-            num_workers=dataloader_workers,
-            persistent_workers=True if dataloader_workers > 0 else False,
-        )
-
-    return train_loader, val_loader
-
-
-def set_fsdp_config(config):
-    # FSDP configuration
-
-    if config.sharding_strategy == "full_shard":
-        model_sharding_strategy = ShardingStrategy.FULL_SHARD
-    elif config.sharding_strategy == "no_shard":
-        model_sharding_strategy = ShardingStrategy.NO_SHARD
-    else:
-        raise ValueError("Unknown sharding strategy")
-
-    mp_policy = None
-    warpping_policy = None
-
-    bf16_ready = bfloat_support()
-    if bf16_ready:
-        print_color(
-            f"bf16 ready (CUDA: {torch.version.cuda}, NCCL: {nccl.version()}) for FSDP",
-            "yellow",
-        )
-    else:
-        print(
-            f"bf16 not ready (CUDA: {torch.version.cuda}, NCCL: {nccl.version()}), falling back to float32 computation",
-            "yellow",
-        )
-    if bf16_ready:
-        # mixed precision training with FSDP
-        mp_policy = MixedPrecisionPolicies.bfSixteen
-    else:
-        # XXX: can be unstable as we calc with fp32 but update with fp16
-        mp_policy = MixedPrecisionPolicies.bfSixteen_working
-
-    # wrapping policy
-    # TODO: CPU offloading
-    wrapping_policy = ModuleWrapPolicy({CausalSelfAttention, MLP})
-
-    return model_sharding_strategy, mp_policy, wrapping_policy
+        train_shard = (rank, world_size)
+    train_dataset, val_dataset = build_text_datasets(
+        config, logger, base_seed, train_shard=train_shard, val_shard=(rank, world_size))
+    return build_dataloaders(config, train_dataset, val_dataset, dataloader_workers=dataloader_workers)
 
 
 class PretrainTask(BaseTask):
@@ -175,7 +58,8 @@ class PretrainTask(BaseTask):
         return initialize_model(config.init_from, config.model, crop_to_config=True, out_dir=config.out_dir)
 
     def fsdp_policy(self, config):
-        return set_fsdp_config(config)
+        # wrapping policy: the attention and MLP blocks of the nanoGPT-style GPT-2 (TODO: CPU offloading)
+        return fsdp_policy(config, ModuleWrapPolicy({CausalSelfAttention, MLP}))
 
     def trainable_params(self, model):
         return model.parameters()
@@ -205,13 +89,7 @@ class PretrainTask(BaseTask):
         moved to the CPU; ``apply_sync`` moves it back.
         """
         if self.dist_training:
-            save_policy = FullStateDictConfig(
-                offload_to_cpu=True, rank0_only=True
-            )
-            with FSDP.state_dict_type(
-                model, StateDictType.FULL_STATE_DICT, save_policy
-            ):
-                cpu_state = model.state_dict()
+            cpu_state = full_state_dict(model)
         else:
             cpu_state = model.to(
                 "cpu"
@@ -241,22 +119,12 @@ class PretrainTask(BaseTask):
             # Perform in-place update of FSDP model parameters using DCP approach
             # Use distributed checkpoint state_dict utilities for proper FSDP parameter synchronization
             # Based on PyTorch DCP tutorial: all ranks participate, master provides updated params
+            # Master process: provides the updated parameters; non-master processes: an empty state dict,
+            # DCP distributes the parameters
+            results = load_state_from_rank0(model, updated_params, master_process=self.master_process)
             if self.master_process:
-                # Master process: prepare the updated parameters and set state dict
-                dcp_state_dict.set_model_state_dict(
-                    model=model,
-                    model_state_dict=updated_params,
-                    options=dcp_state_dict.StateDictOptions(full_state_dict=True, broadcast_from_rank0=True)
-                )
                 global_sync_model.load_state_dict(updated_params)
             else:
-                # Non-master processes: provide empty model state dict
-                # DCP will handle parameter distribution automatically
-                results = dcp_state_dict.set_model_state_dict(
-                    model=model,
-                    model_state_dict={},
-                    options=dcp_state_dict.StateDictOptions(strict=False, full_state_dict=True, broadcast_from_rank0=True)
-                )
                 print(results)
         else:
             model.load_state_dict(updated_params)
