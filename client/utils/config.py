@@ -66,6 +66,27 @@ class ModelTypeEnum(str, Enum):
     llama_1b = "llama_1b"
     llama_8b = "llama_8b"
 
+# The LLaMA members of ModelTypeEnum (Hugging Face LlamaForCausalLM models; GPT-2 is the nanoGPT-style GPT)
+LLAMA_MODELS = (ModelTypeEnum.llama_1b, ModelTypeEnum.llama_8b)
+
+# Hugging Face model id of every model name: the architecture of a LLaMA built from scratch, and the weights of
+# init_from: hf (TrainingConfig.hf_model_id overrides the id of the weights, finetuning only)
+HF_MODEL_IDS = {
+    ModelTypeEnum.gpt2: "gpt2",
+    ModelTypeEnum.llama_1b: "meta-llama/Llama-3.2-1B",
+    ModelTypeEnum.llama_8b: "meta-llama/Llama-3.1-8B",
+}
+
+
+def is_llama(spec) -> bool:
+    """Whether ``spec`` names a LLaMA model. ``spec`` is a model name (``ModelTypeEnum`` or its string), a
+    ``ModelConfig`` or a ``TrainingConfig``."""
+    model = getattr(spec, "model", spec)          # TrainingConfig -> ModelConfig
+    if isinstance(model, BaseModel):
+        model = model.name                        # ModelConfig -> ModelTypeEnum
+    return model in LLAMA_MODELS
+
+
 class ModelConfig(BaseModel):
     name: ModelTypeEnum = Field(ModelTypeEnum.gpt2, description="Name of the model")
     n_layer: int = Field(12, description="Number of layers in the model")

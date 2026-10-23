@@ -10,7 +10,7 @@ values the branch hard-coded); the default target modules depend on the model an
 import torch
 from peft import LoraConfig, get_peft_model
 
-from client.utils.config import AdaptationEnum, FinetuneTaskEnum, HybridLoraConfig, ModelTypeEnum
+from client.utils.config import AdaptationEnum, FinetuneTaskEnum, HybridLoraConfig, is_llama
 from client.utils.ravan_integration import (
     create_ravan_config,
     apply_ravan_to_model,
@@ -24,10 +24,6 @@ from client.utils.utils import print_color
 # Default target modules (PEFT-style suffixes) per model family
 GPT2_TARGET_MODULES = ['attn.c_attn', 'attn.c_proj', 'mlp.c_fc', 'mlp.c_proj']
 LLAMA_TARGET_MODULES = ['q_proj', 'k_proj', 'v_proj', 'o_proj', 'gate_proj', 'up_proj', 'down_proj']
-
-
-def is_llama(config):
-    return config.model.name in (ModelTypeEnum.llama_1b, ModelTypeEnum.llama_8b)
 
 
 def default_target_modules(model, config):

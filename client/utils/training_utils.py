@@ -13,7 +13,7 @@ from client.model.gpt2 import GPT
 from client.model.gpt2 import GPTConfig
 from client.model.llama import Llama
 
-from client.utils.config import TrainingConfig, ModelConfig, InitFromEnum, ModelTypeEnum
+from client.utils.config import TrainingConfig, ModelConfig, InitFromEnum, ModelTypeEnum, HF_MODEL_IDS, is_llama
 
 import random
 import numpy as np
@@ -85,33 +85,83 @@ def gpt_args_from_checkpoint(checkpoint, model_args):
     return args
 
 
-def initialize_model(init_from, model_config: ModelConfig, print_info=False, out_dir=None):
-    """out_dir: checkpoint directory (TrainingConfig.out_dir); needed for init_from=resume (ckpt.pt)."""
-    model_args = model_config.dict()
+# init_from values that load the Hugging Face weights of the model (gpt2 and pretrain are older spellings of hf)
+PRETRAINED_INIT = (InitFromEnum.hf, InitFromEnum.gpt2, InitFromEnum.pretrain)
+
+UNWANTED_PREFIX = '_orig_mod.'   # the prefix torch.compile gives the keys of a compiled model's state dict
+
+
+def load_model_state(model, state_dict, strict=True):
+    """Load a checkpoint's model state into ``model``, first renaming the keys that carry the
+    ``torch.compile`` prefix ``_orig_mod.`` (in place, as before). Returns what ``load_state_dict`` returns."""
+    for k in list(state_dict.keys()):
+        if k.startswith(UNWANTED_PREFIX):
+            state_dict[k[len(UNWANTED_PREFIX):]] = state_dict.pop(k)
+    return model.load_state_dict(state_dict, strict=strict)
+
+
+def make_checkpoint(model_state, optimizer, config: TrainingConfig, iter_num, best_val_loss, *, sync=False):
+    """The checkpoint dict the client writes (regular, best and ``--save_on_sync`` checkpoints).
+
+    ``model_args`` (the YAML model section) is stored for GPT-2 only in the regular and best checkpoints, and
+    for every model in the sync checkpoints (``sync=True``); ``init_from: resume`` and ``client/sample.py``
+    read it for GPT-2. ``config`` is the whole ``TrainingConfig`` (``client/sample.py`` dispatches on it).
+    """
+    return {
+        "model": model_state,
+        "optimizer": optimizer.state_dict(),
+        "model_args": config.model.model_dump() if sync or config.model.name == ModelTypeEnum.gpt2 else None,
+        "iter_num": iter_num,
+        "best_val_loss": best_val_loss,
+        "config": config,
+    }
+
+
+def _llama_from_scratch(model_config: ModelConfig, print_info):
+    print_color("Initializing a new model from scratch", 'yellow') if print_info else None
+    llama_config = LlamaConfig.from_pretrained(HF_MODEL_IDS[model_config.name])
+    print_color(f"Starting to initialize LLaMA model from scratch", 'yellow') if print_info else None
+    loading_start_time = time.time()
+    model = Llama(llama_config)
+    loading_end_time = time.time()
+    print_color(f"LLaMA model loaded in {loading_end_time - loading_start_time} seconds", 'yellow')
+    return model
+
+
+def initialize_model(init_from, model_config: ModelConfig, *, crop_to_config, print_info=False, out_dir=None,
+                     hf_model_id=None, load_resumed_state=True, map_location="cpu", device=None):
+    """The model factory of both tasks: ``(model, checkpoint)``, the checkpoint only for ``init_from: resume``.
+
+    ``init_from``:
+      * ``scratch``: GPT-2 from ``model_config`` (vocabulary 50304 when unset), LLaMA from the architecture of
+        ``HF_MODEL_IDS[name]`` with random weights;
+      * ``resume``: ``<out_dir>/ckpt.pt``; GPT-2 takes its shape from the checkpoint (``gpt_args_from_checkpoint``),
+        LLaMA the architecture of its name. ``load_resumed_state=False`` leaves the weights to the caller (the
+        finetuning task loads them after wrapping the model in its adapter);
+      * ``hf`` (and its older spellings ``gpt2``, ``pretrain``): the Hugging Face weights, GPT-2 through
+        ``GPT.from_pretrained('gpt2')`` (1024 positions, vocabulary 50257, biases), LLaMA through
+        ``Llama.from_pretrained(hf_model_id or HF_MODEL_IDS[name])``.
+
+    ``crop_to_config`` is the per-task GPT-2 block-size rule. Pretraining (True) crops the positions of a model
+    loaded with the Hugging Face weights down to the YAML ``model.block_size`` when that is smaller; scratch
+    models have the YAML size and resumed ones keep their checkpoint's. Finetuning (False) never crops (the
+    finetuning lineage compared the configured size with itself), so a model loaded with the GPT-2 weights keeps
+    its 1024 positions.
+
+    ``map_location`` is where the resumed checkpoint is loaded; ``device``, if given, is where the model goes.
+    """
+    model_args = model_config.model_dump()
+    checkpoint = None
     if init_from == InitFromEnum.scratch:
-        if model_config.name == ModelTypeEnum.gpt2:
+        if is_llama(model_config):
+            model = _llama_from_scratch(model_config, print_info)
+        elif model_config.name == ModelTypeEnum.gpt2:
             print_color("Initializing a new model from scratch", 'yellow') if print_info else None
             if model_args['vocab_size'] is None:
                 print("defaulting to vocab_size of GPT-2 to 50304 (50257 rounded up for efficiency)") if print_info else None
                 model_args['vocab_size'] = 50304
             gptconf = GPTConfig(**model_args) # Update the model configuration based on the provided arguments
             model = GPT(gptconf)
-        elif model_config.name == ModelTypeEnum.llama_1b:
-            print_color("Initializing a new model from scratch", 'yellow') if print_info else None
-            config = LlamaConfig.from_pretrained("meta-llama/Llama-3.2-1B")
-            print_color(f"Starting to initialize LLaMA model from scratch", 'yellow') if print_info else None
-            loading_start_time = time.time()
-            model = Llama(config)
-            loading_end_time = time.time()
-            print_color(f"LLaMA model loaded in {loading_end_time - loading_start_time} seconds", 'yellow')
-        elif model_config.name == ModelTypeEnum.llama_8b:
-            print_color("Initializing a new model from scratch", 'yellow') if print_info else None
-            config = LlamaConfig.from_pretrained("meta-llama/Llama-3.1-8B")
-            print_color(f"Starting to initialize LLaMA model from scratch", 'yellow') if print_info else None
-            loading_start_time = time.time()
-            model = Llama(config)
-            loading_end_time = time.time()
-            print_color(f"LLaMA model loaded in {loading_end_time - loading_start_time} seconds", 'yellow')
         else:
             raise NotImplementedError(f"Unknown model type: {model_config.name}")
     elif init_from == InitFromEnum.resume:
@@ -120,56 +170,43 @@ def initialize_model(init_from, model_config: ModelConfig, print_info=False, out
         if model_config.name == ModelTypeEnum.gpt2:
             print_color(f"Resuming training from {out_dir}", 'yellow')
             ckpt_path = resume_checkpoint_path(out_dir)
-            checkpoint = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+            checkpoint = torch.load(ckpt_path, map_location=map_location, weights_only=False)
             # force these config attributes to be equal otherwise we can't even resume training
             # the rest of the attributes (e.g. dropout) can stay as desired from command line
             model_args = gpt_args_from_checkpoint(checkpoint, model_args)
             gptconf = GPTConfig(**model_args)
             model = GPT(gptconf)
-            state_dict = checkpoint['model']
-            # fix the keys of the state dictionary :(
-            # honestly no idea how checkpoints sometimes get this prefix, have to debug more
-            unwanted_prefix = '_orig_mod.'
-            for k, v in list(state_dict.items()):
-                if k.startswith(unwanted_prefix):
-                    state_dict[k[len(unwanted_prefix):]] = state_dict.pop(k)
-            model.load_state_dict(state_dict)
-        elif model_config.name == ModelTypeEnum.llama_1b or model_config.name == ModelTypeEnum.llama_8b:
+        elif is_llama(model_config):
             print_color(f"Resuming training from {out_dir}", 'yellow')
             ckpt_path = resume_checkpoint_path(out_dir)
-            checkpoint = torch.load(ckpt_path, map_location="cpu", weights_only=False)
-            if model_config.name == ModelTypeEnum.llama_1b:
-                config = LlamaConfig.from_pretrained("meta-llama/Llama-3.2-1B")
-            elif model_config.name == ModelTypeEnum.llama_8b:
-                config = LlamaConfig.from_pretrained("meta-llama/Llama-3.1-8B")
-            model = Llama(config)
-            model.load_state_dict(checkpoint['model'])
+            checkpoint = torch.load(ckpt_path, map_location=map_location, weights_only=False)
+            model = Llama(LlamaConfig.from_pretrained(HF_MODEL_IDS[model_config.name]))
         else:
             raise NotImplementedError(f"Unknown model type: {model_config.name}")
-    elif init_from == InitFromEnum.pretrain:
+        if load_resumed_state:
+            load_model_state(model, checkpoint['model'])
+    elif init_from in PRETRAINED_INIT:
         if model_config.name == ModelTypeEnum.gpt2:
-            print_color(f"Initializing from OpenAI GPT-2 weights: {init_from}", 'yellow') if print_info else None
+            print_color(f"Initializing from OpenAI GPT-2 weights: gpt2", 'yellow')
             override_args = dict(dropout=model_args['dropout'])
-            model = GPT.from_pretrained(init_from, override_args)
+            model = GPT.from_pretrained("gpt2", override_args)
             # read off the created config params, so we can store them into checkpoint correctly
-            for k in ['n_layer', 'n_head', 'n_embd', 'block_size', 'bias', 'vocab_size']:
+            for k in GPT_SHAPE_ARGS:
                 model_args[k] = getattr(model.config, k)
-        elif model_config.name == ModelTypeEnum.llama_1b or model_config.name == ModelTypeEnum.llama_8b:
-            print_color(f"Initializing from Meta AI's LLaMA weights: {init_from}", 'yellow') if print_info else None
-            # TODO: Implement LLaMA initialization from Meta AI's weights
-            raise NotImplementedError(f"LLaMA initialization from Meta AI's weights is not implemented yet")
+            if crop_to_config and model_config.block_size < model.config.block_size:
+                # crop down the block size (i.e., context length) to the configured one
+                model.crop_block_size(model_config.block_size)
+        elif is_llama(model_config):
+            hf_id = hf_model_id or HF_MODEL_IDS[model_config.name]
+            print_color(f"Initializing from Hugging Face weights: {hf_id}", "yellow")
+            model = Llama.from_pretrained(hf_id)
         else:
             raise NotImplementedError(f"Unknown model type: {model_config.name}")
     else:
-        raise ValueError("Unknown value for init_from")
-    if model_config.name == ModelTypeEnum.gpt2:
-        # crop down the bock size (i.e., context length) if necessary
-        block_size = model_args['block_size']
-        if block_size < model.config.block_size:
-            model.crop_block_size(block_size)
-            model_args['block_size'] = block_size
-
-    return model, checkpoint if init_from == InitFromEnum.resume else None
+        raise ValueError(f"Unknown value for init_from: {init_from}")
+    if device is not None:
+        model.to(device)
+    return model, checkpoint
 
 def print_layer_params(model, rpc_worker_rank, logger, layer_idx=1, log_only=False):
     """

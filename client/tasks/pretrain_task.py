@@ -1,13 +1,12 @@
 """Pretraining task (GPT-2 / LLaMA language modelling on a tokenised ``.bin`` dataset).
 
-Pure extraction from ``client/train.py`` (issue #6, T1.2): ``init_dataloader``, ``set_fsdp_config``,
-``estimate_loss``, the GPT-2 / LLaMA loss branch and the pseudo-gradient payload
-(``global_sync_model`` minus the current state). Behaviour, prints and log lines are unchanged.
+Pure extraction from ``client/train.py`` (issue #6, T1.2): ``init_dataloader``, ``set_fsdp_config`` and the
+pseudo-gradient payload (``global_sync_model`` minus the current state). The loss dispatch and the validation
+loss are shared with finetuning (``client/utils/evaluation.py``), the model factory too
+(``client/utils/training_utils.py``). Behaviour, prints and log lines are unchanged.
 """
 
 import os
-from tqdm import tqdm
-
 import torch
 from torch.utils.data import DataLoader
 import torch.distributed as dist
@@ -29,10 +28,10 @@ import torch.distributed.checkpoint.state_dict as dcp_state_dict
 
 from client.model.gpt2 import CausalSelfAttention, MLP
 from client.utils.IterableTextDataset import IterableTextDataset
-from client.utils.config import ModelTypeEnum
 from client.utils.data_shard import client_shard, log_shard
 from client.utils.fsdp_utils import bfloat_support, MixedPrecisionPolicies
 from client.utils.training_utils import initialize_model
+from client.utils.evaluation import estimate_loss, model_loss
 from client.utils.utils import print_color
 from client.tasks.base_task import BaseTask, Gradients
 
@@ -151,100 +150,6 @@ def set_fsdp_config(config):
     return model_sharding_strategy, mp_policy, wrapping_policy
 
 
-@torch.no_grad()
-def estimate_loss(model, eval_iters, config, val_dataloader, dist_training):
-    model.eval()
-
-    eval_iters = len(val_dataloader) if eval_iters == -1 else eval_iters
-
-    device_type = "cuda" if "cuda" in config.device else "cpu"
-    losses = torch.zeros(3).to(config.device)
-
-    if dist_training:
-        local_rank = int(os.environ.get("LOCAL_RANK", -1))
-        rank = int(os.environ.get("RANK", -1))
-        world_size = int(os.environ.get("WORLD_SIZE", -1))
-
-        assert (
-            local_rank != -1 and rank != -1 and world_size != -1
-        ), "Rank information not found"
-
-        if rank == 0:
-            inner_pbar = tqdm(
-                range(eval_iters), colour="green", desc="Validation Epoch"
-            )
-
-        with torch.no_grad():
-            for batch_idx, (X, Y) in tqdm(enumerate(val_dataloader)):
-                if batch_idx >= eval_iters:
-                    break
-                assert (
-                    device_type == "cuda"
-                ), "Distributed training should be done on GPU"
-                # pin arrays x,y, which allows us to move them to GPU asynchronously (non_blocking=True)
-                X, Y = X.to(config.device, non_blocking=True), Y.to(
-                    config.device, non_blocking=True
-                )
-
-                if config.model.name == ModelTypeEnum.llama_1b or config.model.name == ModelTypeEnum.llama_8b:
-                    # For Hugging Face's CausalLM, clone the input IDs to labels as the model internally handles the shift by one operation.
-                    Y = X.clone()
-                    output = model(input_ids=X, labels=Y)
-                    loss = output.loss
-                elif config.model.name == ModelTypeEnum.gpt2:
-                    logits, loss = model(X, Y)
-                else:
-                    raise ValueError(f"Unknown model type: {config.model.name}")
-
-                losses[0] += loss.item()  # summing up batch loss
-                losses[1] += 1  # count steps
-
-                if rank == 0:
-                    inner_pbar.update(1)
-
-        dist.all_reduce(
-            losses, op=dist.ReduceOp.SUM
-        )  # use all_reduce to sum the losses across all processes
-        val_loss = losses[0] / losses[1]
-        if rank == 0:
-            inner_pbar.close()
-            print(f"Validation Loss: {val_loss:.4f}")
-    else:
-        inner_pbar = tqdm(range(eval_iters), colour="green", desc="Validation Epoch")
-        with torch.no_grad():
-            for batch_idx, (X, Y) in tqdm(enumerate(val_dataloader)):
-                if batch_idx >= eval_iters:
-                    break
-
-                if device_type == "cuda":
-                    # pin arrays x,y, which allows us to move them to GPU asynchronously (non_blocking=True)
-                    X, Y = X.to(config.device, non_blocking=True), Y.to(
-                        config.device, non_blocking=True
-                    )
-                else:
-                    X, Y = X.to(config.device), Y.to(config.device)
-
-                if config.model.name == ModelTypeEnum.llama_1b or config.model.name == ModelTypeEnum.llama_8b:
-                    # For Hugging Face's CausalLM, clone the input IDs to labels as the model internally handles the shift by one operation.
-                    Y = X.clone()
-                    output = model(input_ids=X, labels=Y)
-                    loss = output.loss
-                elif config.model.name == ModelTypeEnum.gpt2:
-                    logits, loss = model(X, Y)
-                losses[0] += loss.item()  # summing up batch loss
-                losses[1] += 1  # count steps
-
-                inner_pbar.update(1)
-
-        val_loss = losses[0] / losses[1]
-        inner_pbar.close()
-        print(f"Validation Loss: {val_loss:.4f}")
-
-    model.train()
-
-    return val_loss
-
-
 class PretrainTask(BaseTask):
     """Next-token pretraining of GPT-2 / LLaMA; syncs pseudo-gradients with the parameter server.
 
@@ -267,7 +172,7 @@ class PretrainTask(BaseTask):
                                rpc_worker_rank=self.rpc_worker_rank, rpc_num_workers=self.rpc_num_workers)
 
     def build_model(self, config):
-        return initialize_model(config.init_from, config.model, out_dir=config.out_dir)
+        return initialize_model(config.init_from, config.model, crop_to_config=True, out_dir=config.out_dir)
 
     def fsdp_policy(self, config):
         return set_fsdp_config(config)
@@ -276,18 +181,9 @@ class PretrainTask(BaseTask):
         return model.parameters()
 
     def forward_and_backward(self, model, batch, config, scale):
-        X, Y = batch
         # Same dispatch with and without torchrun (before P2 the single-process path made the GPT-2 call for
         # every model, which gives no loss for LLaMA)
-        if config.model.name == ModelTypeEnum.gpt2:
-            _, loss = model(X, Y)
-        elif config.model.name == ModelTypeEnum.llama_1b or config.model.name == ModelTypeEnum.llama_8b:
-            # For Hugging Face's CausalLM, clone the input IDs to labels as the model internally handles the shift by one operation.
-            Y = X.clone()
-            output = model(input_ids=X, labels=Y)
-            loss = output.loss
-        else:
-            raise ValueError(f"Unknown model type: {config.model.name}")
+        loss, _ = model_loss(model, batch, config)
         if scale is not None:
             loss = (
                 loss / scale

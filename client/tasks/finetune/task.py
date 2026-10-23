@@ -36,8 +36,7 @@ from torch.distributed.fsdp import (
 from torch.distributed.fsdp.wrap import ModuleWrapPolicy
 import torch.distributed.checkpoint.state_dict as dcp_state_dict
 
-from client.model.gpt2 import GPT, GPTConfig, CausalSelfAttention, MLP
-from client.model.llama import Llama
+from client.model.gpt2 import CausalSelfAttention, MLP
 from client.tasks.base_task import BaseTask, Gradients, State
 from client.tasks.finetune.adapters import (
     setup_adaptation,
@@ -46,22 +45,18 @@ from client.tasks.finetune.adapters import (
     hybrid_lora_phase_iters,
     set_requires_grad,
     sync_optimizer_with_model_parameters,
-    is_llama,
 )
 from client.tasks.finetune.data import init_finetune_dataloader
-from client.tasks.finetune.evaluation import (
-    batch_to,
-    model_loss,
-    estimate_loss,
-    calculate_test_accuracy,
-    log_epoch_metrics,
-)
+from client.tasks.finetune.evaluation import calculate_test_accuracy, log_epoch_metrics
+from client.utils.evaluation import batch_to, model_loss, estimate_loss
 from client.utils.config import (
     AdaptationConfig,
     AdaptationEnum,
     FinetuneTaskEnum,
     InitFromEnum,
     ModelTypeEnum,
+    HF_MODEL_IDS,
+    is_llama,
 )
 from client.utils.fsdp_utils import bfloat_support, MixedPrecisionPolicies
 from client.utils.ravan_integration import (
@@ -71,27 +66,23 @@ from client.utils.ravan_integration import (
 )
 from client.utils.training_utils import (
     configure_optimizers,
-    gpt_args_from_checkpoint,
-    resume_checkpoint_path,
+    initialize_model,
+    load_model_state,
     seed_term,
 )
 from client.utils.utils import print_color
-
-HF_MODEL_IDS = {
-    ModelTypeEnum.gpt2: "gpt2",
-    ModelTypeEnum.llama_1b: "meta-llama/Llama-3.2-1B",
-    ModelTypeEnum.llama_8b: "meta-llama/Llama-3.1-8B",
-}
-
 
 def initialize_finetune_model(config, device):
     """Return ``(model, checkpoint or None)`` for a finetuning run, on ``device``.
 
     ``init_from`` (``config.init_from``):
 
-    * text generation, GPT-2: ``gpt2`` / ``hf`` = the nanoGPT-style ``GPT`` of ``client/model/gpt2.py`` with
-      the Hugging Face GPT-2 weights; ``scratch`` = random weights; ``resume`` = ``<out_dir>/ckpt.pt``;
-    * text generation, LLaMA: ``hf`` = ``meta-llama`` weights (``client/model/llama.py``); ``scratch``;
+    * text generation: the model factory of both tasks (``initialize_model`` in
+      ``client/utils/training_utils.py``) with the finetuning crop rule (never crop): GPT-2 ``hf`` (or ``gpt2``)
+      = the nanoGPT-style ``GPT`` of ``client/model/gpt2.py`` with the Hugging Face GPT-2 weights, ``scratch`` =
+      random weights, ``resume`` = the shape of ``<out_dir>/ckpt.pt`` (its weights are loaded by
+      ``FinetuneTask.build_model`` after the adapter is in place); LLaMA ``hf`` = ``meta-llama`` weights
+      (``client/model/llama.py``), ``scratch``;
     * question answering: ``hf`` = ``GPT2ForQuestionAnswering`` / ``LlamaForQuestionAnswering`` with the
       pretrained weights (the QA head is new). ``scratch`` is accepted for GPT-2 as the old spelling of
       ``hf`` (the finetuning branch loaded the pretrained model for it).
@@ -99,53 +90,15 @@ def initialize_finetune_model(config, device):
     init_from = config.init_from
     model_config = config.model
     hf_id = config.hf_model_id or HF_MODEL_IDS[model_config.name]
-    model_args = model_config.model_dump()
-    checkpoint = None
     if config.finetune_task == FinetuneTaskEnum.text_generation:
-        if is_llama(config):
-            from transformers import LlamaConfig
-
-            if init_from == InitFromEnum.hf:
-                print_color(f"Initializing from Hugging Face weights: {hf_id}", "yellow")
-                model = Llama.from_pretrained(hf_id)
-            elif init_from == InitFromEnum.scratch:
-                model = Llama(LlamaConfig.from_pretrained(HF_MODEL_IDS[model_config.name]))
-            else:
-                raise ValueError(f"init_from {init_from.value} is not supported for LLaMA finetuning (use hf or scratch)")
-            model.to(device)
-            return model, None
-        if init_from == InitFromEnum.scratch:
-            if model_args['vocab_size'] is None:
-                model_args['vocab_size'] = 50304
-            gptconf = GPTConfig(**model_args)
-            model = GPT(gptconf)
-        elif init_from == InitFromEnum.resume:
-            ckpt_path = resume_checkpoint_path(config.out_dir)
-            checkpoint = torch.load(ckpt_path, map_location=device, weights_only=False)
-            # force these config attributes to be equal otherwise we can't even resume training
-            model_args = gpt_args_from_checkpoint(checkpoint, model_args)
-            gptconf = GPTConfig(**model_args)
-            model = GPT(gptconf)
-            # the checkpoint holds the adapted model (LoRA / RAVAN parameter names): FinetuneTask.build_model
-            # loads it after setup_adaptation (load_resumed_state)
-        elif init_from in (InitFromEnum.gpt2, InitFromEnum.hf):
-            print_color(f"Initializing from OpenAI GPT-2 weights: gpt2", 'yellow')
-            override_args = dict(dropout=model_args['dropout'])
-            model = GPT.from_pretrained("gpt2", override_args)
-            # read off the created config params, so we can store them into checkpoint correctly
-            for k in ['n_layer', 'n_head', 'n_embd', 'block_size', 'bias', 'vocab_size']:
-                model_args[k] = getattr(model.config, k)
-        else:
+        if is_llama(config) and init_from not in (InitFromEnum.hf, InitFromEnum.scratch):
+            raise ValueError(f"init_from {init_from.value} is not supported for LLaMA finetuning (use hf or scratch)")
+        if not is_llama(config) and init_from == InitFromEnum.llama:
             raise ValueError(f"Unknown value for init_from: {init_from}")
-        # crop down the block size (i.e., context length) if necessary. As on the finetuning branch the
-        # comparison is with the configured block size after model_args took the loaded model's value, so
-        # a model loaded with the GPT-2 weights keeps its 1024 positions.
-        block_size = model_args['block_size']
-        if block_size < model_config.block_size:
-            model.crop_block_size(block_size)
-            model_args['block_size'] = block_size
-        model.to(device)
-        return model, checkpoint
+        return initialize_model(
+            init_from, model_config, crop_to_config=False, out_dir=config.out_dir, hf_model_id=hf_id,
+            load_resumed_state=False, map_location=device, device=device,
+        )
 
     if config.finetune_task == FinetuneTaskEnum.question_answering:
         if init_from == InitFromEnum.resume:
@@ -172,12 +125,7 @@ def initialize_finetune_model(config, device):
 def load_resumed_state(model, checkpoint):
     """init_from: resume: load the checkpoint's model state (written from the adapted model) into the adapted
     model built from the same configuration."""
-    state_dict = checkpoint['model']
-    unwanted_prefix = '_orig_mod.'
-    for k, v in list(state_dict.items()):
-        if k.startswith(unwanted_prefix):
-            state_dict[k[len(unwanted_prefix):]] = state_dict.pop(k)
-    model.load_state_dict(state_dict)
+    load_model_state(model, checkpoint['model'])
 
 
 def resolve_adaptation(config):
