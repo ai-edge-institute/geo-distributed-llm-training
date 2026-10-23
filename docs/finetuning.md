@@ -3,7 +3,8 @@
 Parameter-efficient finetuning of GPT-2 or LLaMA across sites, the position paper's Paradigm 2 (federated
 fine-tuning): every client (site) trains adapters on its share of the data, a parameter server averages them at
 every global sync. The code is the finetuning task of the modular client (`client/tasks/finetune/`, see
-"Finetuning task" in `docs/architecture.md`) and the finetuning parameter server (`server/ravan_ps.py`).
+"Finetuning task" in `docs/architecture.md`) and the parameter server started with `--task_type finetune` (`FinetuneRounds` in
+`server/parameter_server.py`).
 
 | Paper (Section III-C3) | Here |
 |---|---|

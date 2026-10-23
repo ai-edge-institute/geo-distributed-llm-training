@@ -124,8 +124,8 @@ start_parameter_server() {
   echo "=== Starting parameter server for $method ==="
   cleanup_processes
   
-  if [[ ! -f "server/ravan_ps.py" ]]; then
-    echo "❌ Finetuning parameter server not found: server/ravan_ps.py"
+  if [[ ! -f "server/parameter_server.py" ]]; then
+    echo "❌ Parameter server not found: server/parameter_server.py"
     exit 1
   fi
   
