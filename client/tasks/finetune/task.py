@@ -69,7 +69,7 @@ def initialize_finetune_model(config, device):
     ``init_from`` (``config.init_from``):
 
     * text generation: the model factory of both tasks (``initialize_model`` in
-      ``client/utils/training_utils.py``) with the finetuning crop rule (never crop): GPT-2 ``hf`` (or ``gpt2``)
+      ``client/utils/training_utils.py``) with the finetuning crop rule (never crop): GPT-2 ``hf``
       = the nanoGPT-style ``GPT`` of ``client/model/gpt2.py`` with the Hugging Face GPT-2 weights, ``scratch`` =
       random weights, ``resume`` = the shape of ``<out_dir>/ckpt.pt`` (its weights are loaded by
       ``FinetuneTask.build_model`` after the adapter is in place); LLaMA ``hf`` = ``meta-llama`` weights
@@ -84,8 +84,6 @@ def initialize_finetune_model(config, device):
     if config.finetune_task == FinetuneTaskEnum.text_generation:
         if is_llama(config) and init_from not in (InitFromEnum.hf, InitFromEnum.scratch):
             raise ValueError(f"init_from {init_from.value} is not supported for LLaMA finetuning (use hf or scratch)")
-        if not is_llama(config) and init_from == InitFromEnum.llama:
-            raise ValueError(f"Unknown value for init_from: {init_from}")
         return initialize_model(
             init_from, model_config, crop_to_config=False, out_dir=config.out_dir, hf_model_id=hf_id,
             load_resumed_state=False, map_location=device, device=device,

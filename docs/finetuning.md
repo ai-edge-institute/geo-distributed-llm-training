@@ -49,7 +49,7 @@ log to `runs_ps/<port>/parameter_server.log`.
 | `adaptation.target_modules` | module names (full paths or suffixes) | by model and task (below) |
 | `adaptation.ravan_num_heads`, `ravan_b_var`, `ravan_r_var`, `ravan_a_var`, `ravan_init_scheme` | RAVAN settings | 4, 0.0, 0.02, 0.02, `random_normal` |
 | `hybrid_lora.lora_phase_iters` | big steps of the LoRA phase after every sync | 5 |
-| `init_from` | `hf` (Hugging Face weights), `gpt2` (nanoGPT GPT-2 with the GPT-2 weights, text generation), `scratch`, `resume` | `scratch` |
+| `init_from` | `hf` (Hugging Face weights; `gpt2` and `pretrain` are older spellings of `hf`), `scratch`, `resume` | `scratch` |
 | `model.name` | `gpt2`, `llama_1b`, `llama_8b` | `gpt2` |
 | `hf_model_id` | Hugging Face id or local snapshot directory for `init_from: hf` | by `model.name` (`gpt2`, `meta-llama/Llama-3.2-1B`, `meta-llama/Llama-3.1-8B`) |
 
@@ -57,7 +57,7 @@ log to `runs_ps/<port>/parameter_server.log`.
 
 | Model / task | `init_from` | Model class | Default target modules |
 |---|---|---|---|
-| GPT-2, text generation | `gpt2` or `hf` | `client/model/gpt2.py` `GPT` with the GPT-2 weights | `attn.c_attn attn.c_proj mlp.c_fc mlp.c_proj` |
+| GPT-2, text generation | `hf` | `client/model/gpt2.py` `GPT` with the GPT-2 weights (1024 positions, not cropped) | `attn.c_attn attn.c_proj mlp.c_fc mlp.c_proj` |
 | GPT-2, question answering | `hf` (`scratch` = old spelling) | `GPT2ForQuestionAnswering` | the attention / MLP projections (auto-detected); the QA head trains too |
 | LLaMA, text generation | `hf` | `client/model/llama.py` (`LlamaForCausalLM`), `meta-llama/Llama-3.2-1B` / `Llama-3.1-8B` | `q_proj k_proj v_proj o_proj gate_proj up_proj down_proj` |
 | LLaMA, question answering | `hf` | `LlamaForQuestionAnswering` | as above; QA data for the LLaMA tokenizer is not prepared by `client/data/squad/prepare.py` |

@@ -196,7 +196,7 @@ runs_ps/<port>/           parameter-server log (git-ignored)
     clients of different PSs get the same shards.
   - Validation data is not affected by `data_shard` (pretraining: FSDP split; finetuning: RPC split).
   - Every process logs `data_shard=<mode> shard <g>/<n> (<k> windows|examples, ...)` at start-up.
-- **Models**: `client/model/gpt2.py` (nanoGPT GPT-2; `init_from: gpt2` loads the GPT-2 weights);
+- **Models**: `client/model/gpt2.py` (nanoGPT GPT-2; `init_from: hf` loads the GPT-2 weights);
   `client/model/llama.py` (Hugging Face `LlamaForCausalLM`; `llama_1b` = Llama-3.2-1B, `llama_8b` = Llama-3.1-8B;
   the model shifts the labels itself). Finetuning adds PEFT LoRA, RAVAN layers and the Hugging Face QA heads.
 - **Checkpoints** (`CheckpointManager`, `client/utils/utils.py`): under `runs/<run_name>/ckpt/rank<N>/`, at the
@@ -376,7 +376,8 @@ lineage bit for bit.
 Default target modules: the nanoGPT GPT-2 (`client/model/gpt2.py`, text generation) `attn.c_attn`,
 `attn.c_proj`, `mlp.c_fc`, `mlp.c_proj`; Hugging Face GPT-2 for QA: auto-detected attention / MLP modules;
 LLaMA: `q_proj k_proj v_proj o_proj gate_proj up_proj down_proj`. `init_from: hf` loads the Hugging Face
-weights (GPT-2 or LLaMA, text generation or QA); `gpt2` stays the nanoGPT GPT-2 with the GPT-2 weights.
+weights (GPT-2 or LLaMA, text generation or QA; GPT-2 text generation is the nanoGPT GPT-2 with the GPT-2
+weights); `gpt2` and `pretrain` are accepted as older spellings of `hf`.
 
 Hybrid LoRA: after every PS sync `hybrid_lora.lora_phase_iters` big steps (default 5) of the LoRA phase,
 then the LLM phase until the next sync; the phase is chosen at the start of a big step (`on_step`).
