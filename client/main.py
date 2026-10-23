@@ -205,7 +205,7 @@ def main():
     # Create loggers
     logger = create_logger(config, dist_local_rank)
 
-    # Task dispatch on config.task_type (finetuning raises NotImplementedError until P3)
+    # Task dispatch on config.task_type: PretrainTask or FinetuneTask
     task = create_task(
         config,
         logger=logger,

@@ -325,12 +325,12 @@ From the **GPU client node**, set up port forwarding:
 ssh -fN -L 127.0.0.1:<DGX-port>:localhost:<server-SRN-port> -J root@<router-SRN-can0-ip> root@<server-SRN-col0-ip>
 ```
 
-> 🔁 Update `rpc_master_port` in your bash or Python config (e.g., in `run_worker0.py`) based on the port used above.  
-> If the assigned port is `4243`, use `rpc_master_port = 4243`
+> 🔁 Pass the port used above as the parameter-server port of the client launcher.  
+> If the assigned port is `4243`, use `4243`
 
-Finally, run your client process:
+Finally, run your client process (rank 0 of 1 here; `scripts/finetune/run_worker.sh <rank> <ps_port> [num_workers] [config]`):
 ```bash
-bash run_worker0.py localhost
+bash scripts/finetune/run_worker.sh 0 4243 1
 ```
 
 <!-- 
@@ -341,7 +341,7 @@ bash run_worker0.py localhost
 To train the model on CPU or a single GPU, run:
 
 ```bash
-python train.py --config path/to/config.yaml
+python -m client.main --config path/to/config.yaml --rpc_master_addr <ps-host> --rpc_worker_rank 0
 ```
 
 ### Distributed Training
@@ -355,7 +355,7 @@ To train the model on a single node with multiple GPUs:
 ```bash
 torchrun --standalone \  # Indicates single-node training
          --nproc_per_node=4 \  # Number of GPUs on the current node (4 in this example)
-         train.py \  # Training script
+         -m client.main \  # Training entry point
          --config path/to/config.yaml  # Path to the configuration file
 ```
 
@@ -375,7 +375,7 @@ To train the model on multiple nodes, follow these steps:
             --node_rank=0 \  # Rank of the master node
             --master_addr=123.456.123.456 \  # IP address of the master node
             --master_port=1234 \  # Port on the master node
-            train.py  # Training script
+            -m client.main  # Training entry point
             --config path/to/config.yaml  # Path to the configuration file
    ```
 
@@ -389,7 +389,7 @@ To train the model on multiple nodes, follow these steps:
             --node_rank=1 \  # Rank of the worker node
             --master_addr=123.456.123.456 \  # IP address of the master node
             --master_port=1234 \  # Port on the master node
-            train.py  # Training script
+            -m client.main  # Training entry point
             --config path/to/config.yaml  # Path to the configuration file
    ```
 
