@@ -35,8 +35,20 @@ PPORT    ?= $(SITE_PS_PORT)
 PWORKERS ?= $(SITE_PS_WORKERS)
 PSYNC    ?= $(SITE_PS_SYNC_SECONDS)
 
-# Other configs - mainly for testing purposes
+# Local tmux demo (test_local_pipeline_begin): one PS and DEMO_CLIENTS clients on this machine. The defaults are
+# the pretraining demo; scripts/dev/smoke_pretrain.sh (LLaMA pretraining) and scripts/finetune/sites/test_local.sh
+# (hybrid-LoRA finetuning) call the target with their own values.
 TEST_TMUX_SESSION ?= gdlt_pretraining
+SITE_PYTHON       ?= python
+DEMO_CONFIG       ?= client/config/openwebtext_gpt.yaml
+DEMO_CLIENTS      ?= 1
+DEMO_PS_SYNC      ?= 30
+DEMO_PS_ARGS      ?=
+DEMO_PS_ADDR      ?= localhost
+DEMO_LAUNCH       ?= torchrun --standalone --nproc_per_node=1 -m
+DEMO_CLIENT_ARGS  ?= --save_on_sync $(STATS_FLAG)
+DEMO_RUN_SUFFIX   ?=
+DEMO_ENV          ?=
 
 # Environment of every client target (the scripts read these names)
 INFLUX_ENV = GDLT_INFLUX_URL="$(GDLT_INFLUX_URL)" GDLT_INFLUX_ORG="$(GDLT_INFLUX_ORG)" \
@@ -44,6 +56,9 @@ INFLUX_ENV = GDLT_INFLUX_URL="$(GDLT_INFLUX_URL)" GDLT_INFLUX_ORG="$(GDLT_INFLUX
 CLIENT_ENV = SITE_CUDA_ID="$(SITE_CUDA_ID)" SITE_PS_PORT="$(PPORT)" $(INFLUX_ENV)
 
 CONDA_ACTIVATE = if [[ -n "$(SITE_CONDA_ENV)" ]]; then eval "$$(conda shell.bash hook)"; conda activate "$(SITE_CONDA_ENV)"; fi
+# the same inside the single-quoted bash -lc of a tmux pane (empty SITE_CONDA_ENV: the current environment)
+DEMO_ACTIVATE = $(if $(SITE_CONDA_ENV),conda activate $(SITE_CONDA_ENV) &&,)
+DEMO_INFLUX_ENV = GDLT_INFLUX_URL=$(GDLT_INFLUX_URL) GDLT_INFLUX_ORG=$(GDLT_INFLUX_ORG) GDLT_INFLUX_TOKEN=$(GDLT_INFLUX_TOKEN) GDLT_INFLUX_BUCKET=$(GDLT_INFLUX_BUCKET)
 
 STATS_FLAG = $(if $(GDLT_INFLUX_URL),--enable_stats_upload$(if $(GDLT_RUN_NAME), --run_name $(GDLT_RUN_NAME),),)
 
@@ -72,7 +87,7 @@ help:
 	@echo "  start_ps                  - Start the parameter server (scripts/ps/run_ps.sh)"
 	@echo "  start_client_osu          - Start a client, OSU site settings (scripts/pretrain/run_llama_osu.sh)"
 	@echo "  start_client_utaustin     - Start a client, UT-Austin site settings (scripts/pretrain/run_llama_utaustin.sh)"
-	@echo "  test_local_pipeline_begin - Launch tmux: PS + client + nvitop, then attach"
+	@echo "  test_local_pipeline_begin - Launch tmux: PS + DEMO_CLIENTS client(s) + nvitop, then attach"
 	@echo "  test_local_pipeline_end   - Kill the tmux session for testing"
 	@echo
 	@echo "Variables (sites.env or command line):"
@@ -87,6 +102,8 @@ help:
 	@echo "  GDLT_INFLUX_BUCKET=<b>  (InfluxDB bucket)        current: $(GDLT_INFLUX_BUCKET)"
 	@echo "  GDLT_RUN_NAME=<tag>     (run tag; PS upload on)  current: $(GDLT_RUN_NAME)"
 	@echo "  TEST_TMUX_SESSION=<nm>  (tmux session name)      current: $(TEST_TMUX_SESSION)"
+	@echo "  DEMO_CONFIG=<yaml>      (demo client config)     current: $(DEMO_CONFIG)"
+	@echo "  DEMO_CLIENTS=<int>      (demo clients)           current: $(DEMO_CLIENTS)"
 	@echo
 	@echo "Examples:"
 	@echo "  make start_ps PPORT=4262 PWORKERS=2 PSYNC=1200 SITE_CONDA_ENV=base"
@@ -128,6 +145,9 @@ test_local_pipeline_begin:
 	@echo "  TEST_TMUX_SESSION = $(TEST_TMUX_SESSION)"
 	@echo "  SITE_CONDA_ENV    = $(SITE_CONDA_ENV)"
 	@echo "  SITE_CUDA_ID      = $(SITE_CUDA_ID)"
+	@echo "  DEMO_CONFIG       = $(DEMO_CONFIG)"
+	@echo "  DEMO_CLIENTS      = $(DEMO_CLIENTS)"
+	@echo "  PPORT             = $(PPORT)"
 	@echo "--------------------------------------------------"
 	@echo "Starting local tmux session: $(TEST_TMUX_SESSION)"
 	@tmux has-session -t $(TEST_TMUX_SESSION) 2>/dev/null && { \
@@ -136,20 +156,23 @@ test_local_pipeline_begin:
 	} || true
 	tmux new-session -d -s "$(TEST_TMUX_SESSION)"
 
-	# pane 0: start the parameter server
+	# pane 0: the parameter server (CPU)
 	@tmux send-keys -t "$(TEST_TMUX_SESSION):0.0" \
-	  "bash -lc 'conda activate $(SITE_CONDA_ENV) && GDLT_INFLUX_URL=$(GDLT_INFLUX_URL) GDLT_INFLUX_ORG=$(GDLT_INFLUX_ORG) GDLT_INFLUX_TOKEN=$(GDLT_INFLUX_TOKEN) GDLT_INFLUX_BUCKET=$(GDLT_INFLUX_BUCKET) GDLT_RUN_NAME=$(GDLT_RUN_NAME) scripts/ps/run_ps.sh 1 30 $(PPORT)'" C-m
+	  "bash -lc '$(DEMO_ACTIVATE) $(DEMO_INFLUX_ENV) GDLT_RUN_NAME=$(GDLT_RUN_NAME) SITE_PYTHON=$(SITE_PYTHON) CUDA_VISIBLE_DEVICES= scripts/ps/run_ps.sh $(DEMO_CLIENTS) $(DEMO_PS_SYNC) $(PPORT) $(DEMO_PS_ARGS)'" C-m
 
-	# pane 1: worker-0
-	@tmux split-window -h -t "$(TEST_TMUX_SESSION):0.0" \
-	  "bash -lc 'conda activate $(SITE_CONDA_ENV) && export CUDA_VISIBLE_DEVICES=$(SITE_CUDA_ID) GDLT_INFLUX_URL=$(GDLT_INFLUX_URL) GDLT_INFLUX_ORG=$(GDLT_INFLUX_ORG) GDLT_INFLUX_TOKEN=$(GDLT_INFLUX_TOKEN) GDLT_INFLUX_BUCKET=$(GDLT_INFLUX_BUCKET) && \
-	  torchrun --standalone --nproc_per_node=1 -m client.main --config \"client/config/openwebtext_gpt.yaml\" --rpc_worker_rank 0 --rpc_master_addr=localhost --rpc_master_port=$(PPORT) --save_on_sync $(STATS_FLAG); \
-	  echo \"[Worker-0 exited. Press Enter to close.]\"; \
-	  exec bash -i'"
+	# panes 1..DEMO_CLIENTS: the clients (client r gets --run_name_suffix $(DEMO_RUN_SUFFIX)r when DEMO_RUN_SUFFIX is set)
+	@for r in $$(seq 0 $$(( $(DEMO_CLIENTS) - 1 ))); do \
+	  suffix=""; if [ -n "$(DEMO_RUN_SUFFIX)" ]; then suffix="--run_name_suffix $(DEMO_RUN_SUFFIX)$$r"; fi; \
+	  tmux split-window -t "$(TEST_TMUX_SESSION):0" \
+	    "bash -lc '$(DEMO_ACTIVATE) export CUDA_VISIBLE_DEVICES=$(SITE_CUDA_ID) $(DEMO_INFLUX_ENV) $(DEMO_ENV) && \
+	    $(DEMO_LAUNCH) client.main --config \"$(DEMO_CONFIG)\" --rpc_worker_rank $$r --rpc_num_workers $(DEMO_CLIENTS) --rpc_master_addr=$(DEMO_PS_ADDR) --rpc_master_port=$(PPORT) $$suffix $(DEMO_CLIENT_ARGS); \
+	    echo \"[Worker-$$r exited. Press Enter to close.]\"; \
+	    exec bash -i'"; \
+	  tmux select-layout -t "$(TEST_TMUX_SESSION)" tiled >/dev/null; \
+	done
 
-	# pane 2: gpu resource monitor
-	@tmux split-window -v -t "$(TEST_TMUX_SESSION):0.0" \
-	  "bash -lc 'nvitop'"
+	# last pane: gpu resource monitor, when available
+	@if command -v nvitop >/dev/null 2>&1; then tmux split-window -v -t "$(TEST_TMUX_SESSION):0.0" "bash -lc 'nvitop'"; fi
 
 	# layout + attach
 	@tmux select-layout -t "$(TEST_TMUX_SESSION)" tiled

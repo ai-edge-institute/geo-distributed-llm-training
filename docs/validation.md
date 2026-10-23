@@ -603,3 +603,4 @@ clients and with none for the PSs. Result (2026-10-09, card 2): all four started
 9 all-reduce lines, and all four were still running at the time box (02:12:01Z) and stopped on SIGTERM
 (02:12:26Z, no SIGKILL needed). The scripts write `out/` (git-ignored; checkpoints deleted after hashing) and
 `ps_logs_rank<k>-<port>/` into the repo root; the latter is not covered by the `ps_logs/` ignore pattern.
+The four scripts were removed in P7.12 (#48): they were not run by CI, and scenario Q3 covers their topology.
