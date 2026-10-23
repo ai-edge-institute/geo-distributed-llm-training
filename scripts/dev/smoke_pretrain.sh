@@ -138,7 +138,7 @@ PRELUDE="cd '$PROJECT_ROOT' && source '$CONDA_SH' && conda activate '$CONDA_ENV'
 
 # PS runs on CPU (Gloo backend). Empty CUDA_VISIBLE_DEVICES makes the
 # no-GPU intent explicit and keeps the PS process from grabbing a device.
-PS_CMD="CUDA_VISIBLE_DEVICES= python -m server.parameter_server --rpc_master_port $PORT --rpc_num_workers $NUM_CLIENTS --sync_interval 30"
+PS_CMD="CUDA_VISIBLE_DEVICES= python -m server.parameter_server --rpc_master_port $PORT --rpc_num_workers $NUM_CLIENTS --sync_seconds 30"
 
 # Build each client command as a single line (no backslash continuations)
 # so tmux send-keys sends one atomic line and shell history shows it verbatim.

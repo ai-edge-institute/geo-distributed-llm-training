@@ -1,10 +1,10 @@
 #!/bin/bash
 cd "$(dirname "$(readlink -f "$0")")/../.."   # jump to repo root regardless of caller's CWD; readlink -f resolves symlinks so PATH-based invocation works too
 
-export SYNC_INTERVAL=150
+SYNC_STEPS=150   # big steps between two syncs; not exported (pydantic would also read it as the client default)
 export CUDA_VISIBLE_DEVICES=3
 export MAX_SYNC_ROUNDS=200 # 33 hrs, with 10 mins sync interval -> 33*6 = 198 rounds
 
-echo "Sync Interval: $SYNC_INTERVAL"
+echo "Sync steps: $SYNC_STEPS"
 echo "Max Sync Rounds: $MAX_SYNC_ROUNDS"
-torchrun --standalone --nproc_per_node=1 -m client.main --config "client/config/openwebtext_2_fedavg.yaml" --rpc_worker_rank 2 --rpc_master_addr=localhost --sync_mode "sync" --sync_interval $SYNC_INTERVAL --max_sync_rounds $MAX_SYNC_ROUNDS --rpc_master_port 4343
+torchrun --standalone --nproc_per_node=1 -m client.main --config "client/config/openwebtext_2_fedavg.yaml" --rpc_worker_rank 2 --rpc_master_addr=localhost --sync_mode "sync" --sync_steps $SYNC_STEPS --max_sync_rounds $MAX_SYNC_ROUNDS --rpc_master_port 4343

@@ -132,7 +132,7 @@ class ProgramArguments(BaseSettings):
     save_on_sync: bool = Field(default=False, description="Save a checkpoint at every global synchronization.")
     enable_stats_upload: bool = Field(default=False, action="store_true", description="Enable metrics reporting to the visualization server (telemetry contract v2.1, docs/telemetry.md): InfluxDB from GDLT_INFLUX_URL/ORG/TOKEN/BUCKET (fallback VIS_INFLUX_*), run tag = the base run name (--run_name, else the YAML run_name or the config stem; never --run_name_suffix), site tag = GDLT_SITE (default the hostname).")
     sync_mode: str = Field("async", description="Synchronization cadence. 'async' (default, wall-clock): after every big step the client asks the parameter server (CheckSyncStatus), which says yes once its --sync_seconds have passed (the paper's interval T). 'sync' (step-based): the client syncs every --sync_steps big steps (the paper's local steps H).")
-    sync_interval: int = Field(60, validation_alias=AliasChoices("sync_steps", "sync_interval"), description="Big steps (optimizer steps) between two synchronizations in 'sync' mode (default 60; the paper's local steps H). Not used in 'async' mode, where the parameter server's --sync_seconds sets the cadence. --sync_interval is the old name of this option and still works.")
+    sync_steps: int = Field(60, validation_alias=AliasChoices("sync_steps", "sync_interval"), description="Big steps (optimizer steps) between two synchronizations in 'sync' mode (default 60; the paper's local steps H). Not used in 'async' mode, where the parameter server's --sync_seconds sets the cadence. --sync_interval is the old name of this option and still works.")
     max_sync_rounds: int = Field(-1, description="Maximum number of synchronization rounds before termination (-1 for unlimited)")
     seed: Optional[int] = Field(None, description="Fixed seed term: replaces int(time.time()) in the per-process seeds (RANDOM_SEED * rpc_worker_rank + dist_rank + seed) of the model init and the data order. Takes precedence over the GDLT_SEED environment variable. Default: time-based, every run differs.")
     deterministic: bool = Field(default=False, description="Call torch.use_deterministic_algorithms(True, warn_only=True) and set CUBLAS_WORKSPACE_CONFIG=:4096:8 when it is unset. GDLT_DETERMINISTIC=1 in the environment does the same.")
@@ -430,7 +430,7 @@ def main():
         parameter_client,
         task,
         args.sync_mode,
-        args.sync_interval,
+        args.sync_steps,
         dist_training=dist_training,
         master_process=master_process,
         device=device,
@@ -442,7 +442,7 @@ def main():
     if resumed_iter is not None and args.sync_mode == "sync":
         # keep the step-based sync schedule of the resumed run: the big steps done before resumed_iter count
         sync_manager.big_steps_since_last_sync = (
-            (iter_num // config.gradient_accumulation_steps) % args.sync_interval
+            (iter_num // config.gradient_accumulation_steps) % args.sync_steps
         )
 
     model.train()

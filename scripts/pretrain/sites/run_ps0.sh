@@ -13,7 +13,7 @@ echo "PS rank 0/2, port ${RPC_MASTER_PORT:-4262}, $NUM_WORKERS worker(s), all-re
 python -m server.parameter_server \
     --rpc_master_port "${RPC_MASTER_PORT:-4262}" \
     --rpc_num_workers "$NUM_WORKERS" \
-    --sync_interval "${PS_SYNC:-1200}" \
+    --sync_seconds "${PS_SYNC:-1200}" \
     --ps_rank 0 \
     --num_ps 2 \
     --ps_sync_interval "${PS_ALLREDUCE_INTERVAL:-1}" \

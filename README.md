@@ -111,12 +111,12 @@ One parameter server and one client on one machine; the model is the 1-layer GPT
 python client/data/shakespeare_char/prepare.py        # client/data/shakespeare_char/{train,val}.bin
 
 # parameter server (CPU is enough), one client
-CUDA_VISIBLE_DEVICES= python -m server.parameter_server --rpc_master_port 4242 --rpc_num_workers 1 --sync_interval 60 &
+CUDA_VISIBLE_DEVICES= python -m server.parameter_server --rpc_master_port 4242 --rpc_num_workers 1 --sync_seconds 60 &
 
 # client: synchronise every 5 optimizer steps, stop after 3 rounds
 CUDA_VISIBLE_DEVICES=0 python -m client.main --config client/config/shakespear_char.yaml \
     --rpc_master_addr localhost --rpc_master_port 4242 --rpc_num_workers 1 --rpc_worker_rank 0 \
-    --sync_mode sync --sync_interval 5 --max_sync_rounds 3 --save_on_sync
+    --sync_mode sync --sync_steps 5 --max_sync_rounds 3 --save_on_sync
 ```
 
 The client writes `runs/shakespear_char/{logs,ckpt/rank0}`, the parameter server `runs_ps/4242/parameter_server.log`.
@@ -141,8 +141,8 @@ the CI runs; `client/config/shakespear_char_cpu.yaml` predates the current confi
 | `--round_timeout SEC` (default 0 = off) | the paper's straggler timeout at the PS: a timer starts at the first upload of a round; when it expires the PS aggregates the uploads it has, advances the model version and sends the new parameters, so one slow client cannot stall the round. A late client's upload, based on an older version, is discarded (PS log `Round r: discarded stale update ...`, telemetry `stale_updates`) and the client continues from the parameters it gets back; clients need no flag. Pretraining with one PS (refused with `--num_ps` > 1); finetuning PS with `--sync_mode sync` only |
 
 `--sync_steps` (client) and `--sync_seconds` (parameter server) were both called `--sync_interval`, which
-counted big steps on the client and seconds on the server; the old name still works on both sides, and the
-commands in this README and in `scripts/` still use it.
+counted big steps on the client and seconds on the server; the old name still works on both sides (the
+equivalence harness uses it to drive older revisions).
 
 One synchronisation: the client sends `global - local` for every parameter (the pseudo-gradient, i.e. the
 paper's delta with the opposite sign), the server averages the pseudo-gradients of its clients and applies them
@@ -157,7 +157,7 @@ Paradigm 1 of the paper, federated pretraining: `task_type: pretrain` (the defau
 synchronised.
 
 - **GPT-2 124M on OpenWebText**: prepare the tokens with `client/data/openwebtext_gpt/prepare.py` (about 18 GB,
-  uint16), then `scripts/ps/run_ps.sh <workers> <sync_interval_s> [port]` and `scripts/pretrain/run_openwebtext.sh
+  uint16), then `scripts/ps/run_ps.sh <workers> <sync_seconds> [port]` and `scripts/pretrain/run_openwebtext.sh
   <num_gpus> <ps_host>` (FSDP with `torchrun`, `client/config/openwebtext_gpt.yaml`).
 - **LLaMA**: `client/data/openwebtext_llama/prepare.py` (uint32 tokens), `scripts/pretrain/run_llama_osu.sh
   [num_gpus] [ps_host]` / `run_llama_utaustin.sh` (`client/config/openwebtext_llama.yaml`, Llama-3.2-1B from
@@ -181,11 +181,11 @@ zeroth-order and FSL-SAGE methods are not on `main` ([`docs/paper-mapping.md`](d
 ```bash
 python client/data/squad/prepare.py
 CUDA_VISIBLE_DEVICES= python -m server.parameter_server --task_type finetune --adaptation lora \
-    --rpc_master_port 4242 --rpc_num_workers 2 --sync_interval 60 --sync_mode sync &
+    --rpc_master_port 4242 --rpc_num_workers 2 --sync_seconds 60 --sync_mode sync &
 for r in 0 1; do
   CUDA_VISIBLE_DEVICES=$r python -m client.main --config client/config/question_answering.yaml \
       --rpc_master_addr localhost --rpc_master_port 4242 --rpc_num_workers 2 --rpc_worker_rank $r \
-      --sync_mode sync --sync_interval 100 --save_on_sync &
+      --sync_mode sync --sync_steps 100 --save_on_sync &
 done
 ```
 
@@ -201,9 +201,9 @@ are refused.
 
 ```bash
 # PS rank 0 and PS rank 1 (one client each)
-python -m server.parameter_server --rpc_master_port 4242 --rpc_num_workers 1 --sync_interval 60 \
+python -m server.parameter_server --rpc_master_port 4242 --rpc_num_workers 1 --sync_seconds 60 \
     --num_ps 2 --ps_rank 0 --ps_sync_interval 1 --dist_master_addr <ps0-host> --dist_master_port 29500
-python -m server.parameter_server --rpc_master_port 4243 --rpc_num_workers 1 --sync_interval 60 \
+python -m server.parameter_server --rpc_master_port 4243 --rpc_num_workers 1 --sync_seconds 60 \
     --num_ps 2 --ps_rank 1 --ps_sync_interval 1 --dist_master_addr <ps0-host> --dist_master_port 29500
 ```
 

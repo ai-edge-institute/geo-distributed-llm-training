@@ -13,7 +13,7 @@ echo "Starting PS rank 0..."
 python -m server.parameter_server \
     --rpc_master_port 60001 \
     --rpc_num_workers 1 \
-    --sync_interval 60 \
+    --sync_seconds 60 \
     --ps_rank 0 \
     --num_ps 2 \
     --ps_sync_interval 3 \

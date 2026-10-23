@@ -17,7 +17,7 @@ CONFIG_FILE="client/config/finetune_shakespeare_char.yaml"   # adaptation: ravan
 # Training parameters
 epochs=3
 timeout_sec=1800
-sync_interval=20
+sync_seconds=20
 
 # Create directories
 timestamp=$(date +%Y%m%d_%H%M%S)
@@ -46,7 +46,7 @@ start_ps() {
     python -m server.parameter_server --task_type finetune --adaptation ravan \
         --rpc_master_port "$RPC_MASTER_PORT" \
         --rpc_num_workers "$RPC_NUM_WORKERS" \
-        --sync_interval "$sync_interval" \
+        --sync_seconds "$sync_seconds" \
         --log_folder "$ps_logs_dir" \
         >"$ps_logs_dir/ps.out" 2>&1 &
     
@@ -90,7 +90,7 @@ echo "=== RAVAN Training Configuration ==="
 echo "Adaptation Method: ravan ($CONFIG_FILE)"
 echo "Config File: $CONFIG_FILE"
 echo "Workers: $RPC_NUM_WORKERS"
-echo "Sync Interval: ${sync_interval}s"
+echo "Sync Interval: ${sync_seconds}s"
 echo "Results Directory: $results_dir"
 echo "===================================="
 

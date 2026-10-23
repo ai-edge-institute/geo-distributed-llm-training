@@ -7,5 +7,5 @@ STATS_ARGS=()
 if [ -n "${GDLT_RUN_NAME:-}" ]; then STATS_ARGS=(--enable_stats_upload --run_name "$GDLT_RUN_NAME"); fi
 python -m server.parameter_server  --rpc_master_port 4343 \
                             --rpc_num_workers 3 \
-                            --sync_interval 10000000 \
+                            --sync_seconds 10000000 \
                             "${STATS_ARGS[@]}"
