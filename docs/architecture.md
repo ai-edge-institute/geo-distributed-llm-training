@@ -161,7 +161,7 @@ client/
     utils.py              CheckpointManager, YAML loading, colour printing
   config/                 YAML configurations
   data/<dataset>/         prepare.py per dataset
-  sample_gpt.py, sample_llama.py, sample_qa.py
+  sample.py               sampling from a checkpoint; dispatches on its saved TrainingConfig
 server/
   parameter_server.py     ParameterServer servicer, phases, counters, CLI (dispatches --task_type finetune)
   multi_ps.py             multi-PS functions (gloo)

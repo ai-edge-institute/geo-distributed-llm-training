@@ -1,6 +1,7 @@
 import time
 
-from client.utils.config import GRPC_CHUNK_SIZE, MAX_RETRY_ATTEMPTS
+from client.utils.config import MAX_RETRY_ATTEMPTS
+from shared.config import GRPC_CHUNK_SIZE
 
 import torch
 
@@ -12,11 +13,10 @@ import io
 from shared.compression import PayloadCodec
 
 class ParameterClient:
-    def __init__(self, grpc_address, grpc_port, global_rank, use_low_precision=False,
+    def __init__(self, grpc_address, grpc_port, use_low_precision=False,
                  payload_compression="off", quantization_mode="minmax_uint16"):
         self.grpc_address = grpc_address
         self.grpc_port = grpc_port
-        self.global_rank = global_rank
         self.stub = None
         self.channel = None
         self.use_low_precision = use_low_precision
@@ -34,7 +34,6 @@ class ParameterClient:
 
         self.total_data_sent = 0
         self.total_data_received = 0
-        self.tracer = None
 
     def connect(self):
         max_retries = 5
@@ -78,39 +77,14 @@ class ParameterClient:
 
     def send_gradients(self, grads, big_steps, model_version, names=None):
         self.last_timing = {"send_start": time.time()}
-        if self.tracer:
-            with self.tracer.start_as_current_span("serialize_local_model_to_buffer"):
-                buffer, serialized_grads = self._serialize_gradients(grads, big_steps, model_version, names)
-        else:
-            buffer, serialized_grads = self._serialize_gradients(grads, big_steps, model_version, names)
-        
-        def grad_generator():
-            for i in range(0, len(serialized_grads), GRPC_CHUNK_SIZE):
-                yield parameter_server_pb2.GradientRequest(gradient_chunk=serialized_grads[i:i+GRPC_CHUNK_SIZE])
-
-        if self.tracer:
-            with self.tracer.start_as_current_span("send_model_bytes"):
-                for attempt in range(MAX_RETRY_ATTEMPTS):
-                    try:
-                        self.stub.ReceiveGradients(grad_generator())
-                        break
-                    except grpc.RpcError as e:
-                        if attempt == MAX_RETRY_ATTEMPTS - 1:
-                            raise Exception(f"Failed to send gradients after {MAX_RETRY_ATTEMPTS} attempts: {e}")
-                        print(f"Attempt {attempt + 1} failed. Retrying...")
-                        time.sleep(5)  # Wait for 5 second before retrying
-        else:
-            for attempt in range(MAX_RETRY_ATTEMPTS):
-                try:
-                    self.stub.ReceiveGradients(grad_generator())
-                    break
-                except grpc.RpcError as e:
-                    if attempt == MAX_RETRY_ATTEMPTS - 1:
-                        raise Exception(f"Failed to send gradients after {MAX_RETRY_ATTEMPTS} attempts: {e}")
-                    print(f"Attempt {attempt + 1} failed. Retrying...")
-                    time.sleep(5)  # Wait for 5 second before retrying
+        buffer, serialized_grads = self._serialize_gradients(grads, big_steps, model_version, names)
+        self._call_with_retry(
+            "send gradients",
+            lambda: self.stub.ReceiveGradients(
+                _stream_chunks(serialized_grads, parameter_server_pb2.GradientRequest, "gradient_chunk")),
+        )
         self.last_timing["send_end"] = time.time()
-        
+
         data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
         self.total_data_sent += data_size
 
@@ -131,54 +105,34 @@ class ParameterClient:
         updated_params = {k: v.float() for k, v in data['model_state'].items()}
         return updated_params, data['version']
 
-    def get_updated_parameters(self):
-        for attempt in range(MAX_RETRY_ATTEMPTS):
-            try:
-                if self.tracer:
-                    with self.tracer.start_as_current_span("receive_model_bytes"):
-                        buffer = io.BytesIO()
-                        for response in self.stub.SendUpdatedParameters(parameter_server_pb2.EmptyRequest()):
-                            self.last_timing.setdefault("first_chunk", time.time())
-                            buffer.write(response.parameter_chunk)
-                    
-                    with self.tracer.start_as_current_span("deserialize_buffer_to_local_model"):
-                        buffer.seek(0)
-                        data = self._load_parameters(buffer)
-                    
-                        data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
-                        self.total_data_received += data_size
+    def _receive(self, responses, field, mark_first_chunk=True):
+        """The ``field`` bytes of a streamed reply concatenated into a buffer seeked to 0; ``mark_first_chunk``
+        records the arrival of the first chunk in ``last_timing["first_chunk"]`` (telemetry)."""
+        buffer = io.BytesIO()
+        for response in responses:
+            if mark_first_chunk:
+                self.last_timing.setdefault("first_chunk", time.time())
+            buffer.write(getattr(response, field))
+        buffer.seek(0)
+        return buffer
 
-                        # Notify the server that parameters were received successfully
-                        self.stub.NotifyParametersReceived(parameter_server_pb2.EmptyRequest())
-                        
-                        updated_params, version = self._unpack_parameters(data)
-                        self.last_timing["recv_end"] = time.time()
-                        
-                        return updated_params, version, data_size
-                else:
-                    buffer = io.BytesIO()
-                    for response in self.stub.SendUpdatedParameters(parameter_server_pb2.EmptyRequest()):
-                        self.last_timing.setdefault("first_chunk", time.time())
-                        buffer.write(response.parameter_chunk)
-                    
-                    buffer.seek(0)
-                    data = self._load_parameters(buffer)
-                    
-                    data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
-                    self.total_data_received += data_size
-                    
-                    # Notify the server that parameters were received successfully
-                    self.stub.NotifyParametersReceived(parameter_server_pb2.EmptyRequest())
-                    
-                    updated_params, version = self._unpack_parameters(data)
-                    self.last_timing["recv_end"] = time.time()
-                    
-                    return updated_params, version, data_size
-            except grpc.RpcError as e:
-                if attempt == MAX_RETRY_ATTEMPTS - 1:
-                    raise Exception(f"Failed to get updated parameters after {MAX_RETRY_ATTEMPTS} attempts: {e}")
-                print(f"Attempt {attempt + 1} failed. Retrying...")
-                time.sleep(5)  # Wait for 5 second before retrying
+    def get_updated_parameters(self):
+        def receive():
+            buffer = self._receive(self.stub.SendUpdatedParameters(parameter_server_pb2.EmptyRequest()),
+                                   "parameter_chunk")
+            data = self._load_parameters(buffer)
+
+            data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
+            self.total_data_received += data_size
+
+            # Notify the server that parameters were received successfully
+            self.stub.NotifyParametersReceived(parameter_server_pb2.EmptyRequest())
+
+            updated_params, version = self._unpack_parameters(data)
+            self.last_timing["recv_end"] = time.time()
+
+            return updated_params, version, data_size
+        return self._call_with_retry("get updated parameters", receive)
 
     def send_ravan_state(self, ravan_state, big_steps, version):
         """Send a RAVAN state (the products s_i * R_i of the trainable R parameters) to the finetuning PS
@@ -192,19 +146,11 @@ class ParameterClient:
         }, buffer)
         serialized_state = buffer.getvalue()
 
-        def state_generator():
-            for i in range(0, len(serialized_state), GRPC_CHUNK_SIZE):
-                yield parameter_server_pb2.RavanStateChunk(payload=serialized_state[i:i+GRPC_CHUNK_SIZE])
-
-        for attempt in range(MAX_RETRY_ATTEMPTS):
-            try:
-                self.stub.ReceiveRavanState(state_generator())
-                break
-            except grpc.RpcError as e:
-                if attempt == MAX_RETRY_ATTEMPTS - 1:
-                    raise Exception(f"Failed to send the RAVAN state after {MAX_RETRY_ATTEMPTS} attempts: {e}")
-                print(f"Attempt {attempt + 1} failed. Retrying...")
-                time.sleep(5)  # Wait for 5 second before retrying
+        self._call_with_retry(
+            "send the RAVAN state",
+            lambda: self.stub.ReceiveRavanState(
+                _stream_chunks(serialized_state, parameter_server_pb2.RavanStateChunk, "payload")),
+        )
         self.last_timing["send_end"] = time.time()
 
         data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
@@ -214,95 +160,58 @@ class ParameterClient:
 
     def get_ravan_update(self):
         """Receive the aggregated RAVAN state (``SendRavanUpdate``); returns (state, version, size in MB)."""
-        for attempt in range(MAX_RETRY_ATTEMPTS):
-            try:
-                buffer = io.BytesIO()
-                for response in self.stub.SendRavanUpdate(parameter_server_pb2.EmptyRequest()):
-                    self.last_timing.setdefault("first_chunk", time.time())
-                    buffer.write(response.payload)
+        def receive():
+            buffer = self._receive(self.stub.SendRavanUpdate(parameter_server_pb2.EmptyRequest()), "payload")
+            data = torch.load(buffer, weights_only=False)
 
-                buffer.seek(0)
-                data = torch.load(buffer, weights_only=False)
+            data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
+            self.total_data_received += data_size
 
-                data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
-                self.total_data_received += data_size
+            # Notify the server that the update was received successfully
+            self.stub.NotifyParametersReceived(parameter_server_pb2.EmptyRequest())
+            self.last_timing["recv_end"] = time.time()
 
-                # Notify the server that the update was received successfully
-                self.stub.NotifyParametersReceived(parameter_server_pb2.EmptyRequest())
-                self.last_timing["recv_end"] = time.time()
-
-                return data['ravan_state'], data['version'], data_size
-            except grpc.RpcError as e:
-                if attempt == MAX_RETRY_ATTEMPTS - 1:
-                    raise Exception(f"Failed to get the RAVAN update after {MAX_RETRY_ATTEMPTS} attempts: {e}")
-                print(f"Attempt {attempt + 1} failed. Retrying...")
-                time.sleep(5)  # Wait for 5 second before retrying
+            return data['ravan_state'], data['version'], data_size
+        return self._call_with_retry("get the RAVAN update", receive)
 
     def check_sync_status(self):
-        for attempt in range(MAX_RETRY_ATTEMPTS):
-            try:
-                response = self.stub.CheckSyncStatus(parameter_server_pb2.EmptyRequest())
-                return response.should_sync
-            except grpc.RpcError as e:
-                if attempt == MAX_RETRY_ATTEMPTS - 1:
-                    raise Exception(f"Failed to check sync status after {MAX_RETRY_ATTEMPTS} attempts: {e}")
-                print(f"Attempt {attempt + 1} failed. Retrying...")
-                time.sleep(5)  # Wait for 5 second before retrying
+        return self._call_with_retry(
+            "check sync status",
+            lambda: self.stub.CheckSyncStatus(parameter_server_pb2.EmptyRequest()).should_sync,
+        )
 
     def get_latest_model_state(self):
-        for attempt in range(MAX_RETRY_ATTEMPTS):
-            try:
-                buffer = io.BytesIO()
-                for response in self.stub.GetLatestModelState(parameter_server_pb2.EmptyRequest()):
-                    buffer.write(response.state_chunk)
-                
-                buffer.seek(0)
-                state_data = torch.load(buffer, weights_only=False)
-                
-                data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
-                self.total_data_received += data_size
+        def receive():
+            buffer = self._receive(self.stub.GetLatestModelState(parameter_server_pb2.EmptyRequest()),
+                                   "state_chunk", mark_first_chunk=False)
+            state_data = torch.load(buffer, weights_only=False)
 
-                # Notify the server that the model state was received successfully
-                self.stub.NotifyModelStateReceived(parameter_server_pb2.EmptyRequest())
-                
-                return state_data['model_state'], state_data['version'], data_size
-            except grpc.RpcError as e:
-                if attempt == MAX_RETRY_ATTEMPTS - 1:
-                    raise Exception(f"Failed to get latest model state after {MAX_RETRY_ATTEMPTS} attempts: {e}")
-                print(f"Attempt {attempt + 1} failed. Retrying...")
-                time.sleep(5)  # Wait for 5 second before retrying
+            data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
+            self.total_data_received += data_size
+
+            # Notify the server that the model state was received successfully
+            self.stub.NotifyModelStateReceived(parameter_server_pb2.EmptyRequest())
+
+            return state_data['model_state'], state_data['version'], data_size
+        return self._call_with_retry("get latest model state", receive)
 
     def negotiate_initial_upload(self, worker_rank: int) -> bool:
-        for attempt in range(MAX_RETRY_ATTEMPTS):
-            try:
-                response = self.stub.NegotiateInitialUpload(
-                    parameter_server_pb2.NegotiationRequest(worker_rank=worker_rank)
-                )
-                return response.allowed
-            except grpc.RpcError as e:
-                if attempt == MAX_RETRY_ATTEMPTS - 1:
-                    raise Exception(f"Failed to negotiate initial upload after {MAX_RETRY_ATTEMPTS} attempts: {e}")
-                print(f"Attempt {attempt + 1} failed. Retrying...")
-                time.sleep(5)
+        return self._call_with_retry(
+            "negotiate initial upload",
+            lambda: self.stub.NegotiateInitialUpload(
+                parameter_server_pb2.NegotiationRequest(worker_rank=worker_rank)).allowed,
+        )
 
     def send_initial_model(self, model):
         buffer = io.BytesIO()
         torch.save(model, buffer)
         serialized_model = buffer.getvalue()
 
-        def model_generator():
-            for i in range(0, len(serialized_model), GRPC_CHUNK_SIZE):
-                yield parameter_server_pb2.ModelRequest(model_chunk=serialized_model[i:i+GRPC_CHUNK_SIZE])
-
-        for attempt in range(MAX_RETRY_ATTEMPTS):
-            try:
-                self.stub.ReceiveInitialModel(model_generator())
-                break
-            except grpc.RpcError as e:
-                if attempt == MAX_RETRY_ATTEMPTS - 1:
-                    raise Exception(f"Failed to send initial model after {MAX_RETRY_ATTEMPTS} attempts: {e}")
-                print(f"Attempt {attempt + 1} failed. Error: {e}, Retrying...")
-                time.sleep(5)  # Wait for 5 second before retrying
+        self._call_with_retry(
+            "send initial model",
+            lambda: self.stub.ReceiveInitialModel(
+                _stream_chunks(serialized_model, parameter_server_pb2.ModelRequest, "model_chunk")),
+        )
 
         data_size = buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
         self.total_data_sent += data_size
@@ -310,26 +219,38 @@ class ParameterClient:
         return data_size
 
     def get_initial_model(self):
+        def receive():
+            model_buffer = self._receive(self.stub.SendInitialModel(parameter_server_pb2.EmptyRequest()),
+                                         "model_chunk", mark_first_chunk=False)
+            init_model_data = torch.load(model_buffer, weights_only=False)
+            model = init_model_data['model']
+            model_version = init_model_data['version']
+
+            data_size = model_buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
+            self.total_data_received += data_size
+
+            # Notify the server that the initial model was received successfully
+            self.stub.NotifyInitialModelReceived(parameter_server_pb2.EmptyRequest())
+
+            return model, model_version, data_size
+        return self._call_with_retry("get initial model", receive)
+
+    @staticmethod
+    def _call_with_retry(what, call):
+        """Run ``call()`` (one RPC exchange) up to ``MAX_RETRY_ATTEMPTS`` times (5 s apart) while it raises
+        ``grpc.RpcError``; after the last attempt raise ``Exception("Failed to <what> after N attempts: ...")``.
+        Returns what ``call()`` returns."""
         for attempt in range(MAX_RETRY_ATTEMPTS):
             try:
-                model_buffer = io.BytesIO()
-                for response in self.stub.SendInitialModel(parameter_server_pb2.EmptyRequest()):
-                    model_buffer.write(response.model_chunk)
-                
-                model_buffer.seek(0)
-                init_model_data = torch.load(model_buffer, weights_only=False)
-                model = init_model_data['model']
-                model_version = init_model_data['version']
-                
-                data_size = model_buffer.getbuffer().nbytes / (1024 * 1024)  # Convert to MB
-                self.total_data_received += data_size
-
-                # Notify the server that the initial model was received successfully
-                self.stub.NotifyInitialModelReceived(parameter_server_pb2.EmptyRequest())
-                
-                return model, model_version, data_size
+                return call()
             except grpc.RpcError as e:
                 if attempt == MAX_RETRY_ATTEMPTS - 1:
-                    raise Exception(f"Failed to get initial model after {MAX_RETRY_ATTEMPTS} attempts: {e}")
-                print(f"Attempt {attempt + 1} failed. Retrying...")
+                    raise Exception(f"Failed to {what} after {MAX_RETRY_ATTEMPTS} attempts: {e}")
+                print(f"Attempt {attempt + 1} failed: {e}. Retrying...")
                 time.sleep(5)  # Wait for 5 second before retrying
+
+
+def _stream_chunks(payload, message_type, field):
+    """The request stream of an upload RPC: ``message_type(field=...)`` messages of ``GRPC_CHUNK_SIZE`` bytes."""
+    for i in range(0, len(payload), GRPC_CHUNK_SIZE):
+        yield message_type(**{field: payload[i:i + GRPC_CHUNK_SIZE]})
