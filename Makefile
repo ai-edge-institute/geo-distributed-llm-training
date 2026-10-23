@@ -18,12 +18,12 @@ SHELL := bash
 # Site settings (git-ignored); see sites.env.example
 -include sites.env
 
-CONDA_ENV         ?= e2e_main
-CUDA_ID           ?= 0
-RPC_MASTER_ADDR   ?= localhost
-RPC_MASTER_PORT   ?= 4262
-PS_WORKERS        ?= 2
-PS_SYNC           ?= 1200
+SITE_CONDA_ENV        ?= e2e_main
+SITE_CUDA_ID          ?= 0
+SITE_PS_ADDR          ?= localhost
+SITE_PS_PORT          ?= 4262
+SITE_PS_WORKERS       ?= 2
+SITE_PS_SYNC_SECONDS  ?= 1200
 GDLT_INFLUX_URL    ?=
 GDLT_INFLUX_ORG    ?= aiedge
 GDLT_INFLUX_TOKEN  ?=
@@ -31,9 +31,9 @@ GDLT_INFLUX_BUCKET ?= gdlt_backbone
 GDLT_RUN_NAME      ?=
 
 # Short names used by the 2025 demo targets
-PPORT    ?= $(RPC_MASTER_PORT)
-PWORKERS ?= $(PS_WORKERS)
-PSYNC    ?= $(PS_SYNC)
+PPORT    ?= $(SITE_PS_PORT)
+PWORKERS ?= $(SITE_PS_WORKERS)
+PSYNC    ?= $(SITE_PS_SYNC_SECONDS)
 
 # Other configs - mainly for testing purposes
 TEST_TMUX_SESSION ?= gdlt_pretraining
@@ -41,9 +41,9 @@ TEST_TMUX_SESSION ?= gdlt_pretraining
 # Environment of every client target (the scripts read these names)
 INFLUX_ENV = GDLT_INFLUX_URL="$(GDLT_INFLUX_URL)" GDLT_INFLUX_ORG="$(GDLT_INFLUX_ORG)" \
 	GDLT_INFLUX_TOKEN="$(GDLT_INFLUX_TOKEN)" GDLT_INFLUX_BUCKET="$(GDLT_INFLUX_BUCKET)" GDLT_RUN_NAME="$(GDLT_RUN_NAME)"
-CLIENT_ENV = CUDA_ID="$(CUDA_ID)" RPC_MASTER_PORT="$(PPORT)" $(INFLUX_ENV)
+CLIENT_ENV = SITE_CUDA_ID="$(SITE_CUDA_ID)" SITE_PS_PORT="$(PPORT)" $(INFLUX_ENV)
 
-CONDA_ACTIVATE = if [[ -n "$(CONDA_ENV)" ]]; then eval "$$(conda shell.bash hook)"; conda activate "$(CONDA_ENV)"; fi
+CONDA_ACTIVATE = if [[ -n "$(SITE_CONDA_ENV)" ]]; then eval "$$(conda shell.bash hook)"; conda activate "$(SITE_CONDA_ENV)"; fi
 
 STATS_FLAG = $(if $(GDLT_INFLUX_URL),--enable_stats_upload$(if $(GDLT_RUN_NAME), --run_name $(GDLT_RUN_NAME),),)
 
@@ -79,19 +79,19 @@ help:
 	@echo "  PPORT=<int>             (PS port)                current: $(PPORT)"
 	@echo "  PWORKERS=<int>          (PS num workers)         current: $(PWORKERS)"
 	@echo "  PSYNC=<int>             (PS sync interval, sec)  current: $(PSYNC)"
-	@echo "  CONDA_ENV=<name>        (conda env name)         current: $(CONDA_ENV)"
-	@echo "  CUDA_ID=<ids>           (CUDA_VISIBLE_DEVICES)   current: $(CUDA_ID)"
-	@echo "      Note: CUDA_ID applies to OSU; UT-Austin uses all cards unless it is set in sites.env."
-	@echo "  RPC_MASTER_ADDR=<host>  (PS host)                current: $(RPC_MASTER_ADDR)"
+	@echo "  SITE_CONDA_ENV=<name>   (conda env name)         current: $(SITE_CONDA_ENV)"
+	@echo "  SITE_CUDA_ID=<ids>      (CUDA_VISIBLE_DEVICES)   current: $(SITE_CUDA_ID)"
+	@echo "      Note: SITE_CUDA_ID applies to OSU; UT-Austin uses all cards unless it is set in sites.env."
+	@echo "  SITE_PS_ADDR=<host>     (PS host)                current: $(SITE_PS_ADDR)"
 	@echo "  GDLT_INFLUX_URL=<url>   (InfluxDB; empty = off)  current: $(GDLT_INFLUX_URL)"
 	@echo "  GDLT_INFLUX_BUCKET=<b>  (InfluxDB bucket)        current: $(GDLT_INFLUX_BUCKET)"
 	@echo "  GDLT_RUN_NAME=<tag>     (run tag; PS upload on)  current: $(GDLT_RUN_NAME)"
 	@echo "  TEST_TMUX_SESSION=<nm>  (tmux session name)      current: $(TEST_TMUX_SESSION)"
 	@echo
 	@echo "Examples:"
-	@echo "  make start_ps PPORT=4262 PWORKERS=2 PSYNC=1200 CONDA_ENV=base"
-	@echo "  make start_client_osu PPORT=4262 CUDA_ID=0 RPC_MASTER_ADDR=<ps-host> GDLT_INFLUX_URL=http://<influx-host>:8086 GDLT_RUN_NAME=<tag>"
-	@echo "  make start_client_utaustin PPORT=4262 RPC_MASTER_ADDR=<ps-host>"
+	@echo "  make start_ps PPORT=4262 PWORKERS=2 PSYNC=1200 SITE_CONDA_ENV=base"
+	@echo "  make start_client_osu PPORT=4262 SITE_CUDA_ID=0 SITE_PS_ADDR=<ps-host> GDLT_INFLUX_URL=http://<influx-host>:8086 GDLT_RUN_NAME=<tag>"
+	@echo "  make start_client_utaustin PPORT=4262 SITE_PS_ADDR=<ps-host>"
 
 start_ps:
 	$(call REQUIRE_TMUX,You are not inside a tmux session.)
@@ -108,26 +108,26 @@ start_client_osu:
 	@echo "--------------------------------------------------"
 	@echo "[Demo] Starting client from OSU with config:"
 	@echo "  PPORT            = $(PPORT)"
-	@echo "  CONDA_ENV        = $(CONDA_ENV)"
-	@echo "  CUDA_ID          = $(CUDA_ID)"
+	@echo "  SITE_CONDA_ENV   = $(SITE_CONDA_ENV)"
+	@echo "  SITE_CUDA_ID     = $(SITE_CUDA_ID)"
 	@echo "--------------------------------------------------"
-	bash -lc '$(CONDA_ACTIVATE) && $(CLIENT_ENV) scripts/pretrain/run_llama_osu.sh 1 "$(RPC_MASTER_ADDR)"'
+	bash -lc '$(CONDA_ACTIVATE) && $(CLIENT_ENV) scripts/pretrain/run_llama_osu.sh 1 "$(SITE_PS_ADDR)"'
 
 start_client_utaustin:
 	$(call REQUIRE_TMUX,You are not inside a tmux session.)
 	@echo "--------------------------------------------------"
 	@echo "[Demo] Starting client from UT-Austin with config:"
 	@echo "  PPORT            = $(PPORT)"
-	@echo "  CONDA_ENV        = $(CONDA_ENV)"
+	@echo "  SITE_CONDA_ENV   = $(SITE_CONDA_ENV)"
 	@echo "--------------------------------------------------"
-	bash -lc '$(CONDA_ACTIVATE) && $(CLIENT_ENV) CUDA_ID= scripts/pretrain/run_llama_utaustin.sh 4 "$(RPC_MASTER_ADDR)"'
+	bash -lc '$(CONDA_ACTIVATE) && $(CLIENT_ENV) SITE_CUDA_ID= scripts/pretrain/run_llama_utaustin.sh 4 "$(SITE_PS_ADDR)"'
 
 test_local_pipeline_begin:
 	@echo "--------------------------------------------------"
 	@echo "[Test] config:"
 	@echo "  TEST_TMUX_SESSION = $(TEST_TMUX_SESSION)"
-	@echo "  CONDA_ENV         = $(CONDA_ENV)"
-	@echo "  CUDA_ID           = $(CUDA_ID)"
+	@echo "  SITE_CONDA_ENV    = $(SITE_CONDA_ENV)"
+	@echo "  SITE_CUDA_ID      = $(SITE_CUDA_ID)"
 	@echo "--------------------------------------------------"
 	@echo "Starting local tmux session: $(TEST_TMUX_SESSION)"
 	@tmux has-session -t $(TEST_TMUX_SESSION) 2>/dev/null && { \
@@ -138,11 +138,11 @@ test_local_pipeline_begin:
 
 	# pane 0: start the parameter server
 	@tmux send-keys -t "$(TEST_TMUX_SESSION):0.0" \
-	  "bash -lc 'conda activate $(CONDA_ENV) && GDLT_INFLUX_URL=$(GDLT_INFLUX_URL) GDLT_INFLUX_ORG=$(GDLT_INFLUX_ORG) GDLT_INFLUX_TOKEN=$(GDLT_INFLUX_TOKEN) GDLT_INFLUX_BUCKET=$(GDLT_INFLUX_BUCKET) GDLT_RUN_NAME=$(GDLT_RUN_NAME) scripts/ps/run_ps.sh 1 30 $(PPORT)'" C-m
+	  "bash -lc 'conda activate $(SITE_CONDA_ENV) && GDLT_INFLUX_URL=$(GDLT_INFLUX_URL) GDLT_INFLUX_ORG=$(GDLT_INFLUX_ORG) GDLT_INFLUX_TOKEN=$(GDLT_INFLUX_TOKEN) GDLT_INFLUX_BUCKET=$(GDLT_INFLUX_BUCKET) GDLT_RUN_NAME=$(GDLT_RUN_NAME) scripts/ps/run_ps.sh 1 30 $(PPORT)'" C-m
 
 	# pane 1: worker-0
 	@tmux split-window -h -t "$(TEST_TMUX_SESSION):0.0" \
-	  "bash -lc 'conda activate $(CONDA_ENV) && export CUDA_VISIBLE_DEVICES=$(CUDA_ID) GDLT_INFLUX_URL=$(GDLT_INFLUX_URL) GDLT_INFLUX_ORG=$(GDLT_INFLUX_ORG) GDLT_INFLUX_TOKEN=$(GDLT_INFLUX_TOKEN) GDLT_INFLUX_BUCKET=$(GDLT_INFLUX_BUCKET) && \
+	  "bash -lc 'conda activate $(SITE_CONDA_ENV) && export CUDA_VISIBLE_DEVICES=$(SITE_CUDA_ID) GDLT_INFLUX_URL=$(GDLT_INFLUX_URL) GDLT_INFLUX_ORG=$(GDLT_INFLUX_ORG) GDLT_INFLUX_TOKEN=$(GDLT_INFLUX_TOKEN) GDLT_INFLUX_BUCKET=$(GDLT_INFLUX_BUCKET) && \
 	  torchrun --standalone --nproc_per_node=1 -m client.main --config \"client/config/openwebtext_gpt.yaml\" --rpc_worker_rank 0 --rpc_master_addr=localhost --rpc_master_port=$(PPORT) --save_on_sync $(STATS_FLAG); \
 	  echo \"[Worker-0 exited. Press Enter to close.]\"; \
 	  exec bash -i'"

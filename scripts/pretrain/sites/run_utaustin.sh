@@ -5,9 +5,9 @@
 cd "$(dirname "$(readlink -f "$0")")/../../.."   # repo root regardless of the caller's CWD
 if [ -f sites.env ]; then set -a; . ./sites.env; set +a; fi   # site settings: copy of sites.env.example
 
-: "${PS1_ADDR:?set PS1_ADDR (parameter-server host) in sites.env}"
+: "${SITE_PS1_ADDR:?set SITE_PS1_ADDR (parameter-server host) in sites.env}"
 NUM_GPUS=${NUM_GPUS:-4}
-if [ -n "${CUDA_ID:-}" ]; then export CUDA_VISIBLE_DEVICES=$CUDA_ID; fi
+if [ -n "${SITE_CUDA_ID:-}" ]; then export CUDA_VISIBLE_DEVICES=$SITE_CUDA_ID; fi
 STATS_ARGS=()
 if [ -n "${GDLT_INFLUX_URL:-${VIS_INFLUX_URL:-}}" ]; then
     STATS_ARGS=(--enable_stats_upload --stats_upload_rank 1)
@@ -16,12 +16,12 @@ if [ -n "${GDLT_INFLUX_URL:-${VIS_INFLUX_URL:-}}" ]; then
 fi
 export GDLT_SITE=${GDLT_SITE:-utaustin}   # site tag of the telemetry
 
-echo "Client rank 0 -> $PS1_ADDR:${RPC_MASTER_PORT:-4262} ($NUM_GPUS GPUs, telemetry Worker 1)"
+echo "Client rank 0 -> $SITE_PS1_ADDR:${SITE_PS_PORT:-4262} ($NUM_GPUS GPUs, telemetry Worker 1)"
 torchrun --standalone --nproc_per_node=$NUM_GPUS -m client.main \
     --config client/config/openwebtext_llama.yaml \
     --rpc_worker_rank 0 \
-    --rpc_master_addr "$PS1_ADDR" \
-    --rpc_master_port "${RPC_MASTER_PORT:-4262}" \
+    --rpc_master_addr "$SITE_PS1_ADDR" \
+    --rpc_master_port "${SITE_PS_PORT:-4262}" \
     --payload_compression "${SITE_PAYLOAD_COMPRESSION:-quant}" \
     --quantization_mode "${SITE_QUANTIZATION_MODE:-minmax_uint16}" \
     "${STATS_ARGS[@]}"
