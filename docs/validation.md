@@ -189,7 +189,7 @@ E-tier state is compared through `state_stats.json`, not element-wise, and the l
 | E2 | Llama-3.2-1B from scratch, 1 PS + 2 clients, 2 rounds x 1 big step, no checkpoints | 2 | fsdp |
 | E3 | GPT-2 124M, 2 PS x 1 client, 3 rounds; check: PS states equal | 2 | fsdp |
 | E4 | GPT-2 124M FedAvg configs, 1 PS + 3 clients, 3 rounds x 20 big steps | 3 | fedavg |
-| E4s | E4 with `data_shard: client` (issue #37): client r trains on shard r/3; own golden; check `checks.py data_shard` | 3 | fedavg |
+| E4s | E4 with `data_shard: client` (issue #37): client r trains on shard r/3; golden `p7-done-3cbc761/E4s` (recorded 2026-10-23); check `checks.py data_shard` | 3 | fedavg |
 | E5 | E1 topology with a kill and restore after round 1, 3 rounds | 2 | fsdp |
 | E6 | E4 + upload (clients and PS, contract v2) to the local stack (compare with E4 runs: `--scenario-alias E6=E4`); `GDLT_INFLUX_BUCKET=gdlt_backbone GDLT_RUN_TAG=<tag> GDLT_SITES="osu utaustin umich"` makes it a dashboard run | 3 | fedavg |
 | E7 | E1 topology with `--payload_compression quant --quantization_mode minmax_uint16` on client and PS; golden from `golden-commopt` (flag style picked from the ref) | 2 | fsdp |
@@ -499,6 +499,32 @@ Duration: meta.json start to end. All runs exit 0; all comparisons pass.
 | E4 | fedavg | `refactor-merged/E4` | 0,1,2 (no fallback) | 308 | 36/36 (step loss max \|Δ\| 0.0937, state 7.47e-04) | - | pass |
 | E1 | fsdp | `refactor-merged/E1` | 0,1 | 96 | 13/13 (state 2.61e-07) | - | pass |
 | E8a | gpu | `refactor-merged/E8a` | 0,1 | 139 | 26/26, max \|Δ\| 0 | 2 syncs per client, val f1/em | pass |
+
+## P7 E-tier runs at 3cbc761 (2026-10-23)
+
+The E-tier runs deferred by the P7 PRs (#41, #42, #44, #45, #46) at `main` @ `3cbc761` (tag `p7-done`), `--ref 3cbc761`,
+harness of the same sha, seed 4096, every run through `bin/heavy`, E tier `state_stats.json` only. Cards from one
+`bin/gpu_idle N` window per driver mode (`validation/p7/e/bin/wave.sh two|three`), nvidia-smi and a torch CUDA probe per card
+before every launch. Candidates `validation/p7/e/cand/<run>`, comparator tables `validation/p7/e/cmp/cmp_<name>.md`, record
+`validation/p7/e/RECORD.md`. Duration: meta.json start to end. All runs exit 0; every training row of every comparison passes.
+
+| Run | Profile | Golden (ref) | Cards | Duration s | Comparator | Scenario check | Result |
+|---|---|---|---|---|---|---|---|
+| E4 | fedavg | `refactor-merged/E4`, `--declared-new '^ckpt[.]pt$'` | 0,2,3 | 498 | 37/37 (step loss max \|Δ\| 0.0937, state 8.19e-04) | - | pass |
+| E4s | fedavg | none: first golden | 0,2,3 | 389 | informational vs `refactor-merged/E4` (`--scenario-alias E4s=E4`): 32/38, the 6 FAILs are step loss and first batch of each client (different shard per client, expected) | `checks.py data_shard` pass: shards 0/3, 1/3, 2/3 of 9035581465 windows, disjoint | pass; golden |
+| E4s-r2 | fedavg | E4s | 0,2,3 | 392 | 40/40 (step loss max \|Δ\| 0.0469, state 3.22e-05) | pass, same shard ranges | pass |
+| E6 (`p7_e6_pretrain_3site_20261021`, `gdlt_backbone`, sites osu/utaustin/umich) | fedavg | `refactor-merged/E6`, `--declared-new '^ckpt[.]pt$'`; `refactor-merged/E4` (`--scenario-alias E6=E4`) | 0,2,3 | 455 | 37/38: every training row pass, the scenario-check row differs by design (contract-v1 golden check); vs E4 38/38 | `checks.py telemetry` pass: 22400 points, 27 types, writers client:0/1/2 and ps:ps | pass; golden |
+| E8aT (`p7_e8a_lora_qa_2site_20261021`, sites osu/umich; scenario file `validation/p5/code/scenarios/E8aT.sh`) | gpu | `refactor-merged/E8a` (`--scenario-alias E8aT=E8a`, `--declared-new '^ckpt[.]pt$'`) | 2,3 | 174 | 26/27: every training row max \|Δ\| 0, the scenario-check row differs by design (golden: sync check) | `checks.py telemetry` pass: 4244 points, 29 types incl. `eval_f1`, `eval_em` | pass |
+
+- E4: `--round_timeout` (P7.5, off by default) is equivalence-neutral at E4 scale; the only new row is the declared
+  `ckpt.pt` of P7.1.
+- E4s: first golden for `data_shard: client` (P7.2) at E4 scale; a same-seed repeat reproduces it 40/40.
+- E6 and E8aT: telemetry contract v2.1 (P7.3) exercised at E scale on pretraining (3 sites) and LoRA QA finetuning
+  (2 sites); the upload changes no training number.
+
+Golden directory: `validation/golden/p7-done-3cbc761/{E4s,E6}` (README there). Compare later E4s runs with
+`--profile fedavg` (the scenario-check row compares the `data_shard` check) and E6 runs with `--profile fedavg` and
+`checks.py telemetry` (the scenario-check row compares per-writer point counts, `gpu_util` excluded).
 
 ## Seed overlay and nondeterminism
 
