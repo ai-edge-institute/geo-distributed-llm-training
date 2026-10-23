@@ -102,17 +102,17 @@ class SyncManager:
             self.logger.info(f"Global sync at iter {iter_num}")
         round_start = time.time()
 
-        grads = self.task.sync_payload(model, global_sync_model)
+        payload = self.task.sync_payload(model, global_sync_model)
 
         updated_params = None
         new_version = None
         if self.master_process:
             parameter_client = self.parameter_client
             round_trip_start_time = time.time()
-            if isinstance(grads, State):
+            if isinstance(payload, State):
                 # a State (RAVAN) payload goes through the state RPCs, uncompressed
                 data_sent = parameter_client.send_ravan_state(
-                    grads, self.big_steps_since_last_sync, self.model_version
+                    payload, self.big_steps_since_last_sync, self.model_version
                 )
                 self.logger.info(
                     f"Sent state to parameter server. Data sent: {data_sent:.2f} MB. "
@@ -126,14 +126,14 @@ class SyncManager:
                     f"Total data received: {parameter_client.total_data_received:.2f} MB"
                 )
             else:
-                names = getattr(grads, "names", None)
+                names = getattr(payload, "names", None)
                 if names is None:
                     data_sent = parameter_client.send_gradients(
-                        grads, self.big_steps_since_last_sync, self.model_version
+                        payload, self.big_steps_since_last_sync, self.model_version
                     )
                 else:
                     data_sent = parameter_client.send_gradients(
-                        grads, self.big_steps_since_last_sync, self.model_version, names=names
+                        payload, self.big_steps_since_last_sync, self.model_version, names=names
                     )
                 self.logger.info(
                     f"Sent gradients to parameter server. Data sent: {data_sent:.2f} MB. "

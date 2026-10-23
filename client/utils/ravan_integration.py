@@ -318,68 +318,10 @@ class RavanConfig:
         self.init_scheme = init_scheme
 
 
-def get_gpt2_target_modules(model):
-    """
-    Automatically detect the correct target modules for GPT2ForQuestionAnswering.
-    This function inspects the actual model structure to find Conv1D and Linear layers.
-    """
-    target_modules = []
-    
-    print("🔍 Analyzing model structure for RAVAN target modules...")
-    
-    # Find all Conv1D and Linear modules with their full paths
-    adaptable_modules = []
-    print("\n🔍 Searching for all Conv1D and Linear modules...")
-    
-    for name, module in model.named_modules():
-        # GPT2 uses Conv1D instead of Linear for most layers
-        if isinstance(module, nn.Linear):
-            adaptable_modules.append(name)
-            print(f"  ✓ Found Linear: {name} ({module.in_features} -> {module.out_features})")
-        elif hasattr(module, 'weight') and hasattr(module, 'bias') and 'Conv1D' in str(type(module)):
-            # This catches transformers.models.gpt2.modeling_gpt2.Conv1D
-            adaptable_modules.append(name)
-            # Conv1D weight shape is (out_features, in_features) - same as Linear
-            #print(f"  ✓ Found Conv1D: {name} ({module.weight.shape[1]} -> {module.weight.shape[0]})")
-    
-    print(f"\nAll discovered adaptable modules ({len(adaptable_modules)}):")
-    for i, name in enumerate(adaptable_modules, 1):
-        print(f"  {i}. {name}")
-    
-    # Filter for attention and MLP modules (exclude qa_outputs for QA tasks)
-    attention_keywords = ['attn', 'attention', 'c_attn', 'c_proj']
-    mlp_keywords = ['mlp', 'fc', 'c_fc']
-    
-    for name in adaptable_modules:
-        name_lower = name.lower()
-        
-        # Skip qa_outputs layer (we'll handle this separately)
-        if 'qa_outputs' in name_lower:
-            print(f"  Skipping QA output layer: {name}")
-            continue
-            
-        # Include attention and MLP layers
-        if any(keyword in name_lower for keyword in attention_keywords + mlp_keywords):
-            target_modules.append(name)
-            #print(f"  ✓ Selected for RAVAN: {name}")
-    
-    # If still no modules found, be more aggressive
-    if not target_modules:
-        print("⚠️  Still no modules found with keywords. Including ALL non-qa adaptable modules...")
-        for name in adaptable_modules:
-            if 'qa_outputs' not in name.lower() and 'lm_head' not in name.lower():
-                target_modules.append(name)
-                print(f"  ✓ Force-selected: {name}")
-    
-    print(f"\nFinal RAVAN target modules ({len(target_modules)}):")
-    for i, name in enumerate(target_modules, 1):
-        print(f"  {i}. {name}")
-    
-    return target_modules
-
 def apply_ravan_to_model(model, config: RavanConfig):
-    # Auto-detect target modules if not provided
+    # Auto-detect target modules if not provided (the finetuning task always provides them)
     if not config.target_modules:
+        from client.tasks.finetune.adapters import get_gpt2_target_modules
         config.target_modules = get_gpt2_target_modules(model)
         if not config.target_modules:
             raise ValueError("No suitable target modules found for RAVAN adaptation")

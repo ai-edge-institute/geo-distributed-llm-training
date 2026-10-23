@@ -322,6 +322,11 @@ loop differs, P3b):
 | `log_first_batch(batch, logger)` / `batch_to_device(...)` | print X / Y; move `(X, Y)` | no print; `(X, Y)` or a dict (QA) |
 | `log_step_now(iter_num, config)` | `(iter_num + 1) % log_interval == 0` | `iter_num % log_interval == 0` when the YAML sets `log_interval`, else every 50 |
 | `log_eval(results, epoch, iter_num, logger)` | none | `val f1` / `val em` (QA), the epoch summary line |
+
+`number of parameters` counts differently per model family: `GPT.get_num_params()` (`client/model/gpt2.py`,
+nanoGPT) excludes the position embedding (`non_embedding=True`; the token embedding is tied to the output layer
+and counted), `Llama.get_num_params()` (`client/model/llama.py`) counts every parameter. The printed numbers of
+a GPT-2 and a LLaMA run are therefore not directly comparable; the line is kept as it is.
 | `log_params_after_sync` | `True` (parameter sample after a sync) | `False` |
 | `log_sync_summary` | `False` | `True`: `Synchronized with parameter server. Sent: ..MB, Received: ..MB, New version: v` |
 | `checkpoint_last_sync_round` | `False` (`--max_sync_rounds` stops before the sync checkpoint of the last round) | `True` (writes it, then prints `Reached max_sync_rounds`) |
@@ -355,7 +360,8 @@ Adding a task: implement `BaseTask` in `client/tasks/` (a module or a package), 
 ```
 client/tasks/finetune/
   task.py         FinetuneTask, model initialisation (init_from), sync payloads
-  adapters.py     PEFT LoRA, RAVAN (client/utils/ravan_integration.py), target modules, set_requires_grad,
+  adapters.py     PEFT LoRA, RAVAN (client/utils/ravan_integration.py), target modules (get_gpt2_target_modules
+                  for GPT-2 question answering), set_requires_grad,
                   HybridOptimizer (the two hybrid-LoRA optimizers)
   data.py         text-generation (.bin) and SQuAD question-answering loaders
   evaluation.py   validation loss, QA exact match / F1, test-accuracy pass, epoch summary

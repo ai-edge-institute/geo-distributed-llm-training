@@ -4,10 +4,12 @@ Carried over from the finetuning branch's ``client/train.py`` (``setup_adaptatio
 LoRA optimizers, ``sync_optimizer_with_model_parameters``) and ``client/utils/training_utils.py``
 (``set_requires_grad``, ``calculate_adaptation_parameters``). The RAVAN layers themselves stay in
 ``client/utils/ravan_integration.py``. The hyper-parameters come from ``config.adaptation`` (defaults: the
-values the branch hard-coded); the default target modules depend on the model and the task.
+values the branch hard-coded); the default target modules depend on the model and the task
+(``default_target_modules``; question answering on GPT-2 detects them with ``get_gpt2_target_modules``).
 """
 
 import torch
+import torch.nn as nn
 from peft import LoraConfig, get_peft_model
 
 from client.utils.config import AdaptationEnum, FinetuneTaskEnum, HybridLoraConfig, is_llama
@@ -16,7 +18,6 @@ from client.utils.ravan_integration import (
     apply_ravan_to_model,
     print_ravan_parameters,
     validate_ravan_setup,
-    get_gpt2_target_modules,
 )
 from client.utils.training_utils import configure_optimizers
 from client.utils.utils import print_color
@@ -24,6 +25,68 @@ from client.utils.utils import print_color
 # Default target modules (PEFT-style suffixes) per model family
 GPT2_TARGET_MODULES = ['attn.c_attn', 'attn.c_proj', 'mlp.c_fc', 'mlp.c_proj']
 LLAMA_TARGET_MODULES = ['q_proj', 'k_proj', 'v_proj', 'o_proj', 'gate_proj', 'up_proj', 'down_proj']
+
+
+def get_gpt2_target_modules(model):
+    """
+    Automatically detect the correct target modules for GPT2ForQuestionAnswering.
+    This function inspects the actual model structure to find Conv1D and Linear layers.
+    The default target modules of question answering on GPT-2, for LoRA, hybrid LoRA and RAVAN alike (it
+    lived in client/utils/ravan_integration.py, which falls back to it when a RAVAN config has none).
+    """
+    target_modules = []
+    
+    print("🔍 Analyzing model structure for RAVAN target modules...")
+    
+    # Find all Conv1D and Linear modules with their full paths
+    adaptable_modules = []
+    print("\n🔍 Searching for all Conv1D and Linear modules...")
+    
+    for name, module in model.named_modules():
+        # GPT2 uses Conv1D instead of Linear for most layers
+        if isinstance(module, nn.Linear):
+            adaptable_modules.append(name)
+            print(f"  ✓ Found Linear: {name} ({module.in_features} -> {module.out_features})")
+        elif hasattr(module, 'weight') and hasattr(module, 'bias') and 'Conv1D' in str(type(module)):
+            # This catches transformers.models.gpt2.modeling_gpt2.Conv1D
+            adaptable_modules.append(name)
+            # Conv1D weight shape is (out_features, in_features) - same as Linear
+            #print(f"  ✓ Found Conv1D: {name} ({module.weight.shape[1]} -> {module.weight.shape[0]})")
+    
+    print(f"\nAll discovered adaptable modules ({len(adaptable_modules)}):")
+    for i, name in enumerate(adaptable_modules, 1):
+        print(f"  {i}. {name}")
+    
+    # Filter for attention and MLP modules (exclude qa_outputs for QA tasks)
+    attention_keywords = ['attn', 'attention', 'c_attn', 'c_proj']
+    mlp_keywords = ['mlp', 'fc', 'c_fc']
+    
+    for name in adaptable_modules:
+        name_lower = name.lower()
+        
+        # Skip qa_outputs layer (we'll handle this separately)
+        if 'qa_outputs' in name_lower:
+            print(f"  Skipping QA output layer: {name}")
+            continue
+            
+        # Include attention and MLP layers
+        if any(keyword in name_lower for keyword in attention_keywords + mlp_keywords):
+            target_modules.append(name)
+            #print(f"  ✓ Selected for RAVAN: {name}")
+    
+    # If still no modules found, be more aggressive
+    if not target_modules:
+        print("⚠️  Still no modules found with keywords. Including ALL non-qa adaptable modules...")
+        for name in adaptable_modules:
+            if 'qa_outputs' not in name.lower() and 'lm_head' not in name.lower():
+                target_modules.append(name)
+                print(f"  ✓ Force-selected: {name}")
+    
+    print(f"\nFinal RAVAN target modules ({len(target_modules)}):")
+    for i, name in enumerate(target_modules, 1):
+        print(f"  {i}. {name}")
+    
+    return target_modules
 
 
 def default_target_modules(model, config):
