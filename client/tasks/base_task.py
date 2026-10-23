@@ -129,7 +129,8 @@ class BaseTask(ABC):
         return model.to(device)
 
     def describe_model(self, model):
-        """Print the model size after the initial model exchange."""
+        """Print the model size after the initial model exchange. ``get_num_params`` excludes the position
+        embedding for GPT-2 (nanoGPT) and counts every parameter for LLaMA (docs/architecture.md)."""
         print_color("number of parameters: %.2fM" % (model.get_num_params() / 1e6,))
 
     def fsdp_kwargs(self, config):
