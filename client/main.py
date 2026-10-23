@@ -22,13 +22,10 @@ from client.utils.training_utils import (
 import torch
 
 # FSDP
-from torch.distributed.fsdp import (
-    FullyShardedDataParallel as FSDP,
-    FullStateDictConfig,
-    StateDictType,
-)
+from torch.distributed.fsdp import FullyShardedDataParallel as FSDP
 
 from client.parameter_client import ParameterClient
+from client.utils.fsdp_utils import full_state_dict
 
 from client.utils.training_utils import get_lr, setup_distributed_training
 
@@ -543,13 +540,7 @@ def main():
                     if iter_num > 0:
                         # Save the checkpoint
                         if dist_training:
-                            save_policy = FullStateDictConfig(
-                                offload_to_cpu=True, rank0_only=True
-                            )
-                            with FSDP.state_dict_type(
-                                model, StateDictType.FULL_STATE_DICT, save_policy
-                            ):
-                                cpu_state = model.state_dict()
+                            cpu_state = full_state_dict(model)  # a collective on every rank
 
                             if master_process:
                                 checkpoint = make_checkpoint(cpu_state, local_optimizer, config, iter_num, best_val_loss)

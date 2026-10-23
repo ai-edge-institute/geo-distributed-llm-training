@@ -20,10 +20,9 @@ before the merge with main); the data order is unchanged:
 import os
 
 import torch
-from torch.utils.data import DataLoader
 
-from client.utils.IterableTextDataset import IterableTextDataset
 from client.utils.config import FinetuneTaskEnum
+from client.utils.data import build_dataloaders, build_text_datasets
 from client.utils.data_shard import client_shard, log_shard
 
 
@@ -35,32 +34,10 @@ def build_finetune_datasets(config, base_seed, rpc_worker_rank, rpc_num_workers,
     else:
         train_rank, train_world = rpc_worker_rank, rpc_num_workers
     if config.finetune_task == FinetuneTaskEnum.text_generation:
-        data_dir = os.path.join("client/data", config.dataset)
-        train_file_path = os.path.join(data_dir, "train.bin")
-        val_file_path = os.path.join(data_dir, "val.bin")
-
-        train_dataset = IterableTextDataset(
-            train_file_path,
-            config.model.block_size,
-            "train",
-            logger=logger,
-            model_name=config.model.name,
-            shuffle=True,
-            base_seed=base_seed,
-            rank=train_rank,
-            world_size=train_world,
-        )
-        log_shard(logger, config.data_shard, train_rank, train_world, train_dataset.data_len, "windows",
-                  f", window starts [{train_dataset.start_idx}, {train_dataset.start_idx + train_dataset.data_len})")
-        val_dataset = IterableTextDataset(
-            val_file_path,
-            config.model.block_size,
-            "val",
-            logger=logger,
-            model_name=config.model.name,
-            rank=rpc_worker_rank,
-            world_size=rpc_num_workers,
-        )
+        # validation: the RPC worker's slice
+        train_dataset, val_dataset = build_text_datasets(
+            config, logger, base_seed, train_shard=(train_rank, train_world),
+            val_shard=(rpc_worker_rank, rpc_num_workers))
     elif config.finetune_task == FinetuneTaskEnum.question_answering:
         data_dir = os.path.join("client/data", config.dataset)
         model_name = config.model.name.value if hasattr(config.model.name, "value") else str(config.model.name)
@@ -111,42 +88,7 @@ def init_finetune_dataloader(config, base_seed, rpc_worker_rank, rpc_num_workers
     train_dataset, val_dataset = build_finetune_datasets(
         config, base_seed, rpc_worker_rank, rpc_num_workers, logger, rank=rank, world_size=world_size
     )
+    # the QA training loader shuffles (a map-style dataset); the text windows are shuffled by the dataset
     shuffle_train = config.finetune_task == FinetuneTaskEnum.question_answering
-    device = config.device
-    device_type = "cuda" if "cuda" in device else "cpu"
-    persistent = True if dataloader_workers > 0 else False
-
-    if device_type == "cuda":
-        train_loader = DataLoader(
-            train_dataset,
-            batch_size=config.batch_size,
-            shuffle=True if shuffle_train else False,
-            pin_memory=True,
-            num_workers=dataloader_workers,
-            persistent_workers=persistent,
-        )
-        val_loader = DataLoader(
-            val_dataset,
-            batch_size=config.eval_batch_size,
-            shuffle=False,
-            pin_memory=True,
-            num_workers=dataloader_workers,
-            persistent_workers=persistent,
-        )
-    else:
-        train_loader = DataLoader(
-            train_dataset,
-            batch_size=config.batch_size,
-            shuffle=True if shuffle_train else False,
-            num_workers=dataloader_workers,
-            persistent_workers=persistent,
-        )
-        val_loader = DataLoader(
-            val_dataset,
-            batch_size=config.eval_batch_size,
-            shuffle=False,
-            num_workers=dataloader_workers,
-            persistent_workers=persistent,
-        )
-
-    return train_loader, val_loader
+    return build_dataloaders(config, train_dataset, val_dataset, dataloader_workers=dataloader_workers,
+                             shuffle_train=shuffle_train)
