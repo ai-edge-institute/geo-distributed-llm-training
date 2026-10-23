@@ -2,13 +2,9 @@
 # smoke_pretrain.sh
 #
 # Testing the pretraining stack (openwebtext_llama) in a single tmux
-# session. Example layout:
-#
-#   +-------------+--------------+
-#   |             |  Client 0    |
-#   |     PS      +--------------+
-#   |             |  Client 1    |
-#   +-------------+--------------+
+# session: one PS pane and one pane per client, built by the Makefile
+# target test_local_pipeline_begin (this script checks its arguments and
+# the environment, then calls it).
 #
 # Visualization / InfluxDB upload is left disabled (the default).
 #
@@ -124,103 +120,10 @@ if tmux has-session -t "$SESSION" 2>/dev/null; then
     fi
 fi
 
-CONDA_SH="$(conda info --base 2>/dev/null)/etc/profile.d/conda.sh"
-if [[ ! -f "$CONDA_SH" ]]; then
-    echo "error: conda shell hook not found at $CONDA_SH" >&2
-    exit 1
-fi
-
-# --- Command templates ---------------------------------------------------
-# Each pane first runs PRELUDE to cd + activate conda, then the main command.
-# Separating the two lets Ctrl-C drop you into an activated shell for a
-# quick rerun, rather than killing the whole pane.
-PRELUDE="cd '$PROJECT_ROOT' && source '$CONDA_SH' && conda activate '$CONDA_ENV'"
-
-# PS runs on CPU (Gloo backend). Empty CUDA_VISIBLE_DEVICES makes the
-# no-GPU intent explicit and keeps the PS process from grabbing a device.
-PS_CMD="CUDA_VISIBLE_DEVICES= python -m server.parameter_server --rpc_master_port $PORT --rpc_num_workers $NUM_CLIENTS --sync_seconds 30"
-
-# Build each client command as a single line (no backslash continuations)
-# so tmux send-keys sends one atomic line and shell history shows it verbatim.
-client_cmd() {
-    local rank=$1
-    printf '%s ' \
-        "CUDA_VISIBLE_DEVICES=$CUDA_DEV" \
-        "torchrun --standalone --nproc_per_node=1" \
-        "-m client.main" \
-        "--config $CONFIG_PATH" \
-        "--rpc_master_addr localhost" \
-        "--rpc_master_port $PORT" \
-        "--rpc_worker_rank $rank" \
-        "--rpc_num_workers $NUM_CLIENTS"
-}
-
-# --- Build tmux layout ---------------------------------------------------
-# Strategy: start with one pane (PS). Split horizontally once to open the
-# right column (first client). For each additional client, split the most
-# recent right-column pane vertically. Capture every pane's stable ID via
-# `-P -F '#{pane_id}'` so we don't have to guess pane numbers. Modern tmux
-# auto-resizes to the attaching client, so we don't hard-code -x/-y.
-
-tmux new-session -d -s "$SESSION" -c "$PROJECT_ROOT"
-
-# From here until the final `tmux attach`, any failure should clean up the
-# half-built session so the user doesn't have to hunt for it.
-cleanup_session() { tmux kill-session -t "$SESSION" 2>/dev/null || true; }
-trap cleanup_session ERR
-
-PS_PANE=$(tmux list-panes -t "$SESSION:0" -F '#{pane_id}' | head -n1)
-
-CLIENT_PANES=()
-first=$(tmux split-window -h -P -F '#{pane_id}' -t "$PS_PANE" -c "$PROJECT_ROOT")
-CLIENT_PANES+=("$first")
-for ((i = 1; i < NUM_CLIENTS; i++)); do
-    # Portable "last element" reference — negative indexing needs bash 4.3+.
-    prev="${CLIENT_PANES[$((${#CLIENT_PANES[@]} - 1))]}"
-    next=$(tmux split-window -v -P -F '#{pane_id}' -t "$prev" -c "$PROJECT_ROOT")
-    CLIENT_PANES+=("$next")
-done
-
-# Main-vertical layout: PS on the left, clients stacked on the right. Left
-# pane is slightly narrower than the right column so long client tracebacks
-# stay readable. main-pane-width with a % suffix needs tmux ≥ 3.0; older
-# versions silently fall back to the default (about 50/50).
-tmux set-window-option -t "$SESSION:0" main-pane-width '45%' 2>/dev/null || true
-tmux select-layout    -t "$SESSION:0" main-vertical >/dev/null
-
-# --- Send commands -------------------------------------------------------
-launch_in_pane() {
-    local pane="$1" banner="$2" cmd="$3"
-    tmux send-keys -t "$pane" "$PRELUDE" C-m
-    tmux send-keys -t "$pane" "echo '$banner'" C-m
-    tmux send-keys -t "$pane" "$cmd" C-m
-}
-
-launch_in_pane "$PS_PANE" "[PS] launching on port $PORT, $NUM_CLIENTS worker(s)" "$PS_CMD"
-
-for i in "${!CLIENT_PANES[@]}"; do
-    pane="${CLIENT_PANES[$i]}"
-    rank=$i
-    launch_in_pane "$pane" "[Client $rank] connecting to localhost:$PORT" "$(client_cmd "$rank")"
-done
-
-# Everything succeeded; don't clean up the session on normal exit / detach.
-trap - ERR
-
-# --- Summary + attach ----------------------------------------------------
-cat <<EOF
-
-tmux session '$SESSION' launched:
-  1 PS pane (left)                on port $PORT   (CPU, no CUDA)
-  $NUM_CLIENTS client pane(s) (right, stacked)    ranks 0..$((NUM_CLIENTS - 1))
-
-config:        $CONFIG_PATH
-cuda:          $CUDA_DEV_RAW   (clients use CUDA_VISIBLE_DEVICES=$CUDA_DEV)
-conda env:     $CONDA_ENV
-visualization: disabled (no --enable_stats_upload)
-
-detach:  Ctrl-b d
-kill:    tmux kill-session -t $SESSION
-EOF
-
-tmux attach -t "$SESSION"
+# --- Launch: the Makefile's tmux demo with this script's values ----------
+# PS on the CPU (sync every 30 s), NUM_CLIENTS LLaMA clients under torchrun on card CUDA_DEV, no telemetry,
+# no --save_on_sync; layout and pane commands: `make test_local_pipeline_begin` (Makefile).
+exec make -C "$PROJECT_ROOT" test_local_pipeline_begin \
+    TEST_TMUX_SESSION="$SESSION" SITE_CONDA_ENV="$CONDA_ENV" SITE_CUDA_ID="$CUDA_DEV" PPORT="$PORT" \
+    DEMO_CONFIG="$CONFIG_PATH" DEMO_CLIENTS="$NUM_CLIENTS" DEMO_PS_SYNC=30 DEMO_CLIENT_ARGS= \
+    GDLT_INFLUX_URL= GDLT_RUN_NAME=

@@ -1,5 +1,5 @@
 # Finetuning smoke configuration: the baby GPT of shakespear_char.yaml with an adapter
-# (scripts/finetune/train-ravan.sh, quick_3epoch_test.sh). The adapter comes from `adaptation`
+# (scripts/finetune/train-ravan.sh). The adapter comes from `adaptation`
 # (the scripts override it per run with scripts/finetune/make_config.py).
 task_type: finetune
 finetune_task: text_generation

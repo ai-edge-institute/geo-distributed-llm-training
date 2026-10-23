@@ -118,9 +118,10 @@ Only one rank per client has been run (nproc 1).
 
 ## Scripts
 
-`scripts/finetune/`: `run_worker<N>.sh` (QA client N), `quick_test.sh`, `compare_qna_methods.sh` (LoRA vs RAVAN on
-SQuAD), `train-ravan.sh` / `quick_3epoch_test.sh` (RAVAN on the baby GPT, `client/config/finetune_shakespeare_char.yaml`),
-`sites/` (the four-site hybrid-LoRA demo, `.env.example`). Per-run settings that the old client read from the
+`scripts/finetune/`: `run_worker.sh <rank> <ps_port> [num_workers] [config]` (one QA client), `quick_test.sh`,
+`compare_qna_methods.sh` (LoRA vs RAVAN on SQuAD), `train-ravan.sh` (RAVAN on the baby GPT,
+`client/config/finetune_shakespeare_char.yaml`), `sites/` (the four-site hybrid-LoRA demo, `.env.example`;
+`sites/test_local.sh` runs it on one machine through `make test_local_pipeline_begin`). Per-run settings that the old client read from the
 environment (`ADAPTATION_METHOD`, `NUM_EPOCHS`, `ALWAYS_SAVE_CHECKPOINT`, `RUN_TAG`) are now YAML keys written by
 `scripts/finetune/make_config.py` and `--run_name`.
 

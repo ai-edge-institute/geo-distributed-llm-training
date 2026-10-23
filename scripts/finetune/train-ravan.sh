@@ -119,7 +119,6 @@ echo "Log file: $logfile"
 if timeout "$timeout_sec" python -u -m client.main \
     --config "$CONFIG_FILE" \
     --runs_root "$results_dir/runs" \
-  --runs_root "$results_dir/runs" \
     --rpc_master_addr "$RPC_MASTER_ADDR" \
     --rpc_master_port "$RPC_MASTER_PORT" \
     --rpc_num_workers "$RPC_NUM_WORKERS" \

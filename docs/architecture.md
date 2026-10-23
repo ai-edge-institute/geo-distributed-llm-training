@@ -174,8 +174,8 @@ shared/
   grpc_parameter_server/  .proto and generated stubs
 scripts/
   pretrain/ (sites/), ps/, finetune/ (sites/, tools/), sample/   launchers
-  dev/equiv/              equivalence harness; dev/smoke_pretrain.sh, dev/compression_selftest.py
-  ci/                     repo_hygiene.sh, test_ps{0,1}.sh / test_client{0,1}.sh
+  dev/equiv/              equivalence harness; dev/smoke_pretrain.sh (tmux demo, via the Makefile), dev/compression_selftest.py
+  ci/                     the CI checks: check_scripts.sh, repo_hygiene.sh, proto_stubs.sh, q1c_cpu.sh
 docs/                     architecture.md, finetuning.md, validation.md, colosseum.md
 runs/<run_name>/          client outputs: logs/, ckpt/rank<N>/, artifacts/rank<N>/ (git-ignored)
 runs_ps/<port>/           parameter-server log (git-ignored)
