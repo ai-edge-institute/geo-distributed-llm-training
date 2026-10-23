@@ -13,7 +13,7 @@ CONFIG_FILE="client/config/finetune_shakespeare_char.yaml"   # adaptation: ravan
 
 epochs=3
 timeout_sec=1800
-sync_interval=20
+sync_seconds=20
 
 timestamp=$(date +%Y%m%d_%H%M%S)
 results_dir="results/ravan_3epoch_${timestamp}"
@@ -26,7 +26,7 @@ start_ps(){
   python -m server.parameter_server --task_type finetune --adaptation ravan \
     --rpc_master_port "$RPC_MASTER_PORT" \
     --rpc_num_workers "$RPC_NUM_WORKERS" \
-    --sync_interval "$sync_interval" \
+    --sync_seconds "$sync_seconds" \
     --log_folder "$ps_logs_dir" \
     >"$ps_logs_dir/ps.out" 2>&1 &
   PS_PID=$!
@@ -76,7 +76,7 @@ CONFIG_FILE="client/config/finetune_shakespeare_char.yaml"   # adaptation: ravan
 
 epochs=3
 timeout_sec=1800
-sync_interval=20
+sync_seconds=20
 
 timestamp=$(date +%Y%m%d_%H%M%S)
 results_dir="results/ravan_3epoch_${timestamp}"
@@ -89,7 +89,7 @@ start_ps(){
   python -m server.parameter_server --task_type finetune --adaptation ravan \
     --rpc_master_port "$RPC_MASTER_PORT" \
     --rpc_num_workers "$RPC_NUM_WORKERS" \
-    --sync_interval "$sync_interval" \
+    --sync_seconds "$sync_seconds" \
     --log_folder "$ps_logs_dir" \
     >"$ps_logs_dir/ps.out" 2>&1 &
   PS_PID=$!

@@ -24,13 +24,13 @@ python client/data/shakespeare_char/prepare.py   # client/data/shakespeare_char/
 
 # parameter server (CPU)
 CUDA_VISIBLE_DEVICES= python -m server.parameter_server --task_type finetune --adaptation lora \
-    --rpc_master_port 4242 --rpc_num_workers 2 --sync_interval 60 --sync_mode sync
+    --rpc_master_port 4242 --rpc_num_workers 2 --sync_seconds 60 --sync_mode sync
 
 # clients (one per site / card)
 for r in 0 1; do
   CUDA_VISIBLE_DEVICES=$r python -m client.main --config client/config/question_answering.yaml \
       --rpc_master_addr localhost --rpc_master_port 4242 --rpc_num_workers 2 --rpc_worker_rank $r \
-      --sync_mode sync --sync_interval 100 --save_on_sync &
+      --sync_mode sync --sync_steps 100 --save_on_sync &
 done
 ```
 
@@ -75,7 +75,7 @@ The data are split across the RPC workers (`--rpc_worker_rank` of `--rpc_num_wor
   (default): the clients ask the PS every big step; it triggers a sync every `--sync_seconds` seconds (the
   paper's interval T; with two or more clients the first one to ask gets the trigger).
 - `--sync_steps` (client) and `--sync_seconds` (PS) were both called `--sync_interval`; the old name still works
-  on both sides, and the commands above use it.
+  on both sides.
 - The multi-PS flags (`--num_ps`, ...) are refused with `--task_type finetune`.
 
 ## What is synchronised

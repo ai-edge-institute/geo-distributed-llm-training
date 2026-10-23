@@ -44,7 +44,7 @@ fi
 
 # pane 0: the parameter server (CPU)
 tmux new-session -d -s "$SESSION_NAME" \
-  "bash -c 'cd $ROOT && export $INFLUX_ENV && PYTHONPATH=$ROOT CUDA_VISIBLE_DEVICES= $PY -m server.parameter_server --task_type finetune --adaptation $ADAPTATION_METHOD --rpc_master_port $PS_PORT --rpc_num_workers $NUM_WORKERS --sync_interval $SYNC_INTERVAL $PS_STATS; read -p \"PS exited, press Enter\"'"
+  "bash -c 'cd $ROOT && export $INFLUX_ENV && PYTHONPATH=$ROOT CUDA_VISIBLE_DEVICES= $PY -m server.parameter_server --task_type finetune --adaptation $ADAPTATION_METHOD --rpc_master_port $PS_PORT --rpc_num_workers $NUM_WORKERS --sync_seconds $SYNC_INTERVAL $PS_STATS; read -p \"PS exited, press Enter\"'"
 sleep 3
 
 # panes 1..N: the workers

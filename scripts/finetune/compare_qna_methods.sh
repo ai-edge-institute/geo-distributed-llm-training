@@ -30,7 +30,7 @@ echo "🔧 FORCED: Using 2 workers for federated simulation (sequential executio
 echo "⚠️  Note: Both workers will use GPU 0 but run sequentially to avoid conflicts"
 
 NUM_EPOCHS=3   # Keep short for comparison
-SYNC_INTERVAL=60
+SYNC_SECONDS=60
 
 # Mark packages
 [[ -f client/__init__.py ]] || touch client/__init__.py
@@ -44,7 +44,7 @@ mkdir -p "$BASE_RESULTS"
 echo "=== Live Progress Federated RAVAN vs LoRA Comparison ==="
 echo "Workers: $NUM_WORKERS"
 echo "Epochs: $NUM_EPOCHS"
-echo "Sync interval: ${SYNC_INTERVAL}s"
+echo "Sync interval: ${SYNC_SECONDS}s"
 echo "Results dir: $BASE_RESULTS"
 echo "🔴 LIVE PROGRESS MODE - You'll see training steps in real-time!"
 echo ""
@@ -132,13 +132,13 @@ start_parameter_server() {
   echo "Starting parameter server with config:"
   echo "  Port: 4242"
   echo "  Workers: $NUM_WORKERS"
-  echo "  Sync interval: ${SYNC_INTERVAL}s"
+  echo "  Sync interval: ${SYNC_SECONDS}s"
   echo "  Log dir: $ps_logs_dir"
   
   python -m server.parameter_server --task_type finetune --adaptation "$method" \
     --rpc_master_port 4242 \
     --rpc_num_workers "$NUM_WORKERS" \
-    --sync_interval "$SYNC_INTERVAL" \
+    --sync_seconds "$SYNC_SECONDS" \
     --log_folder "$ps_logs_dir" \
     >"$ps_logs_dir/ps.out" 2>"$ps_logs_dir/ps.err" &
   PS_PID=$!

@@ -20,7 +20,7 @@ export PYTHONPATH="$PWD:${PYTHONPATH:-}"
 
 NUM_WORKERS=1  # Single worker for single GPU
 NUM_EPOCHS=3
-SYNC_INTERVAL=60
+SYNC_SECONDS=60
 
 CONFIG_FILE="client/config/question_answering.yaml"
 TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
@@ -96,7 +96,7 @@ run_single_gpu_training_with_progress() {
   python -m server.parameter_server --task_type finetune --adaptation "$method" \
     --rpc_master_port 4642 \
     --rpc_num_workers "$NUM_WORKERS" \
-    --sync_interval "$SYNC_INTERVAL" \
+    --sync_seconds "$SYNC_SECONDS" \
     --log_folder "$ps_logs_dir" \
     >"$ps_logs_dir/ps.out" 2>"$ps_logs_dir/ps.err" &
   PS_PID=$!

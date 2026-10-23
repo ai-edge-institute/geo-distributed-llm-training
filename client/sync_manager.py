@@ -3,7 +3,7 @@
 Extracted from ``client/train.py`` (issue #6, T1.2) without behaviour changes:
 
 * the sync decision: ``async`` asks the parameter server (``CheckSyncStatus``) on the master process and
-  broadcasts the answer to the other FSDP ranks; ``sync`` counts big steps (``--sync_interval``) and
+  broadcasts the answer to the other FSDP ranks; ``sync`` counts big steps (``--sync_steps``) and
   all-reduces the readiness with ``MIN`` across the FSDP ranks;
 * the round trip: build the payload (``task.sync_payload``), send it, receive the updated parameters,
   apply them to the local model and to ``global_sync_model`` (``task.apply_sync``), timing and telemetry
@@ -43,7 +43,7 @@ class SyncManager:
         parameter_client,
         task,
         sync_mode,
-        sync_interval,
+        sync_steps,
         *,
         dist_training,
         master_process,
@@ -56,7 +56,7 @@ class SyncManager:
         self.parameter_client = parameter_client
         self.task = task
         self.sync_mode = sync_mode
-        self.sync_interval = sync_interval
+        self.sync_steps = sync_steps  # big steps between two syncs in sync mode (--sync_steps)
         self.dist_training = dist_training
         self.master_process = master_process
         self.device = device
@@ -84,7 +84,7 @@ class SyncManager:
                 dist.broadcast(sync_tensor, src=0)
                 should_sync = sync_tensor.item()
         elif self.sync_mode == "sync":
-            local_ready = (self.big_steps_since_last_sync >= self.sync_interval)
+            local_ready = (self.big_steps_since_last_sync >= self.sync_steps)
             if self.dist_training:
                 ready_tensor = torch.tensor([int(local_ready)], dtype=torch.int, device=self.device)
                 dist.all_reduce(ready_tensor, op=dist.ReduceOp.MIN)
