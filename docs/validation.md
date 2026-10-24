@@ -521,6 +521,9 @@ before every launch. Candidates `validation/p7/e/cand/<run>`, comparator tables 
 - E4s: first golden for `data_shard: client` (P7.2) at E4 scale; a same-seed repeat reproduces it 40/40.
 - E6 and E8aT: telemetry contract v2.1 (P7.3) exercised at E scale on pretraining (3 sites) and LoRA QA finetuning
   (2 sites); the upload changes no training number.
+- E6: a same-seed repeat (2026-10-24, `--ref 3cbc761`, cards 1,2,3, run tag `p7_e6_pretrain_3site_r2_20261024`,
+  `validation/p7/pre/main/cand/E6-r2`) reproduces the `p7-done-3cbc761/E6` golden 40/40 under `fedavg`
+  (`validation/p7/pre/main/cmp/cmp_E6-r2_vs_golden.md`; `checks.py telemetry` 22282 points, 27 types, same writers).
 
 Golden directory: `validation/golden/p7-done-3cbc761/{E4s,E6}` (README there). Compare later E4s runs with
 `--profile fedavg` (the scenario-check row compares the `data_shard` check) and E6 runs with `--profile fedavg` and
