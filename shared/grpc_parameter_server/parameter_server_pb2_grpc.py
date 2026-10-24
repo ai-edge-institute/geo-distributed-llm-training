@@ -190,7 +190,7 @@ class ParameterServerServicer(object):
         raise NotImplementedError('Method not implemented!')
 
     def ReceiveRavanState(self, request_iterator, context):
-        """Finetuning (RAVAN): state-based synchronisation, served by server/ravan_ps.py
+        """Finetuning (RAVAN): state-based synchronisation, served by server/parameter_server.py (--task_type finetune)
         Step 4, upload half, for RAVAN (reparametrisation phi = {H_i}): the client sends the products s_i * R_i.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
