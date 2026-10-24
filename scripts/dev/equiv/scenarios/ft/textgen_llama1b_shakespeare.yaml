@@ -33,4 +33,3 @@ backend: nccl
 sharding_strategy: full_shard
 always_save_checkpoint: false
 max_checkpoints: 1
-wandb_log: false
