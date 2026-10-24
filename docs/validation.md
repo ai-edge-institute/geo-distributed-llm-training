@@ -529,6 +529,41 @@ Golden directory: `validation/golden/p7-done-3cbc761/{E4s,E6}` (README there). C
 `--profile fedavg` (the scenario-check row compares the `data_shard` check) and E6 runs with `--profile fedavg` and
 `checks.py telemetry` (the scenario-check row compares per-writer point counts, `gpu_util` excluded).
 
+## Post-merge gates at c9cbbbf (2026-10-24)
+
+#51 (E-tier record), #50 (P7.11) and #49 (P7.12) were validated separately on their branches and landed on `main` as
+rebases; `main` @ `c9cbbbf` is their union, so both tiers were run again on it: harness of the same sha, `--ref c9cbbbf`,
+seed 4096, every run through `bin/heavy`, one `bin/gpu_idle` window per driver plus nvidia-smi and a torch CUDA probe per
+card before every launch. Drivers `validation/p7/post/bin/{gate.sh,ewave.sh,e1_rerun.sh,e5_rerun.sh}`; candidates and
+tables under `validation/p7/post/` (Q tier `cand,cmp/main-c9cbbbf/`, E tier `main/{cand,cmp}/`).
+
+Q tier (06:44-07:16 UTC, card 2, one run after the other): Q1 16/16 (`cpu`); Q2 28/28, Q3 28/28, Q4 34/34, Q8 27/27,
+Q8b 20/20, Q9 24/24, Q10 20/20 (`gpu`, `golden/refactor-merged`, `--declared-new '^ckpt[.]pt$'`); Q5 29/29 and Q6 28/28
+(`golden/p7-3-da189e4`); Q11 21/21 (`golden/p7-1-5c68548`); Q12 30/30 (`golden/p7-2-ed0dda8`); the Q13, X1 and X2 checks
+pass; L1 exits 0. Bit-exact wherever the profile demands it.
+
+E tier (07:43-09:30 UTC; goldens `golden/refactor-merged/<ID>`, `--declared-new '^ckpt[.]pt$'`; duration = run.sh wall):
+
+| Run | Profile | Cards | Duration s | Comparator | Scenario check | Result |
+|---|---|---|---|---|---|---|
+| E8a | gpu | 1,2 | 163 | 27/27, max \|Δ\| 0 | 2 syncs per client | pass |
+| E8b | gpu | 1,2 | 293 | 27/27, max \|Δ\| 0 | 2 syncs per client | pass |
+| X3 | gpu | 1,2 | 243 | 33/33, max \|Δ\| 0 | victim restored, restored model == PS model | pass |
+| E4 | fedavg | 1,2,3 | 434 | 37/37 (step loss max \|Δ\| 0.0937, state 1.14e-03) | - | pass |
+| E1 | fsdp | 1,2; rerun 2,3 | 113; 133 | first run 10/14: client0 died at step 99 with a CUDA error when another user's job started on card 1 mid-run (steps 0-98 identical to the golden); rerun 14/14 (step loss max \|Δ\| 0, state 1.2e-06) | - | pass (rerun) |
+| E3 | fsdp | 2,3 | 262 | 28/28 (step loss max \|Δ\| 0, state 1.06e-05) | 2 PSs x 3 all-reduce rounds, client models equal | pass |
+| E5 | fsdp | 2,3; repeat 2,3 | 193; 193 | first run 18/19: one step-loss point of the restored incarnation (step 123) 9.1406 vs 9.0469, the other 287 points and the final loss identical; same-seed repeat 19/19 (step loss max \|Δ\| 0, state 1.41e-05) | victim restored, restored model == PS model (both runs) | pass (repeat) |
+| E7 | fsdp | 2,3 | 133 | 14/14 (step loss max \|Δ\| 0, state 1.57e-06) | - | pass |
+| E8c | gpu | 2,3 | 274 | 27/27, max \|Δ\| 0 | 2 syncs per client | pass |
+| E9a | gpu | 2,3 | 310 | 20/20, max \|Δ\| 0 | 2 syncs per client | pass |
+| E9b | gpu | 2,3 | 348 | 20/20, max \|Δ\| 0 | 2 syncs per client | pass |
+| E2 | fsdp | 2,3 | 274 | 13/13 (step loss max \|Δ\| 0.0006) | - | pass |
+| X4 | smoke | 2,3 | 293 | check only | 2 PSs x 2 all-reduce rounds, every client 2 syncs | pass |
+
+The finetuning path (E8*, E9*, X3) is bit-exact against the goldens; the pretraining rows are within the fsdp and fedavg
+tolerances with the magnitudes seen on the branches. The E1 failure was interference, not a code difference. The E5 point
+is a one-off (the repeat on the same cards reproduces the golden exactly) and is recorded so that a recurrence is noticed.
+
 ## Seed overlay and nondeterminism
 
 `baseline-harness` adds to `client/train.py` of `pre-refactor-main`: when `GDLT_SEED` is set it replaces
