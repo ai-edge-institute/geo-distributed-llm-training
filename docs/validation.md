@@ -484,8 +484,9 @@ Telemetry on (contract v2, `docs/telemetry.md`):
 | E8cT = E8c + telemetry (`p5_e8c_hybrid_qa_2site_20261009`) | `golden/refactor-phase2-af3367d/E8c`, gpu | 25/25 rows, max \|Δ\| 0 | pass: 5115 points, 33 types incl. the hybrid LoRA types |
 | E8bT = E8b + telemetry (`p5_e8b_ravan_qa_2site_20261010`, rerun 2026-10-10 after the driver incident; ref e55dd34, cards 0,1) | `golden/refactor-phase2-af3367d/E8b`, gpu | 25/25 rows, max \|Δ\| 0; check row differs by design | pass: 5265 points, 29 types; the RAVAN PS (`ReceiveRavanState`/`SendRavanUpdate`) wrote `aggregated_workers`, `bytes_in`, `bytes_out`, `round`, `allreduce_ms` |
 
-Dashboard checks of the four runs (`make check PROJECT=backbone`, demo and ops): all queries return data (demo 26/26 each; ops 38/38, 41/41, 45/45, 45/45). E8aT, E7T and E8cT are scenario files outside the repository (`validation/p5/code/scenarios/`, run with
-`--scenario-dir`; they source E8a/E7/E8c and `_telemetry.sh`). Dashboard checks (`make check PROJECT=backbone`) and
+Dashboard checks of the four runs (`make check PROJECT=backbone`, demo and ops): all queries return data (demo 26/26 each; ops 38/38, 41/41, 45/45, 45/45). E8aT, E7T and E8cT were scenario files outside the repository at the time (`validation/p5/code/scenarios/`, run
+with `--scenario-dir`; they source E8a/E7/E8c and `_telemetry.sh`); since P7.13 all four telemetry variants live in
+`scripts/dev/equiv/scenarios/` (see "Telemetry scenarios at 2b14adf"). Dashboard checks (`make check PROJECT=backbone`) and
 screenshots: `validation/p5/code/REPORT.md`.
 
 ### P6 release gate (2026-10-10): `main` @ `0289e8f` (tag `phase5-done`)
@@ -565,6 +566,29 @@ E tier (07:43-09:30 UTC; goldens `golden/refactor-merged/<ID>`, `--declared-new 
 The finetuning path (E8*, E9*, X3) is bit-exact against the goldens; the pretraining rows are within the fsdp and fedavg
 tolerances with the magnitudes seen on the branches. The E1 failure was interference, not a code difference. The E5 point
 is a one-off (the repeat on the same cards reproduces the golden exactly) and is recorded so that a recurrence is noticed.
+
+## Telemetry scenarios at 2b14adf (2026-10-25)
+Q tier at `34a3f81` (2026-10-25 04:50-05:22 UTC, card 0, driver `validation/p7/post/bin/gate.sh`): X2 Q1 Q2 Q3 Q4
+Q5 Q6 Q8 Q8b Q9 Q10 Q11 Q12 Q13 X1 L1 all exit 0; every comparison bit-exact against the golden each scenario was
+recorded with (Q1 16/16, Q2 28/28, Q3 28/28, Q4 34/34, Q5 29/29, Q6 28/28, Q8 27/27, Q8b 20/20, Q9 24/24,
+Q10 20/20, Q11 21/21, Q12 30/30), the same counts as at c9cbbbf; Q13, X1, X2 and L1 checks pass. Tables under
+`validation/p7/post/cmp/main-34a3f81/`.
+
+The telemetry variants E7T, E8aT, E8bT and E8cT (`scripts/dev/equiv/scenarios/`, moved from
+`validation/p5/code/scenarios/`) run from the repository at `2b14adf` (the commit that added them; this record is the
+commit after it, docs only): `--ref 2b14adf`, harness of the same sha, seed 4096, run through `bin/heavy`, E tier
+`state_stats.json` only, default scratch bucket `gdlt_refactor_test`. Cards from `bin/gpu_idle 2` (10 polls) before each
+run, then nvidia-smi and a torch CUDA probe per card under `validation/locks/card.lock` right before the launch (driver
+`validation/p7/13/bin/tel.sh`). Compared with `golden/refactor-merged/<base>`, `--scenario-alias <ID>=<base>
+--declared-new '^ckpt[.]pt$'`; candidates `validation/p7/13/cand/<ID>`, tables `validation/p7/13/cmp/cmp_<ID>.md`.
+Duration: run.sh wall. All runs exit 0; every training row of every comparison passes.
+
+| Run | Profile | Golden + alias | Cards | Duration s | Comparator | Telemetry check (`checks.py telemetry`) | Result |
+|---|---|---|---|---|---|---|---|
+| E7T | fsdp | `refactor-merged/E7`, `E7T=E7` | 0,1 | 134 | 15/15 (step loss max \|Δ\| 0, state 1.69e-05) | pass: 2100 points, 33 types, writers client:0 and ps:ps | pass |
+| E8aT | gpu | `refactor-merged/E8a`, `E8aT=E8a` | 0,1 | 163 | 26/27: every training row max \|Δ\| 0, the scenario-check row differs by design (golden: sync check) | pass: 4228 points, 29 types incl. `eval_f1`, `eval_em` | pass |
+| E8bT | gpu | `refactor-merged/E8b`, `E8bT=E8b` | 0,1 | 286 | 26/27: every training row max \|Δ\| 0, the scenario-check row differs by design (golden: sync/RAVAN check) | pass: 4399 points, 29 types | pass |
+| E8cT | gpu | `refactor-merged/E8c`, `E8cT=E8c` | 0,1 | 263 | 26/27: every training row max \|Δ\| 0, the scenario-check row differs by design (golden: sync check) | pass: 4254 points, 33 types incl. the hybrid LoRA types | pass |
 
 ## Seed overlay and nondeterminism
 
