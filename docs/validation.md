@@ -193,12 +193,14 @@ E-tier state is compared through `state_stats.json`, not element-wise, and the l
 | E5 | E1 topology with a kill and restore after round 1, 3 rounds | 2 | fsdp |
 | E6 | E4 + upload (clients and PS, contract v2) to the local stack (compare with E4 runs: `--scenario-alias E6=E4`); `GDLT_INFLUX_BUCKET=gdlt_backbone GDLT_RUN_TAG=<tag> GDLT_SITES="osu utaustin umich"` makes it a dashboard run | 3 | fedavg |
 | E7 | E1 topology with `--payload_compression quant --quantization_mode minmax_uint16` on client and PS; golden from `golden-commopt` (flag style picked from the ref) | 2 | fsdp |
+| E7T | telemetry variant of E7: E7 + `--enable_stats_upload` on client and PS (contract v2.1, `scenarios/_telemetry.sh`); compare with E7 goldens (`--scenario-alias E7T=E7`); check: `checks.py telemetry` with the client compression types and PS `comp_ratio` | 2 | fsdp |
 | L1 | smoke test (check only, no golden): Llama-3.2-1B from scratch, 1 PS + 1 client without torchrun, 8 iterations, 2 syncs, no checkpoints | 1 | - |
 | Q8 | P3 finetuning: LoRA, GPT2ForQuestionAnswering, SQuAD subset 2000/400, 1 PS + 2 clients on one card, 10 big steps x 2 rounds, eval every 10 (`_p3_ft.sh`) | 1 | gpu |
 | Q8b | P3: LoRA text generation, GPT-2 124M (HF weights), shakespeare_char, 10 x 2 | 1 | gpu |
 | Q9 | P3: RAVAN text generation (4 heads), 25 x 4; check: PS RAVAN aggregations | 1 | gpu |
 | Q10 | P3: hybrid LoRA text generation (`lora_phase_iters 5`), 10 x 2; check: LoRA / LLM phase lines | 1 | gpu |
 | E8a/E8b/E8c | P3 gate: LoRA / RAVAN (torchrun nproc 1, FSDP + PEFT) / hybrid LoRA (single process), GPT2ForQuestionAnswering on the full SQuAD v1.1, 1 PS + 2 clients (one card each), equivalent batch 32, 25 big steps x 2 rounds (`_p3_e8.sh`) | 2 | gpu |
+| E8aT/E8bT/E8cT | telemetry variants of E8a/E8b/E8c: the base scenario + `--enable_stats_upload` on clients and PS (contract v2.1, `scenarios/_telemetry.sh`); compare with the base goldens (`--scenario-alias E8aT=E8a` etc.); check: `checks.py telemetry` with `eval_f1`, `eval_em` (E8cT also the hybrid LoRA types) | 2 | gpu |
 | E9a/E9b | P3 gate: Llama-3.2-1B-Instruct weights (`hf_model_id`), LoRA (torchrun nproc 1) / RAVAN (single process), text generation on tiny-shakespeare with Llama tokens, 1 PS + 2 clients (one card each), 12 big steps x 2 rounds (`_p3_e9.sh`) | 2 | gpu |
 | X1 | P4 negative test (check only): the Q8 LoRA client and the finetuning PS with `--payload_compression quant` must be refused (client `ValueError`, PS argparse exit 2); a finetuning PS without the flag listens as positive control (`_x_neg.sh`) | 1 | - (check) |
 | X2 | P4 negative test (check only): finetuning PS command lines with multi-PS flags (`--ps_rank/--num_ps/--ps_sync_interval/--dist_master_*`, for lora, ravan, hybrid_lora) must be refused (exit 2) | 0 | - (check) |
