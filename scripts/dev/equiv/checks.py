@@ -22,14 +22,17 @@
                                          incarnation 0; its first step is k and its steps run on from k without
                                          gaps; no evaluation at k; its syncs (N, default 2) stay on the sync
                                          schedule of incarnation 0; no sync checkpoint of the initial model
-  resume_equiv <run> --from-iter K [--client R] [--rel X] [--abs Y] [--log TEXT]
+  resume_equiv <run> --from-iter K [--client R] [--rel X] [--abs Y] [--log TEXT] [--state-exact]
                                          a resumed run matches the uninterrupted one (E10, Q14, issue #56):
                                          incarnation 0 of client R ran uninterrupted; incarnation 1 resumed from
-                                         its checkpoint of iteration K (copied as ckpt.pt) and logged "Resumed
-                                         from <ckpt.pt>: iteration K"; its steps run on from K without gaps and
-                                         every step loss, eval loss and sync iteration of incarnation 1 equals
-                                         incarnation 0's at the same iteration within |d| <= max(Y, X*|a|)
-                                         (default exact); TEXT (optional) is in incarnation 1's log; both exited 0
+                                         its checkpoint (copied as ckpt.pt) and logged "Resumed from <ckpt.pt>:
+                                         iteration K"; its steps run on from K (or from the start of K's gradient-
+                                         accumulation cycle when it logged a restart) without gaps and every step
+                                         loss, eval loss and sync iteration of incarnation 1 equals incarnation 0's
+                                         at the same iteration within |d| <= max(Y, X*|a|) (default exact); TEXT
+                                         (optional) is in incarnation 1's log; both exited 0; --state-exact: every
+                                         checkpoint both wrote at the same iteration holds equal model and optimizer
+                                         tensors (state_stats.json)
   round_timeout <run> --rounds N0,N1,...
                                          PS --round_timeout (Q13, issue #40; check only): the PS log of ps0 has
                                          at least one "Round r: aggregated k/n workers after timeout" with
@@ -270,6 +273,7 @@ def recovery(run, argv):
 
 
 RE_RESUMED = re.compile(r"Resumed from (\S+): iteration (\d+), best_val_loss (\S+)")
+RE_RESTART = re.compile(r"training restarts at iteration (\d+)")   # a resume inside a gradient-accumulation cycle
 RE_REGULAR_CKPT = re.compile(r"^(?:best-)?(\d+)-(\d+)-[-+]?[\d.]+\.pt$")
 
 
@@ -341,11 +345,15 @@ def resume(run, argv):
             probs.append(f"client{r}-r1: best_val_loss {found.group(3)}, phase A's best eval {min(a_evals):.4f}")
     steps = [e["iter"] for e in b if e["kind"] == "step"]
     vals["phase_b_steps"] = [steps[0], steps[-1], len(steps)] if steps else []
+    restart = _restart_iter(run, r)
+    vals["restart_iter"] = restart
     if not steps:
         probs.append(f"client{r}-r1: no step lines")
     elif k is not None:
-        if steps[0] != k:
-            probs.append(f"client{r}-r1: first step {steps[0]}, expected the resumed iteration {k}")
+        first = restart if restart is not None else k
+        if steps[0] != first:
+            probs.append(f"client{r}-r1: first step {steps[0]}, expected {first} (the resumed iteration {k}"
+                         + (f", restarted at the start of its accumulation cycle {restart})" if restart is not None else ")"))
         if steps != list(range(steps[0], steps[0] + len(steps))):
             probs.append(f"client{r}-r1: steps not contiguous from {steps[0]}")
     b_evals = [e["iter"] for e in b if e["kind"] == "eval"]
@@ -367,10 +375,56 @@ def resume(run, argv):
         probs.append(f"client{r}-r1: wrote a sync checkpoint of the initial model")
     vals["phase_b_ckpts"] = sorted(b_names)
     vals["compare"] = {k2: vals.get(k2) for k2 in ("phase_a_ckpt_iter", "resumed_iter", "resumed_best_val_loss",
-                                                 "phase_b_steps", "phase_b_evals", "syncs")}
+                                                 "restart_iter", "phase_b_steps", "phase_b_evals", "syncs")}
     return write(run, not probs, "; ".join(probs) or
                  f"resumed at iteration {k} from ckpt.pt (= {vals['phase_a_latest']}), first step {steps[0] if steps else None}, "
                  f"syncs {b_sync} on the schedule of phase A {a_sync}", vals)
+
+
+def _restart_iter(run, r):
+    """The iteration a resumed incarnation restarted at inside a gradient-accumulation cycle (None: no restart)."""
+    for name in (f"client{r}-r1.train.log", f"client{r}-r1.log"):
+        p = os.path.join(run, "logs", name)
+        if os.path.exists(p):
+            m = RE_RESTART.search(re.sub(r"\x1b\[[0-9;]*m", "", open(p, errors="replace").read()))
+            if m:
+                return int(m.group(1))
+    return None
+
+
+CKPT_ITER = re.compile(r"^(?:(best)-|)(\d+)-\d+-.*\.pt$|^sync-model_version-\d+-iter-(\d+)-epoch-\d+\.pt$")
+
+
+def _state_exact(run, r, probs, vals):
+    """--state-exact: every checkpoint both incarnations wrote at the same iteration (regular / best by iteration,
+    sync by iteration: the versions differ) holds the same model and optimizer tensors (state_stats.json: shape,
+    sum, abs_sum, max, min equal) and the same iter_num."""
+    sp = os.path.join(run, "state", "state_stats.json")
+    stats = json.load(open(sp)) if os.path.exists(sp) else {}
+    by = {}
+    for key, st in stats.items():
+        lab, _, name = key.partition("/")
+        m = CKPT_ITER.match(name)
+        if lab in (f"client{r}", f"client{r}-r1") and m:
+            kind = "sync" if m.group(3) else "regular"
+            it = int(m.group(3) or m.group(2))
+            by.setdefault((kind, it), {})[lab] = (name, st)
+    compared = []
+    for (kind, it), both in sorted(by.items()):
+        if len(both) != 2:
+            continue
+        (na, a), (nb, b) = both[f"client{r}"], both[f"client{r}-r1"]
+        ta, tb = a.get("tensors", {}), b.get("tensors", {})
+        diff = [k for k in sorted(set(ta) | set(tb)) if ta.get(k) != tb.get(k)]
+        if a.get("scalars", {}).get("iter_num") != b.get("scalars", {}).get("iter_num"):
+            diff.append("iter_num")
+        compared.append(f"{kind} {it}: {len(ta)} tensors")
+        if diff or not ta:
+            probs.append(f"{kind} checkpoint of iteration {it} ({na} vs {nb}): {len(diff)} tensors differ "
+                         f"(first: {diff[:2]})")
+    vals["state_compared"] = compared
+    if not compared:
+        probs.append("--state-exact: no checkpoint written by both incarnations at the same iteration")
 
 
 def resume_equiv(run, argv):
@@ -379,6 +433,7 @@ def resume_equiv(run, argv):
     rel = arg(argv, "--rel", 0.0, float)
     tol_abs = arg(argv, "--abs", 0.0, float)
     want_log = arg(argv, "--log", None)
+    state_exact = "--state-exact" in argv
     clients, _ = trace(run)
     probs, vals = [], {}
     drv = json.load(open(os.path.join(run, "driver.json"))) if os.path.exists(os.path.join(run, "driver.json")) else {}
@@ -415,8 +470,11 @@ def resume_equiv(run, argv):
         probs.append(f"client{r}-r1: no step lines")
     else:
         its = [i for i, _ in b_steps]
-        if k is not None and its[0] != k:
-            probs.append(f"client{r}-r1: first step {its[0]}, expected {k}")
+        restart = _restart_iter(run, r)
+        vals["restart_iter"] = restart
+        first = restart if restart is not None else k
+        if first is not None and its[0] != first:
+            probs.append(f"client{r}-r1: first step {its[0]}, expected {first}")
         if its != list(range(its[0], its[0] + len(its))):
             probs.append(f"client{r}-r1: steps not contiguous from {its[0]}")
         missing = [i for i in its if i not in a_steps]
@@ -443,11 +501,14 @@ def resume_equiv(run, argv):
     off = [i for i in b_sync if i not in a_sync]
     if off or not b_sync:
         probs.append(f"client{r}-r1: syncs {b_sync} not among the uninterrupted run's {a_sync}")
+    if state_exact:
+        _state_exact(run, r, probs, vals)
     vals["compare"] = {k2: vals.get(k2) for k2 in ("resumed_iter", "syncs")}
     return write(run, not probs, "; ".join(probs) or
                  f"resumed at iteration {vals.get('resumed_iter')}: {vals.get('steps_compared')} steps, "
                  f"{len(b_evals)} evals and syncs {b_sync} match the uninterrupted run (max |d| step loss "
-                 f"{vals.get('step_loss_max_abs')})", vals)
+                 f"{vals.get('step_loss_max_abs')})"
+                 + (f"; checkpoints equal: {', '.join(vals.get('state_compared', []))}" if state_exact else ""), vals)
 
 
 SHARD_RE = re.compile(r"data_shard=(\w+) shard (\d+)/(\d+) \((\d+) (windows|examples), "

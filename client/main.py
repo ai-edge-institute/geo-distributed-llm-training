@@ -481,8 +481,27 @@ def main():
             f"Gradient accumulation steps: {config.gradient_accumulation_steps}"
         )
 
-    if args.save_on_sync and master_process and resumed_iter is not None:
-        logger.info("Resumed run: no sync checkpoint of the initial model (the resumed run wrote it)")
+    # A regular checkpoint is written at the top of its iteration. When that iteration is not the first micro-step of a
+    # gradient-accumulation cycle, the gradients of the cycle's earlier micro-steps are not in the checkpoint (the
+    # weights are, unchanged since the cycle began): training restarts at the cycle's first micro-step and accumulates
+    # them again on the same batches. Evaluations and checkpoints up to the resumed iteration are not repeated.
+    no_eval_until = -1
+    if resumed_iter is not None and not resumed_from_sync:
+        no_eval_until = resumed_iter
+        cycle_start = resumed_iter - resumed_iter % config.gradient_accumulation_steps
+        if cycle_start != resumed_iter:
+            iter_num = cycle_start
+            restart_msg = (f"Resumed inside a gradient-accumulation cycle: training restarts at iteration {iter_num} "
+                           f"to accumulate the gradients of iterations {iter_num}-{resumed_iter - 1} again")
+            if master_process:
+                print_color(restart_msg, "yellow")
+            logger.info(restart_msg)
+
+    if args.save_on_sync and resumed_iter is not None:
+        # every rank takes this branch (resumed_iter is set on every rank): under FSDP the version-0 sync checkpoint
+        # below is a collective, which the other ranks must not enter while the master skips it
+        if master_process:
+            logger.info("Resumed run: no sync checkpoint of the initial model (the resumed run wrote it)")
     elif args.save_on_sync:
         # We save the beginning model state before starting training (the optimizer entries: a collective under FSDP)
         optimizer_entries = task.optimizer_checkpoint(model, local_optimizer, sync=True)
@@ -524,7 +543,7 @@ def main():
     # Initialize sync round counter for termination
     sync_round_count = 0
     # resume: replay the data stream up to the restored iteration (same batches, same epoch as without the stop)
-    skip_batches = iter_num
+    skip_batches = start_iter = iter_num
     first_iter = True
     for epoch in range(config.num_epochs):
         # Terminate training if reached maximum sync rounds
@@ -547,7 +566,7 @@ def main():
             if first_iter:
                 first_iter = False
                 if resumed_iter is not None:
-                    logger.info(f"Data stream advanced by {resumed_iter} batches to epoch {epoch} "
+                    logger.info(f"Data stream advanced by {start_iter} batches to epoch {epoch} "
                                 f"({time.time() - t0:.2f} s since the start of the training loop)")
                 very_first_iter_start_time_ms = (time.time() - t0) * 1000
                 print_color(
@@ -579,9 +598,9 @@ def main():
                 fstats.lr_curr = lr
 
             # evaluate the loss on train/val sets and write checkpoints
-            # (not at the iteration resumed from a regular checkpoint: the resumed run evaluated it and wrote the
+            # (not up to the iteration resumed from a regular checkpoint: the resumed run evaluated it and wrote the
             # checkpoint there)
-            if (iter_num + 1) % config.eval_interval == 0 and (iter_num != resumed_iter or resumed_from_sync):
+            if (iter_num + 1) % config.eval_interval == 0 and iter_num > no_eval_until:
                 eval_results = task.evaluate(model, val_loader, config)
                 val_loss = eval_results["val_loss"]
                 if master_process:

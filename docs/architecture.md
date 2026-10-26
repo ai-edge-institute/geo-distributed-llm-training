@@ -332,7 +332,9 @@ runs_ps/<port>/           parameter-server log (git-ignored)
   parameter server `check_resume` (`client/utils/startup.py`) refuses a checkpoint written with another dataset,
   `data_shard`, training shard or torchrun world size, and one whose optimizer form does not fit (a `local` state
   under torchrun, an older torchrun checkpoint that holds FSDP rank 0's shard only, a `fsdp_full` state without
-  torchrun). `main.py` then continues with iteration `resume_iter`: best validation loss, the optimizer state
+  torchrun). `main.py` then continues with iteration `resume_iter` (a regular checkpoint written inside a
+  gradient-accumulation cycle: with the cycle's first micro-step, so that its accumulated gradients are computed
+  again): best validation loss, the optimizer state
   (`task.restore_optimizer`: under torchrun every rank takes its shard of the full state with
   `FSDP.optim_state_dict_to_load`; hybrid LoRA both optimizers and its phase), LR schedule, data position (the first
   `resume_iter` batches are skipped) and the step-based sync schedule follow; the evaluation of a regular
