@@ -1,0 +1,78 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite the position paper below."
+title: "Geo-distributed LLM training (GDLT)"
+type: software
+repository-code: "https://github.com/ai-edge-institute/geo-distributed-llm-training"
+authors:
+  - name: "AI-EDGE Institute"
+preferred-citation:
+  type: article
+  title: "Democratizing LLM Training with the Edge: Challenges, Systems, and the Road Ahead"
+  journal: "arXiv preprint"
+  year: 2026
+  month: 10
+  url: "https://arxiv.org/abs/2610.32215"
+  identifiers:
+    - type: other
+      value: "arXiv:2610.32215"
+  authors:
+    - family-names: Luo
+      given-names: Ziyue
+    - family-names: Cai
+      given-names: Jiaxuan
+    - family-names: LeDenmat
+      given-names: Cedric
+    - family-names: Nair
+      given-names: Srijith
+    - family-names: Nourzad
+      given-names: Fatemeh
+    - family-names: Krishnan
+      given-names: Rohith
+    - family-names: Wu
+      given-names: Qinhang
+    - family-names: Zhang
+      given-names: Jifan
+    - family-names: Lee
+      given-names: Sungjae
+    - family-names: Li
+      given-names: Zhe
+    - family-names: Qiu
+      given-names: Peiwen
+    - family-names: Shah
+      given-names: Siddharth
+    - family-names: Sharma
+      given-names: Rishabh
+    - family-names: Srinivasan
+      given-names: Sundararajan
+    - family-names: Xia
+      given-names: Yinglun
+    - family-names: Zheng
+      given-names: Xue
+    - family-names: Liu
+      given-names: Zidong
+    - family-names: Ying
+      given-names: Bicheng
+    - family-names: Chowdhury
+      given-names: Kaushik
+    - family-names: Joshi
+      given-names: Gauri
+    - family-names: Liang
+      given-names: Yingbin
+    - family-names: Nowak
+      given-names: Robert
+    - family-names: Parthasarathy
+      given-names: Srinivasan
+    - family-names: Prakash
+      given-names: Saurav
+    - family-names: Ravindran
+      given-names: Balaraman
+    - family-names: Shakkottai
+      given-names: Sanjay
+    - family-names: Shroff
+      given-names: Ness B.
+    - family-names: Yang
+      given-names: Haibo
+    - family-names: Yener
+      given-names: Aylin
+    - family-names: Liu
+      given-names: Jia

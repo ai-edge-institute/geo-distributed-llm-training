@@ -13,6 +13,8 @@
 #   See the License for the specific language governing permissions and
 #   limitations under the License.
 #==================================================================================
+# The header above is the attribution of the Colosseum container definition this file started from; the licence
+# text is in third_party/colosseum/LICENSE (third_party/README.md).
 
 # Ubuntu 22.04 brings Python 3.10, the version the code needs (client/main.py uses `X | None` annotations) and
 # every validation run used; the CUDA 12.4 runtime matches the CUDA build of torch 2.5.1 installed below.
@@ -58,9 +60,8 @@ ENV PYTHONUNBUFFERED=1
 # Create and set the working directory inside the container
 WORKDIR /app
 
-# Copy the requirements.txt file into the container at /app
-# Ensure you have a requirements.txt file with your dependencies listed
-COPY ./client/requirements.txt /app/
+# The pinned requirements of the repository (requirements.txt; torch 2.5.1 is already installed above)
+COPY ./requirements.txt /app/
 
 # Install dependencies from requirements.txt
 RUN pip3 install --no-cache-dir -r requirements.txt

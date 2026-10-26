@@ -22,11 +22,13 @@ ENV PYTHONUNBUFFERED=1
 # Create and set the working directory inside the container
 WORKDIR /app
 
-# Copy the requirements.txt file into the container at /app
-COPY ./server/requirements.txt /app/
+# The pinned requirements of the repository (requirements.txt), with the CPU build of torch 2.5.1 installed first
+# (the parameter server needs no GPU)
+COPY ./requirements.txt /app/
 
 # Install Python dependencies
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu \
+    && pip install --no-cache-dir -r requirements.txt
 
 # Copy the project into the working directory, keeping the repository layout
 COPY ./server /app/server
