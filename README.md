@@ -1,362 +1,227 @@
 # Geo-distributed LLM training (GDLT)
 
-A backbone for training and finetuning language models across sites that are far apart: the system of the
-position paper "Democratizing LLM Training with the Edge", with its two paradigms, federated pretraining
-(Paradigm 1) and federated fine-tuning (Paradigm 2), on one set of building blocks. Every site runs a
-**client**: a single GPU, or several GPUs of one node under FSDP. Clients train locally and, every few
-optimizer steps (or every few minutes), exchange a pseudo-gradient (the paper's delta, with the opposite sign)
-with a **parameter server** over gRPC. The parameter server averages what it receives and sends the new global
-model back; with two or more parameter servers, the servers also average their models among themselves.
-[`docs/paper-mapping.md`](docs/paper-mapping.md) maps the paper's sections, Algorithm 1 and protocol steps to
-the code.
+GDLT trains and finetunes language models across sites that are far apart. Every site runs a client on its own
+GPUs; the clients train locally and, every few optimizer steps or minutes, send a pseudo-gradient over gRPC to a
+parameter server, which averages them and sends the new global model back. Federated pretraining (every parameter
+is synchronised) and parameter-efficient federated fine-tuning (LoRA, RAVAN, hybrid LoRA: only the adapters are
+synchronised) run on this one set of building blocks. It is the system of the position paper "Democratizing LLM
+Training with the Edge: Challenges, Systems, and the Road Ahead" (arXiv:2610.32215, 2026).
 
-What the repository covers:
+[![CI](https://img.shields.io/github/actions/workflow/status/ai-edge-institute/geo-distributed-llm-training/ci.yml?branch=main)](https://github.com/ai-edge-institute/geo-distributed-llm-training/actions/workflows/ci.yml)
+![Python 3.10](https://img.shields.io/badge/python-3.10-blue)
+[![arXiv](https://img.shields.io/badge/arXiv-2610.32215-b31b1b)](https://arxiv.org/abs/2610.32215)
 
-- Paradigm 1, federated pretraining (`task_type: pretrain`): GPT-2 (the nanoGPT implementation; 124M by
-  default, size set in the YAML) and LLaMA (Llama-3.2-1B, Llama-3.1-8B) on OpenWebText or any token file;
-  FedAvg-style configurations with several clients;
-- Paradigm 2, federated fine-tuning (`task_type: finetune`), parameter-efficient: LoRA (the paper's FedIT),
-  RAVAN and hybrid LoRA, for text generation and question answering (SQuAD), on GPT-2 or LLaMA
-  ([`docs/finetuning.md`](docs/finetuning.md));
-- several parameter servers that all-reduce their models over gloo (pretraining);
-- optional compression of the per-round payloads (min-max quantisation, Huffman coding);
-- fault recovery: a restarted client fetches the latest global model from its parameter server;
-- telemetry to InfluxDB / Grafana;
-- an equivalence harness that runs fixed scenarios against any git ref and compares them with recorded goldens
-  ([`docs/validation.md`](docs/validation.md)), and a CPU-only CI.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/topology-dark.svg">
+  <img alt="Two sites, each a client, send pseudo-gradients to a parameter server over gRPC and load the global model it sends back; a second parameter server and InfluxDB with Grafana are optional." src="images/topology-light.svg">
+</picture>
 
-## Terms
+*Each site trains locally and exchanges pseudo-gradients and the global model with the parameter server.*
 
-| Term | Meaning |
-|---|---|
-| client (site) | the training processes of one site: one `python -m client.main` process, or one `torchrun` group on one node. The code also calls it a worker: `--rpc_worker_rank` is its index among the `--rpc_num_workers` clients of its parameter server |
-| FSDP rank | one process of a client under `torchrun`. FSDP rank 0 (`master_process` in the code) is the only one that talks to the parameter server |
-| bootstrap client (worker 0) | the client with `--rpc_worker_rank 0` on PS rank 0, the paper's "master client": it uploads the initial model, every other client downloads it |
-| parameter server (PS) | holds the global model, averages the clients' pseudo-gradients; with several, each has a PS rank (`--ps_rank`) |
-| pseudo-gradient | `global - local` per synchronised parameter, the negative of the paper's delta; the PS applies the mean with SGD at learning rate 1, so the new global model is the mean of the local models |
-| big step | one optimizer step after gradient accumulation; the paper's local step |
-| sync round | one upload, aggregation and download |
-| local steps H, interval T | the two synchronisation cadences: client `--sync_steps` (big steps, `--sync_mode sync`) and PS `--sync_seconds` (wall-clock seconds, `--sync_mode async`) |
+## Quick start
 
-The full table, with the paper's sections, Algorithm 1 and the protocol steps, is in
-[`docs/paper-mapping.md`](docs/paper-mapping.md).
-
-## Repository layout
-
-```
-client/
-  main.py                entry point (python -m client.main): arguments, run directories, the generic training
-                         loop (LR schedule, accumulation, clipping, eval, checkpoints), task dispatch
-  sync_manager.py        when to synchronise, and one round trip with the parameter server
-  parameter_client.py    gRPC client of the parameter server (chunked payloads, retries, byte counters)
-  tasks/
-    base_task.py         BaseTask: the interface the loop calls
-    pretrain_task.py     PretrainTask: GPT-2 / LLaMA pretraining (task_type: pretrain, the default)
-    finetune/            FinetuneTask: LoRA / RAVAN / hybrid LoRA (task_type: finetune)
-  model/                 gpt2.py (nanoGPT GPT-2), llama.py (Hugging Face LLaMA)
-  utils/                 config (TrainingConfig), model factory and training utilities, loss and evaluation,
-                         data builders, IterableTextDataset, FSDP helpers,
-                         InfluxDB exporter (telemetry.py), RAVAN layers, checkpoint manager
-  config/                YAML configurations (shakespear_char.yaml = the baby GPT-2 used for tests)
-  data/<dataset>/        prepare.py per dataset (shakespeare_char, openwebtext_gpt, openwebtext_llama, squad)
-  sample.py              text generation / QA from any client checkpoint (python -m client.sample)
-  train.py               deprecated shim for python -m client.train
-server/
-  parameter_server.py    gRPC parameter server of both task types (python -m server.parameter_server
-                         --task_type pretrain|finetune): aggregation, phases / sync modes, fault recovery, CLI
-  multi_ps.py            all-reduce between parameter servers (gloo), pretraining only
-shared/
-  grpc_parameter_server/ parameter_server.proto and its generated stubs (compile_grpc.sh regenerates them)
-  compression/           payload codec: quantisation, Huffman coding
-  config.py              gRPC chunk size
-scripts/
-  pretrain/, ps/         launchers of the pretraining runs and of the parameter server (sites/: multi-site runs)
-  finetune/              finetuning launchers, the LoRA-vs-RAVAN comparison, the four-site demo
-  sample/                generation from checkpoints
-  dev/equiv/             equivalence harness (run.sh, compare.py, scenarios/)
-  ci/                    repository hygiene scan and the CI steps
-docs/                    architecture.md, finetuning.md, telemetry.md, validation.md, colosseum.md, paper-mapping.md
-Makefile, sites.env.example   targets of the 2025 multi-site pretraining demo (make help)
-runs/, runs_ps/          run outputs (git-ignored; see "Run directories")
-```
-
-[`docs/architecture.md`](docs/architecture.md) describes how the pieces fit together.
-
-## Install
-
-Python 3.10. The versions below are the ones every validation run used; newer versions are likely to work but
-are not tested.
+Install Python 3.10 and the pinned packages
+(`pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cu124`, then
+`pip install -r requirements.txt`; [details](docs/usage.md#install)). From the repository root, the baby GPT-2
+(one layer, 3.3 M parameters), one parameter server and one client:
 
 ```bash
-pip install torch==2.5.1          # a CUDA build for GPUs; the CPU build is enough for the baby model
-pip install -r client/requirements.txt          # client (also enough for the parameter server)
-```
+python client/data/shakespeare_char/prepare.py   # tiny-shakespeare as character ids, about 1 MB
 
-| Package | Tested version |
-|---|---|
-| torch | 2.5.1 (CUDA 12.4) |
-| grpcio / protobuf | 1.80.0 / 5.29.3 (stubs generated with grpcio-tools 1.66.0) |
-| pydantic / pydantic-settings | 2.13.2 / 2.13.1 |
-| transformers / peft | 4.44.2 / 0.12.0 |
-| numpy | 2.2.6 |
-| influxdb-client | 1.50.0 (telemetry only) |
+# the parameter server (the CPU is enough), in the background
+CUDA_VISIBLE_DEVICES= python -m server.parameter_server --rpc_master_port 4242 --rpc_num_workers 1 &
 
-The data preparation scripts also need `requests`, `tiktoken` and `datasets`.
-
-## Quick start: the baby GPT-2 on one GPU
-
-One parameter server and one client on one machine; the model is the 1-layer GPT-2 of
-`client/config/shakespear_char.yaml` on tiny-shakespeare (characters). It runs in under a minute.
-
-```bash
-python client/data/shakespeare_char/prepare.py        # client/data/shakespeare_char/{train,val}.bin
-
-# parameter server (CPU is enough), one client
-CUDA_VISIBLE_DEVICES= python -m server.parameter_server --rpc_master_port 4242 --rpc_num_workers 1 --sync_seconds 60 &
-
-# client: synchronise every 5 optimizer steps, stop after 3 rounds
+# one client on card 0: synchronise every 5 optimizer steps, stop after 3 rounds
 CUDA_VISIBLE_DEVICES=0 python -m client.main --config client/config/shakespear_char.yaml \
     --rpc_master_addr localhost --rpc_master_port 4242 --rpc_num_workers 1 --rpc_worker_rank 0 \
     --sync_mode sync --sync_steps 5 --max_sync_rounds 3 --save_on_sync
+
+kill %1                                          # stop the parameter server
 ```
 
-The client writes `runs/shakespear_char/{logs,ckpt/rank0}`, the parameter server `runs_ps/4242/parameter_server.log`.
-Stop the parameter server when the client has finished. For a second client, start the parameter server with
-`--rpc_num_workers 2` and a second client with `--rpc_worker_rank 1`.
+What you just ran: the client uploaded its freshly initialised model as the initial global model, trained 20
+iterations per round (5 optimizer steps of 4 micro-batches) and three times sent its pseudo-gradient to the
+parameter server and loaded the averaged model back. The client's log and its sync checkpoints are in
+`runs/shakespear_char/` (versions 0 to 2; the checkpoint of the last round is not written), the server's log is
+`runs_ps/4242/parameter_server.log`.
 
-Without a GPU: copy the YAML, add `device: cpu`, and start the client with `CUDA_VISIBLE_DEVICES=` (this is what
-the CI runs).
+Without a GPU: copy `client/config/shakespear_char.yaml`, add the line `device: cpu` to the copy, and run the client
+command with `CUDA_VISIBLE_DEVICES=` and `--config <the copy>` (the CI runs this model on the CPU).
 
-### Synchronisation
+## The two paradigms
 
-| Client flags | Behaviour |
-|---|---|
-| `--sync_mode sync --sync_steps N` | every client synchronises after N optimizer ("big") steps (the paper's local steps H); deterministic, used by every test |
-| `--sync_mode async` (default) | the client asks the parameter server after every big step; the server answers yes once its `--sync_seconds` have passed (the paper's wall-clock interval T) |
-| `--max_sync_rounds M` | stop after M rounds (`-1`, the default, runs until the epochs are done) |
-| `--save_on_sync` | a checkpoint at every synchronisation (`sync-model_version-<v>-iter-<i>-epoch-<e>.pt`) |
-| `--restore_from_failure` | start from the parameter server's latest global model instead of the initial-model exchange |
-
-| Parameter-server flag | Behaviour |
-|---|---|
-| `--round_timeout SEC` (default 0 = off) | the paper's straggler timeout at the PS: a timer starts at the first upload of a round; when it expires the PS aggregates the uploads it has, advances the model version and sends the new parameters, so one slow client cannot stall the round. A late client's upload, based on an older version, is discarded (PS log `Round r: discarded stale update ...`, telemetry `stale_updates`) and the client continues from the parameters it gets back; clients need no flag. Pretraining with one PS (refused with `--num_ps` > 1); finetuning PS with `--sync_mode sync` only |
-
-`--sync_steps` (client) and `--sync_seconds` (parameter server) were both called `--sync_interval`, which
-counted big steps on the client and seconds on the server; the old name still works on both sides (the
-equivalence harness uses it to drive older revisions).
-
-One synchronisation: the client sends `global - local` for every parameter (the pseudo-gradient, i.e. the
-paper's delta with the opposite sign), the server averages the pseudo-gradients of its clients and applies them
-with SGD at learning rate 1 (so the new global model is the mean of the local models), and every client loads
-the new global model. Without `--round_timeout` the server waits for all `--rpc_num_workers` clients of a round;
-an update based on an older model version (for example from a client relaunched with `--restore_from_failure`)
-is never averaged in.
-
-## Pretraining
-
-Paradigm 1 of the paper, federated pretraining: `task_type: pretrain` (the default), every parameter is
-synchronised.
-
-- **GPT-2 124M on OpenWebText**: prepare the tokens with `client/data/openwebtext_gpt/prepare.py` (about 18 GB,
-  uint16), then `scripts/ps/run_ps.sh <workers> <sync_seconds> [port]` and `scripts/pretrain/run_openwebtext.sh
-  <num_gpus> <ps_host>` (FSDP with `torchrun`, `client/config/openwebtext_gpt.yaml`).
-- **LLaMA**: `client/data/openwebtext_llama/prepare.py` (uint32 tokens), `scripts/pretrain/run_llama_osu.sh
-  [num_gpus] [ps_host]` / `run_llama_utaustin.sh` (`client/config/openwebtext_llama.yaml`, Llama-3.2-1B from
-  scratch); the site settings come from `sites.env` (copy `sites.env.example`). `make help` lists the Makefile
-  targets of the 2025 two-site demo.
-- **FedAvg configurations**: three clients with `client/config/openwebtext_{0,1,2}_fedavg.yaml`,
-  `scripts/pretrain/run_fedavg_{0,1,2}.sh` against `scripts/ps/run_ps_fedavg.sh`. These YAMLs read
-  `dataset: openwebtext`, for which there is no prepare script: link `client/data/openwebtext` to the GPT-2 bins
-  of `client/data/openwebtext_gpt` (`ln -s openwebtext_gpt client/data/openwebtext`).
-- **Relaunch after a failure**: `scripts/pretrain/run_relaunch.sh <num_gpus> <ps_host>` (`--restore_from_failure`).
-
-FSDP: `torchrun --standalone --nproc_per_node=<gpus> -m client.main ...`; every FSDP rank trains, FSDP rank 0
-talks to the parameter server and broadcasts the result. The YAML key `sharding_strategy` picks the FSDP sharding; bf16 mixed
-precision is used when the GPU supports it.
-
-## Finetuning
-
-Paradigm 2 of the paper, federated fine-tuning: `task_type: finetune` in the YAML selects the finetuning task;
-the parameter server is started with `--task_type finetune`. Adapters: `adaptation: lora | ravan | hybrid_lora`
-(`lora` is the paper's FedIT); tasks: `finetune_task: text_generation | question_answering`. The paper's
-zeroth-order and FSL-SAGE methods are not on `main` ([`docs/paper-mapping.md`](docs/paper-mapping.md)).
-
-```bash
-python client/data/squad/prepare.py
-CUDA_VISIBLE_DEVICES= python -m server.parameter_server --task_type finetune --adaptation lora \
-    --rpc_master_port 4242 --rpc_num_workers 2 --sync_seconds 60 --sync_mode sync &
-for r in 0 1; do
-  CUDA_VISIBLE_DEVICES=$r python -m client.main --config client/config/question_answering.yaml \
-      --rpc_master_addr localhost --rpc_master_port 4242 --rpc_num_workers 2 --rpc_worker_rank $r \
-      --sync_mode sync --sync_steps 100 --save_on_sync &
-done
-```
-
-Every YAML key, the synchronised payload of each adapter and the FSDP status are in
-[`docs/finetuning.md`](docs/finetuning.md); the launchers are in `scripts/finetune/`.
-
-## Several parameter servers
-
-Clients are split between parameter servers; PS rank 0 receives the initial model from the bootstrap client
-and passes it to the other servers; every `--ps_sync_interval` rounds the servers average their models with an
-all-reduce over a gloo process group. Pretraining only: with `--task_type finetune` these flags
-are refused.
-
-```bash
-# PS rank 0 and PS rank 1 (one client each)
-python -m server.parameter_server --rpc_master_port 4242 --rpc_num_workers 1 --sync_seconds 60 \
-    --num_ps 2 --ps_rank 0 --ps_sync_interval 1 --dist_master_addr <ps0-host> --dist_master_port 29500
-python -m server.parameter_server --rpc_master_port 4243 --rpc_num_workers 1 --sync_seconds 60 \
-    --num_ps 2 --ps_rank 1 --ps_sync_interval 1 --dist_master_addr <ps0-host> --dist_master_port 29500
-```
-
-`scripts/pretrain/sites/` holds the launchers of the 2025 two-server experiment (settings in `sites.env`).
-
-## Payload compression
-
-`--payload_compression off | quant | quant_huffman` and `--quantization_mode minmax_uint16 | minmax_uint8`, on the
-clients and on the parameter server (both sides must agree; default `off`). The per-round gradient upload and
-the parameter download are compressed; the initial model, the restore path and the PS-to-PS all-reduce are
-not. Not with `--use_low_precision` (bf16 payloads) and not with the finetuning task. Details:
-"Payload compression" in [`docs/architecture.md`](docs/architecture.md).
-
-## Telemetry
-
-`--enable_stats_upload` on the clients and on the parameter server sends metrics to InfluxDB (telemetry contract
-v2.1, [`docs/telemetry.md`](docs/telemetry.md)); the connection comes from the environment: `GDLT_INFLUX_URL`,
-`GDLT_INFLUX_ORG`, `GDLT_INFLUX_TOKEN`, `GDLT_INFLUX_BUCKET` (real runs: `gdlt_backbone`; the older `VIS_INFLUX_*`
-names are still read as a fallback). Every point is in the measurement `backbone` with the tags `run` (the base
-run name, without `--run_name_suffix`: clients and PS of one run share it; the launchers take it from
-`GDLT_RUN_NAME`, which also switches on the PS upload), `site` (`GDLT_SITE`, default the hostname), `rank`,
-`role` (`client` | `ps`), `task`, `method` and `type` (metric name); `gpu_util` points also carry `gpu` (the
-local rank). Clients write a step report (progress, `loss_train`, learning rate, GPU memory), an eval report
-(`loss_eval`; QA adds `eval_f1`, `eval_em`) and per sync round a sync report (round trip, the time split
-`compute_time` / `up_time` / `wait_time` / `down_time`, the bytes moved, plus the compression and hybrid-LoRA
-statistics when those are on); the parameter server reports `round`, `aggregated_workers`, `bytes_in`,
-`bytes_out`, `allreduce_ms` (and `comp_ratio`, compressed / raw tensor bytes) per round. The Grafana dashboards
-`backbone-demo` / `backbone-ops` of the visualisation repository read this contract; `docker-compose.yml` starts
-a local InfluxDB 2 + Grafana. `VIS_LEGACY_MEASUREMENT=1` also writes the earlier layout (measurement
-`pretraining` / `finetuning`, tag `client="Worker <rank>"`).
-
-## Reproducible runs (`--seed`, `--deterministic`)
-
-By default every client process seeds itself with `4096 * rpc_worker_rank + dist_rank + int(time.time())`,
-so two runs never match. Two client flags make runs repeatable:
-
-| Flag | Effect |
-|---|---|
-| `--seed N` | replaces the `int(time.time())` term of both seeds (model init / torch RNG and the data order) with `N`; the per-worker offsets stay, so workers still differ from each other |
-| `--deterministic` | calls `torch.use_deterministic_algorithms(True, warn_only=True)` and sets `CUBLAS_WORKSPACE_CONFIG=:4096:8` when it is unset (an explicit value is kept); ops without a deterministic kernel log a warning |
-
-The environment variables `GDLT_SEED=N` and `GDLT_DETERMINISTIC=1` (used by the equivalence harness in
-`scripts/dev/equiv/`, see `docs/validation.md`) have the same effect. When both are given, the command
-line wins: `--seed` overrides `GDLT_SEED`; determinism is on if either asks for it. Note that the client
-arguments are a pydantic-settings model, so, as for every other client argument, the environment variables
-`SEED` and `DETERMINISTIC` are also read as defaults for these two flags.
-
-## Run directories
-
-Every client writes its output into one run directory:
-
-```
-{runs_root}/{run_name}/
-├── logs/                     {model}-{local_rank}-{YYYYmmdd-HHMMSS}.log, {model}-gpu_utilization-...log
-├── ckpt/rank{N}/             ckpt.pt, best-<iter>-<epoch>-<val_loss>.pt, <iter>-<epoch>-<val_loss>.pt,
-│                             sync-model_version-<v>-iter-<i>-epoch-<e>.pt (with --save_on_sync)
-└── artifacts/rank{N}/        created empty, reserved for future outputs
-```
-
-`N` is the client's `--rpc_worker_rank`. Three knobs choose the directory:
-
-| Knob | Where | Default | Meaning |
-|---|---|---|---|
-| `run_name` | YAML (`run_name: openwebtext_llama`) or `--run_name` | the config file stem (`client/config/openwebtext_llama.yaml` -> `openwebtext_llama`) | the run directory name; `--run_name` overrides the YAML |
-| `--run_name_suffix` | CLI | none | appended with `_` to the YAML `run_name` (or the stem): `--run_name_suffix smoketest` -> `openwebtext_llama_smoketest`; ignored when `--run_name` is given |
-| `--runs_root` | CLI | `runs` | the parent directory: a bare name (relative to the current directory) or an absolute path (`/scratch/exps`) |
-
-```bash
-python -m client.main --config client/config/shakespear_char.yaml ...                        # runs/shakespear_char/
-python -m client.main --config client/config/shakespear_char.yaml --run_name_suffix dbg ...  # runs/shakespear_char_dbg/
-python -m client.main --config client/config/shakespear_char.yaml --runs_root /tmp/exps ...  # /tmp/exps/shakespear_char/
-```
-
-Checkpoints (written by the master process at the evaluations, every `eval_interval` iterations from
-iteration `eval_interval - 1` on, skipping iteration 0):
-
-| File | Written | Kept |
+| | Paradigm 1: federated pretraining | Paradigm 2: federated fine-tuning |
 |---|---|---|
-| `best-<iter>-<epoch>-<val_loss>.pt` | when the validation loss improves | the last `max_checkpoints` |
-| `<iter>-<epoch>-<val_loss>.pt` | with `always_save_checkpoint: true`, when it does not improve | the last `max_checkpoints` |
-| `ckpt.pt` | with each of the two above: the latest of them (a hard link to it, or a copy where the file system has no hard links, swapped in atomically) | always, one file |
-| `sync-model_version-<v>-iter-<i>-epoch-<e>.pt` | with `--save_on_sync`: the initial model and after every synchronisation | the last `max_sync_checkpoints` |
+| YAML | `task_type: pretrain` (the default) | `task_type: finetune`, `adaptation: lora \| ravan \| hybrid_lora`, `finetune_task: text_generation \| question_answering` |
+| What crosses the wire | the pseudo-gradient of every parameter up, the whole global model down | the pseudo-gradients of the trained parameters up (LoRA: adapters and task head; hybrid LoRA: the current phase), their global values down; RAVAN: the head products up, their mean down |
+| Parameter server | `--task_type pretrain` (`PretrainRounds`): mean of the pseudo-gradients applied with SGD at learning rate 1 (FedAvg); several servers all-reduce; payload compression | `--task_type finetune` (`FinetuneRounds`): mean per named parameter, or of the RAVAN products; `--sync_mode sync \| async` |
+| Models and data | GPT-2 (nanoGPT, 124M by default) and LLaMA (Llama-3.2-1B, Llama-3.1-8B) on OpenWebText or any token file, FSDP under `torchrun` | GPT-2 or LLaMA from the Hugging Face weights; SQuAD question answering or text generation |
+| Read on | [`docs/usage.md`](docs/usage.md#pretraining), [`docs/architecture.md`](docs/architecture.md) | [`docs/finetuning.md`](docs/finetuning.md) |
 
-Every checkpoint holds `model`, `optimizer`, `model_args`, `iter_num`, `best_val_loss` and `config`. A regular
-checkpoint is written at the top of iteration `iter_num`, after its evaluation and before its forward pass.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/paradigms-dark.svg">
+  <img alt="Pretraining sends the pseudo-gradient of every parameter and gets the whole model back; fine-tuning sends the pseudo-gradients of the adapters and gets their global values back; both share the training loop, the protocol, recovery, checkpoints and telemetry." src="images/paradigms-light.svg">
+</picture>
 
-Two runs with the same run name share the directory: log files carry the rank and a timestamp, and
-`ckpt.pt` is shared on purpose so that `init_from: resume` finds `{runs_root}/{run_name}/ckpt/rank{N}/ckpt.pt`.
-A resumed run therefore needs the same `run_name`, `--runs_root` and `--rpc_worker_rank` as the run it resumes.
-It loads the model and optimizer state, logs `Resumed from <ckpt.pt>: iteration <k>, best_val_loss <v>` and
-continues with iteration `k` (not evaluated again): the learning-rate schedule, the best validation loss, the
-data stream (the first `k` batches are read and skipped, so the epoch follows) and, with `--sync_mode sync`, the
-synchronisation schedule (big steps since the last synchronisation) carry on; it writes no sync checkpoint of
-the initial model. Not restored: the random number generators, the parameter server state (start a fresh PS:
-worker 0 uploads the resumed model as the initial model) and `--max_sync_rounds`, which counts the rounds of
-the resumed process only. Question-answering finetuning refuses `resume`. Use `--run_name_suffix` for runs that
-must not share a directory.
+## Choose your run
 
-The YAML keys `log_dir` and `model.out_dir` were removed (issue #5): a YAML that still sets them is refused at
-start-up (`removed config key(s) log_dir, model.out_dir ...`); delete both keys and set `run_name` instead
-(`sed -i '/^log_dir:/d; /^ *out_dir:/d' my.yaml`). Checkpoint file names are unchanged.
+| Run | Start with | More |
+|---|---|---|
+| GPT-2 pretraining on OpenWebText, FSDP | `scripts/ps/run_ps.sh 1 600` on the server host, `scripts/pretrain/run_openwebtext.sh <ps-host> 0,1` at the site (data: `python client/data/openwebtext_gpt/prepare.py`) | [Pretraining](docs/usage.md#pretraining) |
+| LoRA finetuning on SQuAD, two clients | server `--task_type finetune --adaptation lora --rpc_num_workers 2 --sync_mode sync`; clients `--config client/config/question_answering.yaml --rpc_num_workers 2 --rpc_worker_rank <r> --sync_mode sync --sync_steps 100` | [Finetuning](docs/finetuning.md#quick-start-one-ps-two-clients-one-machine) |
+| Two parameter servers | `--num_ps 2 --ps_rank <k> --ps_sync_interval 1 --dist_master_addr <ps0-host>` on each server; each serves its own clients | [Several parameter servers](docs/usage.md#several-parameter-servers) |
+| Payload compression | `--payload_compression quant_huffman --quantization_mode minmax_uint8` on the clients and the server | [Payload compression](docs/usage.md#payload-compression) |
+| Telemetry | `docker compose up -d influxdb grafana`; `GDLT_INFLUX_URL`, `_ORG`, `_TOKEN`, `_BUCKET` in the environment; `--enable_stats_upload` on the clients and the server | [Telemetry](docs/usage.md#telemetry) |
+| Fault recovery | `--restore_from_failure` (a relaunched client), server `--round_timeout SEC` (stragglers) and `--ack_timeout SEC` (silent clients, default 600), client `--ps_reconnect SEC` (a restarted server) | [Fault recovery](docs/usage.md#fault-recovery) |
 
-The parameter server writes its log to `<log_folder>/<port>/parameter_server.log`; `--log_folder` defaults
-to `runs_ps`.
+## How a round works
 
-## Configuration
+```mermaid
+sequenceDiagram
+    participant C0 as Client 0 (bootstrap)
+    participant PS as Parameter server
+    participant C1 as Client 1
+    C0->>PS: join (rank, task type, adaptation, compression)
+    C1->>PS: join
+    C0->>PS: initial model
+    PS->>C1: initial model
+    loop every round
+        Note over C0,C1: local training for H big steps or T seconds
+        C0->>PS: pseudo-gradient (global - local, version v)
+        C1->>PS: pseudo-gradient (global - local, version v)
+        Note over PS: mean, SGD at learning rate 1, version v+1
+        PS->>C0: global model v+1
+        PS->>C1: global model v+1
+        C0->>PS: acknowledgement
+        C1->>PS: acknowledgement
+    end
+```
 
-A run is configured by one YAML file (`--config`, validated by `TrainingConfig` in `client/utils/config.py`)
-plus command-line flags for everything that differs between sites (addresses, ranks, synchronisation, seeds,
-run directories; `python -m client.main --help`). Frequently used YAML keys:
+Every client joins once; the server checks its rank, task type, adaptation and compression. Worker 0 uploads its
+freshly built model as the initial global model, the others download it. Each client trains for H big steps
+(`--sync_steps`) or until the server says T seconds (`--sync_seconds`) have passed, then uploads its pseudo-gradient
+with the model version it is based on. When all clients of the round have sent, the server applies the mean with
+SGD at learning rate 1 and sends the new model back; every client loads it and acknowledges. With `--round_timeout`
+the server aggregates what arrived when the round's timer expires and discards the late, older-version uploads. A
+client that does not acknowledge within `--ack_timeout` is dropped, and the later rounds go on without it.
 
-| Key | Meaning |
+## Concepts
+
+| Term | Meaning |
 |---|---|
-| `task_type` | `pretrain` (default; Paradigm 1, federated pretraining) or `finetune` (Paradigm 2, federated fine-tuning) |
-| `dataset` | directory under `client/data/` with `train.bin` / `val.bin` |
-| `data_shard` | `none` (default; legacy: pretraining splits the training data by FSDP rank only, finetuning by client only) or `client` (every process trains on its own shard `rpc_worker_rank * world_size + rank` of `rpc_num_workers * world_size`); validation data is not split by it ([`docs/architecture.md`](docs/architecture.md)) |
-| `batch_size`, `equivalent_batch_size` | micro-batch per process; the gradient accumulation fills up to the equivalent batch |
-| `learning_rate`, `min_lr`, `warmup_iters`, `lr_decay_iters`, `weight_decay`, `beta1`, `beta2`, `grad_clip` | optimizer and schedule (AdamW, cosine decay) |
-| `eval_interval`, `eval_iters`, `log_interval` | evaluation and logging cadence (iterations) |
-| `init_from` | `scratch` (default), `resume` (the run directory's `ckpt.pt`), `hf` (the Hugging Face weights of `model.name`: GPT-2 or LLaMA, both tasks; `gpt2` and `pretrain` are accepted as older spellings of `hf`). Pretraining crops a GPT-2 loaded with the weights to the YAML `block_size`, finetuning keeps its 1024 positions |
-| `model.name`, `model.n_layer`, `model.n_head`, `model.n_embd`, `model.block_size`, `model.dropout` | model (`gpt2` default, `llama_1b`, `llama_8b`) |
-| `device`, `sharding_strategy` | `cuda` (default) or `cpu`; FSDP sharding under `torchrun` |
-| `max_checkpoints`, `max_sync_checkpoints` | how many regular / sync checkpoints are kept |
+| client (site) | one `python -m client.main` process, or one `torchrun` group on one node; `--rpc_worker_rank` is its index among the `--rpc_num_workers` clients of its parameter server |
+| parameter server | `python -m server.parameter_server`: holds the global model and its version and averages what the clients send; several servers have a `--ps_rank` and all-reduce their models |
+| pseudo-gradient | `global - local` per synchronised parameter, the paper's delta with the opposite sign; the server applies the mean with SGD at learning rate 1, so the new global model is the mean of the local models |
+| big step | one optimizer step after gradient accumulation up to `equivalent_batch_size`; the paper's local step |
+| round | one upload, aggregation and download; `--max_sync_rounds` bounds them |
+| `--sync_steps` / `--sync_seconds` | the two cadences: every H big steps (client `--sync_mode sync --sync_steps H`), or every T seconds of wall clock (client `--sync_mode async`, server `--sync_seconds T`) |
+
+[`docs/paper-mapping.md`](docs/paper-mapping.md) maps every term, section, Algorithm 1 and the protocol steps of
+the paper to the code.
+
+## Repository map
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/repository-dark.svg">
+  <img alt="client/ (entry point, sync manager, tasks, gRPC client) and server/ (parameter server, multi-PS all-reduce) both import shared/ (protocol, compression, chunk size); scripts/ holds the launchers and the harness; blue outlines mark the extension points." src="images/repository-light.svg">
+</picture>
+
+```
+client/        what every site runs (python -m client.main): training loop, tasks, models, data, configs
+server/        what each parameter server runs (python -m server.parameter_server), for both paradigms
+shared/        what both import: the gRPC protocol (.proto and stubs), payload compression, chunk size
+scripts/       how runs are started and checked: launchers, the harness (dev/equiv/), the CI steps (ci/)
+docs/          the documentation listed below
+tests/         the golden the CPU CI compares against (tests/golden/Q1c)
+images/        the figures of this README and of docs/
+third_party/   the licences of code that came from other projects
+```
+
+### Where to plug in
+
+- **A task or paradigm**: implement `BaseTask` (`client/tasks/base_task.py`: data, model, loss, evaluation,
+  `sync_payload`, `apply_sync`, hooks) and return it from `create_task` in `client/main.py`.
+- **An aggregation rule**: a round strategy next to `PretrainRounds` / `FinetuneRounds` in
+  `server/parameter_server.py` (`decode_gradients`, `aggregate`, `encode_result`, ...), chosen by `--task_type`.
+- **A payload encoding**: `PayloadCodec` in `shared/compression/compression.py` (`encode_gradients`,
+  `decode_gradients`, `encode_state`, `decode_state`), a new mode of `--payload_compression`.
+- **A test**: a harness scenario `scripts/dev/equiv/scenarios/<ID>.sh`, modelled on the closest one
+  ([`docs/validation.md`](docs/validation.md)).
+
+## Configuration and flags
+
+A run is one YAML file plus the flags of what differs between sites. The keys used most:
+
+| YAML key | Meaning |
+|---|---|
+| `task_type` | `pretrain` (default) or `finetune` |
+| `adaptation`, `finetune_task` | finetuning: `lora`, `ravan` or `hybrid_lora`; `text_generation` or `question_answering` |
+| `model.name` | `gpt2` (default; its size from `model.n_layer`, `n_head`, `n_embd`, `block_size`), `llama_1b`, `llama_8b` |
+| `init_from` | `scratch` (default), `hf` (the Hugging Face weights), `resume` (the run directory's `ckpt.pt`) |
+| `dataset` | directory under `client/data/` with the prepared token files |
+| `batch_size`, `equivalent_batch_size` | micro-batch per process; one big step accumulates up to the equivalent batch |
+| `data_shard` | `none` (default) or `client`: every client and FSDP rank trains on its own shard |
+| `eval_interval`, `max_checkpoints` | iterations between evaluations (and regular checkpoints); checkpoints kept of each kind |
+
+| Flag | Meaning |
+|---|---|
+| `--rpc_master_addr`, `--rpc_master_port` | where the parameter server listens (client; the server takes the port) |
+| `--rpc_num_workers`, `--rpc_worker_rank` | clients per parameter server, and this client's index among them |
+| `--sync_mode`, `--sync_steps` | `sync`: every N big steps; `async` (default): when the server's `--sync_seconds` have passed |
+| `--max_sync_rounds` | stop after M rounds (default -1: run the epochs) |
+| `--save_on_sync` | a checkpoint at every round |
+| `--seed`, `--deterministic` | repeatable runs |
+
+Every key and flag, the run directories, checkpoints and resume: [`docs/usage.md`](docs/usage.md).
 
 ## Validation and CI
 
-Every change to the training path is checked with the equivalence harness: a scenario (a fixed topology, YAML
-and seed) is run at the change and compared with a golden run recorded before it, with a tolerance profile
-(`cpu` bit-exact, `gpu`, `fsdp`, `fedavg`, `feature`). Quick scenarios (Q tier) run in minutes on a CPU or
-one GPU; exit scenarios (E tier) run the real models on up to three GPUs. See
-[`docs/validation.md`](docs/validation.md) for the scenarios, the golden store and the recorded phase gates, and
+Every change to the training path is checked with the equivalence harness (`scripts/dev/equiv/`): a scenario (a
+fixed topology, YAML and seed) runs at any git ref and is compared with a golden recorded before the change, under
+a tolerance profile (`cpu` bit-exact, `gpu`, `fsdp`, `fedavg`, `feature`). Q-tier scenarios run in minutes on a
+CPU or one GPU, E-tier scenarios run the real models on up to three GPUs. The CI (GitHub Actions, no GPU) runs
+`bash -n` on every script, the repository hygiene scan, the freshness check of the gRPC stubs and scenario Q1c on
+the CPU against the committed golden `tests/golden/Q1c`. See [`docs/validation.md`](docs/validation.md), and
 [`CONTRIBUTING.md`](CONTRIBUTING.md) for what a pull request has to show.
 
 ## Documentation
 
 | File | Content |
 |---|---|
+| [`docs/usage.md`](docs/usage.md) | install and data, launch commands, every flag and YAML key, run directories, checkpoints, resume, launchers |
 | [`docs/architecture.md`](docs/architecture.md) | components, data and control flow, protocol, tasks, parameter servers, compression |
 | [`docs/paper-mapping.md`](docs/paper-mapping.md) | the position paper's terms, sections, Algorithm 1 and protocol steps mapped to the code; what the paper describes and `main` does not implement |
-| [`docs/finetuning.md`](docs/finetuning.md) | LoRA, RAVAN, hybrid LoRA: YAML keys, launch, FSDP status |
-| [`docs/telemetry.md`](docs/telemetry.md) | telemetry contract v2: tags, metric types, units, cadence, PS metrics, legacy layout |
+| [`docs/finetuning.md`](docs/finetuning.md) | LoRA, RAVAN, hybrid LoRA: YAML keys, launch, what is synchronised, FSDP status |
+| [`docs/telemetry.md`](docs/telemetry.md) | telemetry contract v2.1: tags, metric types, units, cadence, parameter-server metrics |
 | [`docs/validation.md`](docs/validation.md) | equivalence harness, scenarios, tolerance profiles, goldens, phase-gate records |
 | [`docs/colosseum.md`](docs/colosseum.md) | building containers and running on the Colosseum testbed |
+| [`docs/history.md`](docs/history.md) | how the branches of 2024 and 2025 became this `main` |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | branches, validation protocol, attribution |
 
-## History
+## Citation
 
-The repository was consolidated in 2026 (issues #1, #2 and #9 to #16): the pretraining branch became the modular
-`main`, the pretraining feature branches (`vis-main`, `CommOpt-multi-ps`, `vis-main-compression`) and the
-finetuning branches (`vis-ravan`, `vis-hybrid-lora` and their predecessors) were merged with every original
-commit kept in the history. Branches that were not merged are preserved as `archive/<branch>` tags; the
-pre-consolidation `main` is the tag `pre-refactor-main`. The release tags of the 2025 experiments are
-`pretraining_y2025_v1.0`, `ravan_y2025_v1.0`, `hybrid_lora_y2025_v1.0` and `compression_y2025_v1.0`.
+Cite the position paper:
+
+```bibtex
+@article{luo2026democratizing,
+  title   = {Democratizing {LLM} Training with the Edge: Challenges, Systems, and the Road Ahead},
+  author  = {Luo, Ziyue and Cai, Jiaxuan and LeDenmat, Cedric and Nair, Srijith and Nourzad, Fatemeh and
+             Krishnan, Rohith and Wu, Qinhang and Zhang, Jifan and Lee, Sungjae and Li, Zhe and Qiu, Peiwen and
+             Shah, Siddharth and Sharma, Rishabh and Srinivasan, Sundararajan and Xia, Yinglun and Zheng, Xue and
+             Liu, Zidong and Ying, Bicheng and Chowdhury, Kaushik and Joshi, Gauri and Liang, Yingbin and
+             Nowak, Robert and Parthasarathy, Srinivasan and Prakash, Saurav and Ravindran, Balaraman and
+             Shakkottai, Sanjay and Shroff, Ness B. and Yang, Haibo and Yener, Aylin and Liu, Jia},
+  journal = {arXiv preprint arXiv:2610.32215},
+  year    = {2026}
+}
+```
+
+[`CITATION.cff`](CITATION.cff) carries the same reference for GitHub's "Cite this repository".
+
+## Licence and acknowledgements
+
+The repository's licence is pending the owner's decision; the third-party notices are under `third_party/`
+([`third_party/README.md`](third_party/README.md)). The 2025 experiments are tagged `pretraining_y2025_v1.0`,
+`ravan_y2025_v1.0`, `hybrid_lora_y2025_v1.0` and `compression_y2025_v1.0`. The pretraining and finetuning
+branches of every contributor were merged with each original commit kept in the history, so `git log` credits
+their authors; [`docs/history.md`](docs/history.md) tells how the branches came together.
