@@ -14,8 +14,11 @@
 #   limitations under the License.
 #==================================================================================
 
-FROM nvidia/cuda:12.2.0-runtime-ubuntu20.04
+# Ubuntu 22.04 brings Python 3.10, the version the code needs (client/main.py uses `X | None` annotations) and
+# every validation run used; the CUDA 12.4 runtime matches the CUDA build of torch 2.5.1 installed below.
+FROM nvidia/cuda:12.4.1-runtime-ubuntu22.04
 ARG password=ChangeMe
+ARG DEBIAN_FRONTEND=noninteractive
 
 # Set timezone
 ENV TZ=America/New_York
@@ -37,8 +40,8 @@ RUN apt-get update && apt-get install -y sudo git tmux python-is-python3 gcc g++
 # Install python packages
 RUN pip3 install --upgrade pip
 
-# install pytorch
-RUN pip3 install torch torchvision torchaudio
+# install pytorch: 2.5.1, the CUDA 12.4 build from the PyTorch index (torchvision and torchaudio are not used)
+RUN pip3 install --no-cache-dir torch==2.5.1 --index-url https://download.pytorch.org/whl/cu124
 
 # Set environment variables to avoid Python buffering and ensure output is logged immediately
 ENV PYTHONUNBUFFERED=1

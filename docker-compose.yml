@@ -67,11 +67,12 @@ services:
       context: .
       dockerfile: server.Dockerfile  # Specify your Dockerfile name if different
     environment:
+      # read by the image's entry point scripts/ps/run_ps_env.sh
       - RPC_MASTER_PORT=4242
-      - RPC_NUM_WORKERS=1  # You can adjust this based on your needs
-      - SYNC_INTERVAL=60  # Synchronization interval
-      - LOG_FOLDER=ps_logs  # Folder for logs
-      - USE_LOW_PRECISION=false  # Change to true if needed
+      - RPC_NUM_WORKERS=1  # clients per round
+      - SYNC_SECONDS=60  # time-based sync interval in seconds (--sync_seconds; SYNC_INTERVAL is the old name)
+      - LOG_FOLDER=ps_logs  # --log_folder: the log goes to /app/ps_logs/<port>/parameter_server.log
+      - USE_LOW_PRECISION=false  # true: --use_low_precision
       - GDLT_RUN_NAME=${GDLT_RUN_NAME:-compose_demo}  # scripts/ps/run_ps.sh: --enable_stats_upload --run_name
       - GDLT_SITE=compose
       - GDLT_INFLUX_URL=http://influxdb:8086

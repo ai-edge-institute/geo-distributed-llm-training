@@ -24,7 +24,8 @@ for wd in "$OUT"/work/c*; do
     name="client${b#c}"; name=${name/r/-r}    # client0, client1, client1-r1
     mapfile -t files < <(find "$wd" -name '*.log' ! -name '*gpu_utilization*' -printf '%T@ %p\n' 2>/dev/null | sort -n | cut -d' ' -f2-)
     rank0=()
-    for f in "${files[@]}"; do [[ "$(basename "$f")" =~ -0(-[0-9]{8}-[0-9]{6})?\.log$ ]] && rank0+=("$f"); done
+    # rank 0: <model>-w<k>-r0-<stamp>-<pid>.log (deep-test fixes on), <model>-0-<stamp>.log or <model>-0.log (older refs)
+    for f in "${files[@]}"; do [[ "$(basename "$f")" =~ (-r0-[0-9]{8}-[0-9]{6}-[0-9]+|-0(-[0-9]{8}-[0-9]{6})?)\.log$ ]] && rank0+=("$f"); done
     (( ${#rank0[@]} )) || rank0=("${files[@]}")
     : > "logs/$name.train.log"
     for f in "${rank0[@]}"; do cat "$f" >> "logs/$name.train.log"; done
