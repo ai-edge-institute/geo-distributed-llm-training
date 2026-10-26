@@ -19,7 +19,8 @@ merge with main), moved behind ``BaseTask``. Where that loop differed from the p
   parameter server ...`` instead of the parameter sample; the ``--save_on_sync`` checkpoint of the last
   round is written;
 * hybrid LoRA: two optimizers (``HybridOptimizer``); after every sync ``lora_phase_iters`` big steps of
-  the LoRA phase, then the LLM phase until the next sync, switched in ``on_step``.
+  the LoRA phase, then the LLM phase until the next sync, switched in ``on_step``. A checkpoint holds both
+  optimizers, the phase and the big steps since the last sync (``hybrid_lora``); a resumed run restores them.
 """
 
 import os
@@ -262,6 +263,55 @@ class FinetuneTask(BaseTask):
         self._model = model
         return optimizer
 
+    # ---------------------------------------------------------------- checkpoints (hybrid LoRA: both optimizers)
+
+    def optimizer_checkpoint(self, model, optimizer, *, sync):
+        entries = super().optimizer_checkpoint(model, optimizer, sync=sync)
+        if self.method == AdaptationEnum.hybrid_lora:
+            # where the resumed run continues: a regular checkpoint is written at the top of an iteration (the phase
+            # and the count as they are); a sync checkpoint right after a sync, before on_step starts the LoRA phase
+            # that follows every sync
+            phase, phase_iter = ("lora", 0) if sync else (optimizer.phase, self.hybrid_phase_iter)
+            entries["hybrid_lora"] = {
+                "phase": phase,
+                "phase_iter": int(phase_iter),
+                "lora_phase_iters": int(self.lora_phase_iters),
+                "lora_optimizer": optimizer.lora_optimizer.state_dict(),
+                "llm_optimizer": optimizer.llm_optimizer.state_dict(),
+            }
+        return entries
+
+    def restore_optimizer(self, model, optimizer, checkpoint):
+        if self.method != AdaptationEnum.hybrid_lora:
+            return super().restore_optimizer(model, optimizer, checkpoint)
+        hybrid = checkpoint.get("hybrid_lora")
+        if hybrid is not None:
+            optimizer.lora_optimizer.load_state_dict(hybrid["lora_optimizer"])
+            optimizer.llm_optimizer.load_state_dict(hybrid["llm_optimizer"])
+            phase, self.hybrid_phase_iter = hybrid["phase"], int(hybrid["phase_iter"])
+            how = "both hybrid LoRA optimizers"
+        else:
+            # a checkpoint of an older version: the optimizer of the phase that was active, told apart by its groups
+            phase = optimizer.which(checkpoint["optimizer"])
+            if phase is None:
+                raise RuntimeError("init_from: resume: the checkpoint's optimizer state fits neither hybrid LoRA "
+                                   "optimizer (was it written with another adaptation or model?)")
+            (optimizer.lora_optimizer if phase == "lora" else optimizer.llm_optimizer).load_state_dict(
+                checkpoint["optimizer"])
+            self.hybrid_phase_iter = 0 if phase == "lora" else self.lora_phase_iters
+            how = (f"the {phase} optimizer only (a checkpoint of an older version holds the active one; the other "
+                   f"starts fresh, the phase position is approximate)")
+        self._enter_phase(phase)
+        message = (f"Hybrid LoRA phase: {phase} (resumed, {self.hybrid_phase_iter} big steps since the last sync)")
+        if self.master_process:
+            print_color(message, "cyan")
+        self.logger.info(message)
+        return how
+
+    def _enter_phase(self, phase):
+        set_requires_grad(self._model, lora=(phase == "lora"), llm=(phase != "lora"))
+        self.optimizer.use(phase)
+
     # ---------------------------------------------------------------- training step
 
     def trainable_params(self, model):
@@ -300,14 +350,12 @@ class FinetuneTask(BaseTask):
             self.hybrid_phase_iter = 0
         next_iter = iter_num + 1
         if self.hybrid_phase_iter == 0:
-            set_requires_grad(self._model, lora=True, llm=False)
-            self.optimizer.use("lora")
+            self._enter_phase("lora")
             if self.master_process:
                 print_color(f"Hybrid LoRA phase: lora (adapters train, backbone frozen) at iter {next_iter}", "cyan")
                 self.logger.info(f"Hybrid LoRA phase: lora at iter {next_iter}")
         elif self.hybrid_phase_iter == self.lora_phase_iters:
-            set_requires_grad(self._model, lora=False, llm=True)
-            self.optimizer.use("llm")
+            self._enter_phase("llm")
             if self.master_process:
                 print_color(f"Hybrid LoRA phase: llm (backbone trains, adapters frozen) at iter {next_iter}", "cyan")
                 self.logger.info(f"Hybrid LoRA phase: llm at iter {next_iter}")

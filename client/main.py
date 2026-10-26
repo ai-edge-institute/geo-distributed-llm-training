@@ -33,7 +33,8 @@ from client.utils.fsdp_utils import full_state_dict
 
 from client.utils.training_utils import get_lr, setup_distributed_training
 
-from client.utils.config import TrainingConfig, RANDOM_SEED, TaskTypeEnum, resolve_run_paths
+from client.utils.config import TrainingConfig, RANDOM_SEED, TaskTypeEnum, InitFromEnum, resolve_run_paths
+from client.utils.startup import StartupError, check_resume, data_record
 
 from client.utils.telemetry import TelemetryExporter
 
@@ -196,6 +197,12 @@ def main():
 
     dist_training = os.environ.get("RANK", -1) != -1
 
+    # init_from: resume - check <out_dir>/ckpt.pt against this run before anything else (data stream, optimizer form)
+    if config.init_from == InitFromEnum.resume:
+        check_resume(config, rpc_worker_rank=args.rpc_worker_rank, rpc_num_workers=args.rpc_num_workers,
+                     world_size=int(os.environ.get("WORLD_SIZE", 1)) if dist_training else 1,
+                     say=lambda m: print_color(m, "yellow"))
+
     # Initial distributed training setup
     dist_rank, dist_local_rank, dist_world_size, device, master_process = (
         setup_distributed_training(config, dist_training)
@@ -326,10 +333,14 @@ def main():
     model, checkpoint = task.build_model(config)
 
     # init_from: resume - the training position stored in <out_dir>/ckpt.pt, read on every rank before
-    # --restore_from_failure drops the checkpoint on the master process and before it is released below
+    # --restore_from_failure drops the checkpoint on the master process and before it is released below. A regular
+    # checkpoint resumes at its iteration (written at its top, after its evaluation); a sync checkpoint at the next
+    # one (written after the synchronised iteration), where the evaluation is not skipped.
     resumed_iter = resumed_best_val_loss = None
+    resumed_from_sync = False
     if checkpoint is not None:
-        resumed_iter = int(checkpoint["iter_num"])
+        resumed_iter = int(checkpoint.get("resume_iter", checkpoint["iter_num"]))
+        resumed_from_sync = bool(checkpoint.get("sync", False))
         resumed_best_val_loss = float(checkpoint["best_val_loss"])
 
     # Synchronize initial model parameters on the master process
@@ -407,15 +418,27 @@ def main():
     # Optimizer must be created after the model is wrapped with FSDP
     device_type = "cuda" if "cuda" in device else "cpu"
     local_optimizer = task.build_optimizer(model, config, device_type)
-    if checkpoint is not None:  # if resuming training
-        local_optimizer.load_state_dict(checkpoint["optimizer"])
+    # init_from: resume: the optimizer state of the checkpoint (not with --restore_from_failure on the master, which
+    # took the model from the parameter server and dropped the checkpoint: every rank follows the master)
+    restore_optimizer = checkpoint is not None
+    if dist_training and config.init_from == InitFromEnum.resume:
+        flag = torch.tensor([int(restore_optimizer)], device=device)
+        torch.distributed.broadcast(flag, src=0)
+        restore_optimizer = bool(flag.item())
+    if restore_optimizer:
+        how = task.restore_optimizer(model, local_optimizer, checkpoint)
+        logger.info(f"Resumed {how} from {os.path.join(config.out_dir, LATEST_CHECKPOINT)}")
     checkpoint = None  # free up memory
+    # Retention per kind (best, regular; sync), counted over the files in the directory (earlier runs included)
     checkpoint_manager = CheckpointManager(
-        out_dir=config.out_dir, max_checkpoints=config.max_checkpoints
+        out_dir=config.out_dir, max_checkpoints=config.max_checkpoints, kinds=("best", "regular"), logger=logger
     )  # manage regular checkpoints saving
     sync_checkpoint_manager = CheckpointManager(
-        out_dir=config.out_dir, max_checkpoints=config.max_sync_checkpoints
+        out_dir=config.out_dir, max_checkpoints=config.max_sync_checkpoints, kinds=("sync",), logger=logger
     )  # manage sync checkpoints saving
+    # what fixes the training data stream, recorded in every checkpoint and checked by a resume
+    data_rec = data_record(config, rpc_worker_rank=args.rpc_worker_rank, rpc_num_workers=args.rpc_num_workers,
+                           world_size=dist_world_size)
 
     # Training loop
     t0 = time.time()
@@ -428,6 +451,9 @@ def main():
         best_val_loss = resumed_best_val_loss
         resumed_msg = (f"Resumed from {os.path.join(config.out_dir, LATEST_CHECKPOINT)}: iteration {iter_num}, "
                        f"best_val_loss {best_val_loss:.4f}")
+        if resumed_from_sync:
+            resumed_msg += (f" (a sync checkpoint, written after iteration {iter_num - 1} was trained and synchronised: "
+                            f"training continues with the next iteration)")
         if master_process:
             print_color(resumed_msg, "yellow")
         logger.info(resumed_msg)
@@ -453,15 +479,19 @@ def main():
 
     if args.save_on_sync and master_process and resumed_iter is not None:
         logger.info("Resumed run: no sync checkpoint of the initial model (the resumed run wrote it)")
-    elif args.save_on_sync and master_process:
-        # We save the beginning model state before starting training
-        checkpoint = make_checkpoint(global_sync_model.state_dict(), local_optimizer, config, 0, 1e9, sync=True)
-        sync_checkpoint_name = (
-            f"sync-model_version-{model_version}-iter-{0}-epoch-{0}.pt"
-        )
-        sync_checkpoint_manager.save_checkpoint(
-            checkpoint, sync_checkpoint_name, is_best=False
-        )
+    elif args.save_on_sync:
+        # We save the beginning model state before starting training (the optimizer entries: a collective under FSDP)
+        optimizer_entries = task.optimizer_checkpoint(model, local_optimizer, sync=True)
+        if master_process:
+            checkpoint = make_checkpoint(global_sync_model.state_dict(), optimizer_entries, config, 0, 1e9, sync=True,
+                                         resume_iter=0, data=data_rec)
+            sync_checkpoint_name = (
+                f"sync-model_version-{model_version}-iter-{0}-epoch-{0}.pt"
+            )
+            sync_checkpoint_manager.save_checkpoint(
+                checkpoint, sync_checkpoint_name, is_best=False
+            )
+        checkpoint = optimizer_entries = None
 
     sync_manager = SyncManager(
         parameter_client,
@@ -545,8 +575,9 @@ def main():
                 fstats.lr_curr = lr
 
             # evaluate the loss on train/val sets and write checkpoints
-            # (not at the resumed iteration: the resumed run evaluated it and wrote the checkpoint there)
-            if (iter_num + 1) % config.eval_interval == 0 and iter_num != resumed_iter:
+            # (not at the iteration resumed from a regular checkpoint: the resumed run evaluated it and wrote the
+            # checkpoint there)
+            if (iter_num + 1) % config.eval_interval == 0 and (iter_num != resumed_iter or resumed_from_sync):
                 eval_results = task.evaluate(model, val_loader, config)
                 val_loss = eval_results["val_loss"]
                 if master_process:
@@ -576,19 +607,21 @@ def main():
                             val_loss  # update the best validation loss on all rank
                         )
                     if iter_num > 0:
-                        # Save the checkpoint
+                        # Save the checkpoint (the optimizer entries: a collective under FSDP, the full state on rank 0)
+                        optimizer_entries = task.optimizer_checkpoint(model, local_optimizer, sync=False)
                         if dist_training:
                             cpu_state = full_state_dict(model)  # a collective on every rank
 
                             if master_process:
-                                checkpoint = make_checkpoint(cpu_state, local_optimizer, config, iter_num, best_val_loss)
+                                checkpoint = make_checkpoint(cpu_state, optimizer_entries, config, iter_num,
+                                                             best_val_loss, data=data_rec)
 
                                 curr_epoch = (
                                     f"{iter_num}-{epoch}-{round(val_loss.item(), 4)}.pt"
                                 )
                         else:
-                            checkpoint = make_checkpoint(raw_model.state_dict(), local_optimizer, config, iter_num,
-                                                         best_val_loss)
+                            checkpoint = make_checkpoint(raw_model.state_dict(), optimizer_entries, config, iter_num,
+                                                         best_val_loss, data=data_rec)
 
                             curr_epoch = (
                                 f"{iter_num}-{epoch}-{round(val_loss.item(), 4)}.pt"
@@ -654,6 +687,9 @@ def main():
                     if last_round and not task.checkpoint_last_sync_round:
                         break
 
+                    # the optimizer entries of the sync checkpoint: a collective under FSDP
+                    optimizer_entries = (task.optimizer_checkpoint(model, local_optimizer, sync=True)
+                                         if args.save_on_sync else None)
                     if args.save_on_sync and master_process:
                         print_color(
                             f"Saving checkpoint at global sync (iter {iter_num})",
@@ -665,13 +701,14 @@ def main():
 
                         checkpoint = make_checkpoint(
                             global_sync_model.state_dict() if dist_training else model.state_dict(),
-                            local_optimizer, config, iter_num, best_val_loss, sync=True,
+                            optimizer_entries, config, iter_num, best_val_loss, sync=True, data=data_rec,
                         )
 
                         sync_checkpoint_name = f"sync-model_version-{sync_manager.model_version}-iter-{iter_num}-epoch-{epoch}.pt"
                         sync_checkpoint_manager.save_checkpoint(
                             checkpoint, sync_checkpoint_name, is_best=False
                         )
+                    optimizer_entries = None
 
                     if last_round:
                         if master_process:
@@ -808,7 +845,7 @@ def run():
     server error as its one-line message, any other exception with its traceback."""
     try:
         main()
-    except ParameterServerError as e:
+    except (ParameterServerError, StartupError) as e:
         _exit_now(1, str(e))
     except KeyboardInterrupt:
         _exit_now(130, "interrupted")

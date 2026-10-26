@@ -5,6 +5,7 @@ import torch.distributed as dist
 
 from torch.distributed.fsdp import (
     FullyShardedDataParallel as FSDP,
+    FullOptimStateDictConfig,
     FullStateDictConfig,
     MixedPrecision,
     ShardingStrategy,
@@ -122,3 +123,30 @@ def load_state_from_rank0(model, state_dict, *, master_process, strict=True):
         return dcp_state_dict.set_model_state_dict(model=model, model_state_dict=state_dict, options=options)
     options = dcp_state_dict.StateDictOptions(strict=False, full_state_dict=True, broadcast_from_rank0=True)
     return dcp_state_dict.set_model_state_dict(model=model, model_state_dict={}, options=options)
+
+
+# Optimizer state under FSDP (issue #56, F12). Every rank's optimizer holds the state of its own shard of the flat
+# parameters; a checkpoint holds the full (unsharded) state, keyed by parameter name, gathered on rank 0, and a resumed
+# run gives every rank its shard of it. The checkpoint's ``optimizer_format`` says which form it holds.
+OPTIM_FORMAT_LOCAL = "local"       # optimizer.state_dict() of a single-process client
+OPTIM_FORMAT_FSDP_FULL = "fsdp_full"   # FSDP.optim_state_dict: the full state on rank 0, keyed by parameter name
+
+
+def full_optim_state_dict(model, optimizer):
+    """The full optimizer state of the FSDP ``model`` (``FSDP.optim_state_dict`` with ``FULL_STATE_DICT``) on rank 0,
+    offloaded to the CPU; the other ranks get an empty dict. A collective: every rank calls it."""
+    with FSDP.state_dict_type(model, StateDictType.FULL_STATE_DICT,
+                              FullStateDictConfig(offload_to_cpu=True, rank0_only=True),
+                              FullOptimStateDictConfig(offload_to_cpu=True, rank0_only=True)):
+        return FSDP.optim_state_dict(model, optimizer)
+
+
+def load_full_optim_state_dict(model, optimizer, optim_state_dict):
+    """Load a full optimizer state (``full_optim_state_dict``, read from the checkpoint on every rank) into the
+    optimizer of every rank: ``FSDP.optim_state_dict_to_load`` keeps this rank's shard of every state tensor. A
+    collective: every rank calls it with the same dict."""
+    with FSDP.state_dict_type(model, StateDictType.FULL_STATE_DICT,
+                              FullStateDictConfig(offload_to_cpu=True, rank0_only=False),
+                              FullOptimStateDictConfig(offload_to_cpu=True, rank0_only=False)):
+        sharded = FSDP.optim_state_dict_to_load(model, optimizer, optim_state_dict)
+    optimizer.load_state_dict(sharded)

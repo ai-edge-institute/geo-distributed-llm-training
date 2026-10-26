@@ -23,6 +23,20 @@ def client_shard(rpc_worker_rank, rpc_num_workers, rank, world_size):
     return rpc_worker_rank * world_size + rank, rpc_num_workers * world_size
 
 
+def training_shard(task_type, data_shard, rpc_worker_rank, rpc_num_workers, rank, world_size):
+    """``(shard, num_shards)`` of the training data that the process ``rank`` of ``world_size`` (torchrun; -1, -1 or
+    0, 1 for a single process) of the client ``rpc_worker_rank`` reads: the rule of ``data_shard`` and the task
+    (``client``: the global shard; ``none``: pretraining splits across the FSDP ranks, finetuning across the RPC
+    workers). Recorded in every checkpoint (``data.train_shard``, of rank 0) and checked by a resume."""
+    if data_shard == "client":
+        return client_shard(rpc_worker_rank, rpc_num_workers, rank, world_size)
+    if task_type == "finetune":
+        return rpc_worker_rank, rpc_num_workers
+    if rank < 0 or world_size < 1:
+        return 0, 1
+    return rank, world_size
+
+
 def log_shard(logger, mode, shard, num_shards, items, unit, extra=""):
     """The one start-up line per process: ``data_shard=<mode> shard <g>/<n> (<items> <unit><extra>)``."""
     msg = f"data_shard={mode} shard {shard}/{num_shards} ({items} {unit}{extra})"

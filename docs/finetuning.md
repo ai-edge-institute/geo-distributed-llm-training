@@ -94,6 +94,11 @@ validation data are split across the RPC workers in both modes.
 - hybrid_lora: as lora, for the parameters of the current phase (LoRA phase: adapters; LLM phase: backbone).
   With `--sync_steps` larger than `hybrid_lora.lora_phase_iters` a sync falls in the LLM phase, so the backbone
   is shared and the adapters stay private, as in the paper.
+  A hybrid LoRA checkpoint holds both optimizers (LoRA and LLM), the phase and the big steps since the last sync
+  (`hybrid_lora`); `init_from: resume` restores all three, so the resumed run continues in the phase it stopped in
+  (a sync checkpoint resumes at the start of the LoRA phase that follows every sync). A checkpoint of an older
+  version holds only the optimizer of the phase that was active: it is loaded into the optimizer whose parameter
+  groups it fits, the other one starts fresh (logged).
 - ravan: the products `s_i * R_i` (the paper's heads H_i are the `lora_R_` parameters); the PS averages them; each client loads the mean into R and resets the
   scaling to 1.
 - What comes back (lora, hybrid_lora): the PS sends the global values of the parameters the round's uploads named

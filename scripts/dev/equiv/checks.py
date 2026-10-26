@@ -22,6 +22,14 @@
                                          incarnation 0; its first step is k and its steps run on from k without
                                          gaps; no evaluation at k; its syncs (N, default 2) stay on the sync
                                          schedule of incarnation 0; no sync checkpoint of the initial model
+  resume_equiv <run> --from-iter K [--client R] [--rel X] [--abs Y] [--log TEXT]
+                                         a resumed run matches the uninterrupted one (E10, Q14, issue #56):
+                                         incarnation 0 of client R ran uninterrupted; incarnation 1 resumed from
+                                         its checkpoint of iteration K (copied as ckpt.pt) and logged "Resumed
+                                         from <ckpt.pt>: iteration K"; its steps run on from K without gaps and
+                                         every step loss, eval loss and sync iteration of incarnation 1 equals
+                                         incarnation 0's at the same iteration within |d| <= max(Y, X*|a|)
+                                         (default exact); TEXT (optional) is in incarnation 1's log; both exited 0
   round_timeout <run> --rounds N0,N1,...
                                          PS --round_timeout (Q13, issue #40; check only): the PS log of ps0 has
                                          at least one "Round r: aggregated k/n workers after timeout" with
@@ -365,6 +373,83 @@ def resume(run, argv):
                  f"syncs {b_sync} on the schedule of phase A {a_sync}", vals)
 
 
+def resume_equiv(run, argv):
+    r = arg(argv, "--client", 0, int)
+    k = arg(argv, "--from-iter", None, int)
+    rel = arg(argv, "--rel", 0.0, float)
+    tol_abs = arg(argv, "--abs", 0.0, float)
+    want_log = arg(argv, "--log", None)
+    clients, _ = trace(run)
+    probs, vals = [], {}
+    drv = json.load(open(os.path.join(run, "driver.json"))) if os.path.exists(os.path.join(run, "driver.json")) else {}
+    ex = drv.get("exit", {})
+    vals["exit"] = ex
+    for n in (f"client{r}", f"client{r}-r1"):
+        if ex.get(n) != 0:
+            probs.append(f"{n} exit {ex.get(n)}, expected 0")
+    ev = clients.get(r, [])
+    a = [e for e in ev if e.get("inc", 0) == 0]
+    b = [e for e in ev if e.get("inc", 0) == 1]
+    texts = []
+    for name in (f"client{r}-r1.train.log", f"client{r}-r1.log"):
+        p = os.path.join(run, "logs", name)
+        if os.path.exists(p):
+            texts.append(re.sub(r"\x1b\[[0-9;]*m", "", open(p, errors="replace").read()))
+    text = "\n".join(texts)
+    m = RE_RESUMED.search(text)
+    if not m:
+        probs.append(f"client{r}-r1: no 'Resumed from ...' line")
+    else:
+        vals["resumed_iter"] = int(m.group(2))
+        if k is not None and int(m.group(2)) != k:
+            probs.append(f"client{r}-r1: resumed at iteration {m.group(2)}, expected {k}")
+    if want_log and want_log not in text:
+        probs.append(f"client{r}-r1: no line with '{want_log}'")
+
+    def within(x, y):
+        return abs(x - y) <= max(tol_abs, rel * abs(x))
+
+    a_steps = {e["iter"]: e["loss"] for e in a if e["kind"] == "step" and e.get("loss") is not None}
+    b_steps = [(e["iter"], e["loss"]) for e in b if e["kind"] == "step" and e.get("loss") is not None]
+    if not b_steps:
+        probs.append(f"client{r}-r1: no step lines")
+    else:
+        its = [i for i, _ in b_steps]
+        if k is not None and its[0] != k:
+            probs.append(f"client{r}-r1: first step {its[0]}, expected {k}")
+        if its != list(range(its[0], its[0] + len(its))):
+            probs.append(f"client{r}-r1: steps not contiguous from {its[0]}")
+        missing = [i for i in its if i not in a_steps]
+        if missing:
+            probs.append(f"client{r}: the uninterrupted run has no steps {missing[:3]}... of the resumed run")
+        diffs = [(abs(a_steps[i] - x), i, a_steps[i], x) for i, x in b_steps if i in a_steps]
+        worst = max(diffs) if diffs else (0.0, None, None, None)
+        vals["steps_compared"] = len(diffs)
+        vals["step_loss_max_abs"] = worst[0]
+        bad = [d for d in diffs if not within(d[2], d[3])]
+        if bad:
+            d = bad[0]
+            probs.append(f"{len(bad)} of {len(diffs)} step losses differ beyond the tolerance (first: iteration {d[1]} "
+                         f"{d[2]} vs {d[3]})")
+    a_evals = {e["iter"]: e["val_loss"] for e in a if e["kind"] == "eval" and e.get("val_loss") is not None}
+    b_evals = [(e["iter"], e["val_loss"]) for e in b if e["kind"] == "eval" and e.get("val_loss") is not None]
+    vals["evals"] = [[i, a_evals.get(i), x] for i, x in b_evals]
+    for i, x in b_evals:
+        if i not in a_evals or not within(a_evals[i], x):
+            probs.append(f"client{r}-r1: eval at {i} = {x}, uninterrupted {a_evals.get(i)}")
+    a_sync = [e["iter"] for e in a if e["kind"] == "sync"]
+    b_sync = [e["iter"] for e in b if e["kind"] == "sync"]
+    vals["syncs"] = [a_sync, b_sync]
+    off = [i for i in b_sync if i not in a_sync]
+    if off or not b_sync:
+        probs.append(f"client{r}-r1: syncs {b_sync} not among the uninterrupted run's {a_sync}")
+    vals["compare"] = {k2: vals.get(k2) for k2 in ("resumed_iter", "syncs")}
+    return write(run, not probs, "; ".join(probs) or
+                 f"resumed at iteration {vals.get('resumed_iter')}: {vals.get('steps_compared')} steps, "
+                 f"{len(b_evals)} evals and syncs {b_sync} match the uninterrupted run (max |d| step loss "
+                 f"{vals.get('step_loss_max_abs')})", vals)
+
+
 SHARD_RE = re.compile(r"data_shard=(\w+) shard (\d+)/(\d+) \((\d+) (windows|examples), "
                       r"(?:window starts|examples) \[(\d+), (\d+)\)\)")
 
@@ -558,7 +643,7 @@ def main(argv):
     run = os.path.abspath(argv[2])
     _STATS["run"] = run
     fn = {"multi_ps": multi_ps, "recovery": recovery, "data_shard": data_shard, "resume": resume,
-          "round_timeout": round_timeout, "telemetry": telemetry}.get(argv[1])
+          "resume_equiv": resume_equiv, "round_timeout": round_timeout, "telemetry": telemetry}.get(argv[1])
     if fn is None:
         sys.exit(__doc__)
     sys.exit(fn(run, argv[3:]))

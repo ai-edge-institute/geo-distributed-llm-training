@@ -1,24 +1,75 @@
 import os
+import re
 import shutil
 import torch
 
 # The latest regular checkpoint of a run directory (ckpt/rank<N>/ckpt.pt), read by `init_from: resume`
 LATEST_CHECKPOINT = "ckpt.pt"
 
+# The checkpoint files of a run directory by kind (retention counts each kind separately); ckpt.pt is none of them.
+# The first group is the iteration (the tie-break of equal modification times).
+CHECKPOINT_PATTERNS = {
+    "best": re.compile(r"^best-(\d+)-\d+-.*\.pt$"),                              # best-<iter>-<epoch>-<val_loss>.pt
+    "regular": re.compile(r"^(\d+)-\d+-.*\.pt$"),                                # <iter>-<epoch>-<val_loss>.pt
+    "sync": re.compile(r"^sync-model_version-\d+-iter-(\d+)-epoch-\d+\.pt$"),    # --save_on_sync
+}
+
+
+def checkpoint_kind(name):
+    """``best`` | ``regular`` | ``sync`` for a checkpoint file name of the client, else None."""
+    for kind, pattern in CHECKPOINT_PATTERNS.items():
+        if pattern.match(name):
+            return kind
+    return None
+
+
 #===============================================================================
 # CheckpointManager
 #===============================================================================
 class CheckpointManager:
-    def __init__(self, out_dir, max_checkpoints):
+    """Writes the checkpoints of one run directory and keeps at most ``max_checkpoints`` files of each kind it
+    writes (best, regular; or sync).
+
+    Retention looks at the directory, not at what this process wrote: at start-up it counts the files of earlier
+    runs (by name pattern, ``CHECKPOINT_PATTERNS``), and after every write it removes the oldest files of the kind
+    just written (by modification time, then iteration) until ``max_checkpoints`` remain, so a restarted or resumed
+    run keeps the limit too. ``ckpt.pt`` is never counted or removed.
+    """
+
+    def __init__(self, out_dir, max_checkpoints, kinds=("best", "regular"), logger=None):
         self.out_dir = out_dir
         os.makedirs(out_dir, exist_ok=True)
-        print(f"Checkpoint directory: {out_dir}")
         self.max_checkpoints = max_checkpoints
-        self.recent_checkpoints = []
-        self.best_checkpoints = []
+        self.kinds = tuple(kinds)
+        self.logger = logger
+        found = {kind: len(self._files(kind)) for kind in self.kinds}
+        print(f"Checkpoint directory: {out_dir}")
+        if any(found.values()):
+            self._say(f"Checkpoint directory {out_dir} holds {', '.join(f'{n} {k}' for k, n in found.items() if n)} "
+                      f"checkpoint(s) of earlier runs; at most {max_checkpoints} of each kind are kept (the oldest go "
+                      f"first, at the next write of that kind)")
+
+    def _say(self, message):
+        print(message)
+        if self.logger is not None:
+            self.logger.info(message)
+
+    def _files(self, kind):
+        """[(mtime_ns, iteration, name)] of the files of ``kind`` in the directory, oldest first."""
+        pattern = CHECKPOINT_PATTERNS[kind]
+        out = []
+        for name in os.listdir(self.out_dir):
+            m = pattern.match(name)
+            if m:
+                try:
+                    mtime = os.stat(os.path.join(self.out_dir, name)).st_mtime_ns
+                except FileNotFoundError:
+                    continue
+                out.append((mtime, int(m.group(1)), name))
+        return sorted(out)
 
     def save_checkpoint(self, checkpoint, checkpoint_name, is_best=False, latest=False):
-        """Write <out_dir>/<checkpoint_name> and apply the retention limit (max_checkpoints per kind).
+        """Write <out_dir>/<checkpoint_name> and apply the retention limit to its kind.
 
         latest=True (the regular and best checkpoints of the training loop, not the sync checkpoints) also
         points <out_dir>/ckpt.pt at this file: the file `init_from: resume` reads. ckpt.pt is never counted
@@ -31,23 +82,20 @@ class CheckpointManager:
         torch.save(checkpoint, checkpoint_path)
         if latest:
             self.update_latest(checkpoint_path)
+        kind = checkpoint_kind(checkpoint_name) or ("best" if is_best else "regular")
+        self.apply_retention(kind, keep=checkpoint_name)
 
-        if is_best:
-            self.best_checkpoints.append(checkpoint_path)
-            if len(self.best_checkpoints) > self.max_checkpoints:
-                oldest_checkpoint = self.best_checkpoints.pop(0)
-                try:
-                    os.remove(oldest_checkpoint)
-                except:
-                    print(f"Error removing oldest checkpoint: {oldest_checkpoint}. The checkpoint may already be removed.")
-        else:
-            self.recent_checkpoints.append(checkpoint_path)
-            if len(self.recent_checkpoints) > self.max_checkpoints:
-                oldest_checkpoint = self.recent_checkpoints.pop(0)
-                try:
-                    os.remove(oldest_checkpoint)
-                except:
-                    print(f"Error removing oldest checkpoint: {oldest_checkpoint}. The checkpoint may already be removed.")
+    def apply_retention(self, kind, keep=None):
+        """Remove the oldest files of ``kind`` beyond ``max_checkpoints`` (never ``keep``, the file just written)."""
+        files = [f for f in self._files(kind) if f[2] != keep]
+        excess = len(files) + (1 if keep else 0) - self.max_checkpoints
+        for _, _, name in files[:max(excess, 0)]:
+            try:
+                os.remove(os.path.join(self.out_dir, name))
+            except FileNotFoundError:
+                continue
+            except OSError as e:
+                self._say(f"Could not remove the old checkpoint {name}: {e}")
 
     def update_latest(self, checkpoint_path):
         """Atomically replace <out_dir>/ckpt.pt with checkpoint_path (written completely before): a hard link
