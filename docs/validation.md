@@ -11,7 +11,7 @@ overlay (one commit, see below).
 
 ```bash
 H=scripts/dev/equiv
-V=/research/nfs_liu_1736/william/problem3_refactor/validation
+V=<your validation root>     # $GDLT_V, see "Harness environment" below
 
 # golden (once per source ref) and candidate (per commit)
 $H/run.sh --scenario Q2 --ref baseline-harness --seed 4096 --out $V/golden/baseline-harness/Q2
@@ -22,6 +22,28 @@ $H/compare.py $V/golden/baseline-harness/Q2 $V/candidate/<branch>/<sha>/Q2 --pro
 `run.sh` blocks until the run is finished and exits with the run's code; `--detach` returns right after
 the launch (poll `<out>/run.exit`). Long E-tier runs: start `run.sh` itself inside `tmux`, since it first
 waits for idle cards and then for the box-wide `bin/heavy` lock.
+
+### Harness environment
+
+The machine settings come from environment variables, else from `scripts/dev/equiv/local.env` (git-ignored;
+copy `local.env.example`, which explains every variable), else from neutral defaults. `lib.sh` reads the file
+on every run (also in the tmux session of the run, which does not inherit the caller's environment); a variable
+already set in the environment wins over the file (`scripts/ci/q1c_cpu.sh` relies on that).
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `GDLT_P` | harness root: `bin/heavy` (one heavy job at a time), `bin/gpu_idle` (prints idle cards) | parent directory of the clone |
+| `GDLT_C`, `GDLT_W`, `GDLT_V` | the clone, the ref worktrees, the validation root (goldens, candidates, locks, data) | the clone's main worktree, `$GDLT_P/worktrees`, `$GDLT_P/validation` |
+| `GDLT_PY` | interpreter of the trainers and the tools | `python` |
+| `GDLT_HF_HOME` | Hugging Face cache (the runs are offline) | `$HF_HOME`, else `~/.cache/huggingface` |
+| `GDLT_HF_LLAMA_CACHE` | hub-layout cache holding `meta-llama/Llama-3.2-1B-Instruct` (E9a, E9b) | `$GDLT_HF_HOME/hub` |
+| `GDLT_DATA_SHAKESPEARE`, `GDLT_DATA_OWT_GPT`, `GDLT_DATA_OWT_LLAMA` | prepared data, linked into the ref worktrees | `$GDLT_V/data/<name>` |
+| `GDLT_VIS_CONFIG` | `config.env` of the local InfluxDB stack, read by `influx_tool.py` (telemetry scenarios) | none |
+
+The file is looked up as `$GDLT_LOCAL_ENV` (when set), then `local.env` next to `lib.sh`, then
+`scripts/dev/equiv/local.env` of the clone's main worktree. `run.sh --ref <ref>` sources the `lib.sh` of the
+calling checkout, not the one of the ref worktree, so one file in the calling worktree (or in the main worktree)
+serves every ref.
 
 ## run.sh
 
@@ -649,12 +671,12 @@ Other sources of nondeterminism on `main`, and how the harness handles them:
 
 | Dataset | Source | Used by |
 |---|---|---|
-| `shakespeare_char` | `client/data/shakespeare_char/prepare.py`, run once in `worktrees/p0-harness`; linked (`GDLT_DATA_SHAKESPEARE`) | Q1-Q5 |
-| `openwebtext_gpt` / `openwebtext` | GPT-2-token bins already prepared in `old/e2e3a_main_ckp202601/client/data/openwebtext_gpt` (18 GB, `GDLT_DATA_OWT_GPT`); linked | E1, E3-E6 |
-| `openwebtext_llama` | `e2e3a_main/client/data/openwebtext_llama` (32 GB, `GDLT_DATA_OWT_LLAMA`); linked | E2 |
-| `shakespeare_llama` | `scripts/dev/equiv/prepare_shakespeare_llama.py input.txt <dir>` (tiny-shakespeare, Llama-3.2-1B tokenizer, uint32), `validation/p3/data/shakespeare_llama` | E9 |
-| `squad_full` | `scripts/dev/equiv/prepare_squad_subset_ft.py <dir> 87599 10570` (all of SQuAD v1.1, tokenised like `client/data/squad/prepare.py`; dict of tensors, `gdlt-squad-tensors-1`), `validation/p3/data/squad_full_t` (`squad_full`: the same examples as the pickled `datasets.Dataset` the client read before issue #58) | E8 |
-| `squad_subset` | `scripts/dev/equiv/prepare_squad_subset_ft.py <dir> 2000 400` (the first 2000 train / 400 validation examples, as above), `validation/p3/data/squad_subset_t` (`squad_subset`: the pickled `datasets.Dataset` of before issue #58, same examples; its log `validation/p3/data/prep_squad_subset.log`) | Q8, X1 |
+| `shakespeare_char` | `client/data/shakespeare_char/prepare.py`, run once; linked (`GDLT_DATA_SHAKESPEARE`) | Q1-Q5 |
+| `openwebtext_gpt` / `openwebtext` | GPT-2-token bins of `client/data/openwebtext_gpt/prepare.py` (18 GB, `GDLT_DATA_OWT_GPT`); linked | E1, E3-E6 |
+| `openwebtext_llama` | Llama-token bins of `client/data/openwebtext_llama/prepare.py` (32 GB, `GDLT_DATA_OWT_LLAMA`); linked | E2 |
+| `shakespeare_llama` | `scripts/dev/equiv/prepare_shakespeare_llama.py input.txt <dir>` (tiny-shakespeare, Llama-3.2-1B tokenizer, uint32), `$GDLT_V/p3/data/shakespeare_llama` | E9 |
+| `squad_full` | `scripts/dev/equiv/prepare_squad_subset_ft.py <dir> 87599 10570` (all of SQuAD v1.1, tokenised like `client/data/squad/prepare.py`; dict of tensors, `gdlt-squad-tensors-1`), `$GDLT_V/p3/data/squad_full_t` (`squad_full`: the same examples as the pickled `datasets.Dataset` the client read before issue #58) | E8 |
+| `squad_subset` | `scripts/dev/equiv/prepare_squad_subset_ft.py <dir> 2000 400` (the first 2000 train / 400 validation examples, as above), `$GDLT_V/p3/data/squad_subset_t` (`squad_subset`: the pickled `datasets.Dataset` of before issue #58, same examples) | Q8, X1 |
 
 ## CI (GitHub Actions)
 

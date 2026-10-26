@@ -16,9 +16,10 @@
                                      JSON {"rank": {"type": [ns timestamps]}} of the client points (contract v2)
 
 Connection data come from the visualisation stack's config.env (Makefile syntax: `$$` is `$`,
-`#` starts a comment): INFLUXDB_PORT, INFLUXDB_ORG, INFLUXDB_TOKEN. Bucket: $GDLT_INFLUX_BUCKET
+`#` starts a comment): INFLUXDB_PORT, INFLUXDB_ORG, INFLUXDB_TOKEN. The file is named by $GDLT_VIS_CONFIG
+(required; scripts/dev/equiv/local.env sets it for the harness). Bucket: $GDLT_INFLUX_BUCKET
 (default gdlt_refactor_test; gdlt_backbone for runs that feed the dashboards; `env` refuses buckets ending
-in _synth, which hold synthetic data only). Override the file with $GDLT_VIS_CONFIG.
+in _synth, which hold synthetic data only).
 """
 import csv
 import io
@@ -30,12 +31,14 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-CONFIG = os.environ.get("GDLT_VIS_CONFIG",
-                        "/research/nfs_liu_1736/william/problem3_yr5/shared/aiedge_e2e_visualization/config.env")
+CONFIG = os.environ.get("GDLT_VIS_CONFIG", "")
 BUCKET = os.environ.get("GDLT_INFLUX_BUCKET", "gdlt_refactor_test")
 
 
 def read_config():
+    if not CONFIG:
+        sys.exit("influx_tool.py: set GDLT_VIS_CONFIG to the config.env of the local InfluxDB stack "
+                 "(INFLUXDB_PORT, INFLUXDB_ORG, INFLUXDB_TOKEN), e.g. in scripts/dev/equiv/local.env")
     cfg = {}
     with open(CONFIG) as f:
         for line in f:

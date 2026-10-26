@@ -204,9 +204,10 @@ gen-py/
 
 # Claude
 CLAUDE.md
-# Equivalence harness (scripts/dev/equiv): run outputs and prepared subsets
+# Equivalence harness (scripts/dev/equiv): run outputs and prepared subsets; the machine settings (local.env.example)
 runs/
 client/data/squad_subset/
+scripts/dev/equiv/local.env
 
 # Finetuning (refactor-phase2): local environments, results, site settings of the hybrid-LoRA demo scripts
 venv*/

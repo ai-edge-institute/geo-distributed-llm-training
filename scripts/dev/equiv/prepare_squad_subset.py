@@ -51,7 +51,8 @@ def main():
     ap.add_argument("--n-train", type=int, default=2000)
     ap.add_argument("--n-val", type=int, default=200)
     ap.add_argument("--seed", type=int, default=4096)
-    ap.add_argument("--hf-home", default=os.environ.get("HF_HOME", "/research/nfs_liu_1736/william/hf_cache"))
+    ap.add_argument("--hf-home", default=os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface")),
+                    help="Hugging Face cache with hub/datasets--squad (default: $HF_HOME, else ~/.cache/huggingface)")
     a = ap.parse_args()
     out_dir = os.path.join(a.root, "client", "data", "squad_subset")
     os.makedirs(out_dir, exist_ok=True)

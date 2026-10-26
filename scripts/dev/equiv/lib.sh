@@ -5,17 +5,43 @@
 # Defaults describe a `main`-style ref (pre-refactor-main, baseline-harness, refactor-phase1*):
 # `python -m client.train` (or `client.main` when present), `python -m server.parameter_server`,
 # step-based sync. A scenario may override any scn_* function after this file is sourced.
+#
+# Machine settings (harness root, interpreter, Hugging Face cache, prepared data; docs/validation.md "Harness
+# environment"): a variable set in the environment wins; else the git-ignored file local.env (KEY=value lines, see
+# local.env.example) sets it; else the neutral default below applies. The file is $GDLT_LOCAL_ENV when that is set,
+# else local.env next to this file, else scripts/dev/equiv/local.env of the clone's main worktree, so the agent and
+# ref worktrees of one clone can share the main worktree's file.
 
-: "${GDLT_P:=/research/nfs_liu_1736/william/problem3_refactor}"
-: "${GDLT_PY:=/local/scratch/william/env/conda_envs/conda/envs/e2e_main/bin/python}"
-: "${GDLT_HF_HOME:=/research/nfs_liu_1736/william/hf_cache}"
+GDLT_HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+GDLT_REPO=$(git -C "$GDLT_HERE" rev-parse --show-toplevel 2>/dev/null) || GDLT_REPO=$(cd "$GDLT_HERE/../../.." && pwd)
+# main worktree of the clone: the parent of the common .git directory (the repository itself for a plain clone)
+GDLT_MAIN_REPO=$(git -C "$GDLT_HERE" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) \
+    && GDLT_MAIN_REPO=$(dirname "$GDLT_MAIN_REPO") || GDLT_MAIN_REPO=$GDLT_REPO
+
+# gdlt_load_local_env <file>: export the GDLT_* variables the file sets (it is read by bash in a subshell, so a
+# value may use $HOME or an earlier line); a variable that is already set keeps its value.
+gdlt_load_local_env() {
+    local kv k
+    while IFS= read -r -d '' kv; do
+        k=${kv%%=*}
+        [[ -n "${!k+x}" ]] || export "${kv?}"
+    done < <(set -a; source "$1" > /dev/null; for k in ${!GDLT_@}; do printf '%s=%s\0' "$k" "${!k}"; done)
+}
+for GDLT_LOCAL_ENV_FILE in "${GDLT_LOCAL_ENV:-}" "$GDLT_HERE/local.env" "$GDLT_MAIN_REPO/scripts/dev/equiv/local.env"; do
+    [[ -n "$GDLT_LOCAL_ENV_FILE" && -f "$GDLT_LOCAL_ENV_FILE" ]] && { gdlt_load_local_env "$GDLT_LOCAL_ENV_FILE"; break; }
+    GDLT_LOCAL_ENV_FILE=""
+done
+
+: "${GDLT_P:=$(dirname "$GDLT_MAIN_REPO")}"   # harness root: bin/heavy, bin/gpu_idle, worktrees/, validation/
+: "${GDLT_C:=$GDLT_MAIN_REPO}"              # the clone: refs are resolved and ref worktrees added there
+: "${GDLT_W:=$GDLT_P/worktrees}"            # ref worktrees ($GDLT_W/ref-<ref>)
+: "${GDLT_V:=$GDLT_P/validation}"           # goldens, candidates, locks, prepared data
+: "${GDLT_PY:=python}"                      # interpreter of the trainers and the harness tools
+: "${GDLT_HF_HOME:=${HF_HOME:-$HOME/.cache/huggingface}}"
 # Prepared data (linked into ref worktrees, never copied)
-: "${GDLT_DATA_SHAKESPEARE:=$GDLT_P/validation/data/shakespeare_char}"
-: "${GDLT_DATA_OWT_LLAMA:=/research/nfs_liu_1736/william/e2e3a_main/client/data/openwebtext_llama}"
-: "${GDLT_DATA_OWT_GPT:=/research/nfs_liu_1736/william/old/e2e3a_main_ckp202601/client/data/openwebtext_gpt}"
-GDLT_C=$GDLT_P/codebase-main
-GDLT_W=$GDLT_P/worktrees
-GDLT_V=$GDLT_P/validation
+: "${GDLT_DATA_SHAKESPEARE:=$GDLT_V/data/shakespeare_char}"
+: "${GDLT_DATA_OWT_LLAMA:=$GDLT_V/data/openwebtext_llama}"
+: "${GDLT_DATA_OWT_GPT:=$GDLT_V/data/openwebtext_gpt}"
 
 # ---------------------------------------------------------------- scenario defaults
 scn_defaults() {
