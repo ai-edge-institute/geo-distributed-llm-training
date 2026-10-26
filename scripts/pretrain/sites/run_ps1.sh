@@ -7,8 +7,15 @@ if [ -f sites.env ]; then set -a; . ./sites.env; set +a; fi   # site settings: c
 : "${SITE_PS_DIST_MASTER_ADDR:?set SITE_PS_DIST_MASTER_ADDR (address of PS rank 0 for the PS group) in sites.env}"
 NUM_WORKERS=${SITE_PS1_WORKERS:-1}
 export GDLT_SITE=${GDLT_SITE:-ps1}   # site tag of the PS telemetry (two PSs of one run need different sites)
+# telemetry (docs/telemetry.md): --enable_stats_upload when GDLT_INFLUX_URL (or VIS_INFLUX_URL) is set, run tag
+# GDLT_RUN_NAME when set; GDLT_RUN_NAME without a URL prints 'telemetry off' and starts without telemetry
 STATS_ARGS=()
-if [ -n "${GDLT_RUN_NAME:-}" ]; then STATS_ARGS=(--enable_stats_upload --run_name "$GDLT_RUN_NAME"); fi
+if [ -n "${GDLT_INFLUX_URL:-${VIS_INFLUX_URL:-}}" ]; then
+    STATS_ARGS+=(--enable_stats_upload)
+elif [ -n "${GDLT_RUN_NAME:-}" ]; then
+    echo "telemetry off: GDLT_INFLUX_URL is not set" >&2
+fi
+if [ -n "${GDLT_RUN_NAME:-}" ]; then STATS_ARGS+=(--run_name "$GDLT_RUN_NAME"); fi
 echo "PS rank 1/2, port ${SITE_PS_PORT:-4262}, $NUM_WORKERS worker(s), all-reduce every ${SITE_PS_ALLREDUCE_INTERVAL:-1} round(s)"
 python -m server.parameter_server \
     --rpc_master_port "${SITE_PS_PORT:-4262}" \
