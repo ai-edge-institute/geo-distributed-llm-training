@@ -6,8 +6,13 @@ from typing import List, Literal, Optional, Union
 from enum import Enum
 
 RANDOM_SEED = 4096  # Random seed for initializing the model
-MAX_RETRY_ATTEMPTS = 1  # Attempts per client RPC exchange (client/parameter_client.py); 1 = no retry
-PROTOCOL_VERSION = 2    # of shared/grpc_parameter_server/parameter_server.proto (NegotiationRequest)
+# Client <-> parameter server transport (client/parameter_client.py; protocol version 2). No call is retried: a client
+# whose parameter server goes away exits, or reconnects and joins again with --ps_reconnect.
+PROTOCOL_VERSION = 2       # of shared/grpc_parameter_server/parameter_server.proto (NegotiationRequest)
+CONNECT_TIMEOUT = 60.0     # seconds connect() waits for the parameter server before it fails
+CONTROL_RPC_TIMEOUT = 60.0 # deadline of the join and the acknowledgements (payload calls: --rpc_timeout)
+WAIT_LOG_AFTER = 30.0      # a call running this long is logged ...
+WAIT_LOG_EVERY = 60.0      # ... and again at this interval
 # The gRPC chunk size of the client and the parameter server is shared/config.py:GRPC_CHUNK_SIZE
 
 class BackendEnum(str, Enum):

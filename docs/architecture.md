@@ -57,7 +57,7 @@ The same split in the code (sections, Algorithm 1 and protocol steps: `docs/pape
 | Level 1: communication (gRPC protocol) | `shared/grpc_parameter_server/` (`.proto`, stubs), `client/parameter_client.py`, `shared/config.py` |
 | Level 1: synchronisation | `client/sync_manager.py`; local steps H = client `--sync_steps` (`--sync_mode sync`), wall-clock interval T = PS `--sync_seconds` (`--sync_mode async`, `CheckSyncStatus`) |
 | Level 1: compression | `shared/compression/` (`--payload_compression`, `--quantization_mode`); `--use_low_precision` |
-| Level 1: fault tolerance | `--restore_from_failure` -> `GetLatestModelState`; PS `--ack_timeout` (a silent client is dropped); client checkpoints (`--save_on_sync`, `eval_interval`) |
+| Level 1: fault tolerance | `--restore_from_failure` -> `GetLatestModelState`; client `--ps_reconnect` (PS restart); PS `--ack_timeout` (a silent client is dropped); client checkpoints (`--save_on_sync`, `eval_interval`) |
 | Level 2: Paradigm 1, federated pretraining | `task_type: pretrain` -> `client/tasks/pretrain_task.py` |
 | Level 2: Paradigm 2, federated fine-tuning | `task_type: finetune` -> `client/tasks/finetune/` (`adaptation: lora` = FedIT, `hybrid_lora`, `ravan`) + the PS with `--task_type finetune` (`FinetuneRounds` in `server/parameter_server.py`) |
 
@@ -117,7 +117,7 @@ acknowledgements; when one has not arrived `--ack_timeout` seconds after the pha
 silent client (`Round r: worker k (session ...) did not acknowledge ... within 600 s; dropped`; telemetry
 `dropped_workers`), ends the phase with the acknowledgements it has, and expects uploads from the remaining ranks
 only. A client that died between its upload and its acknowledgement therefore no longer wedges the PS. A dropped
-client's requests are refused; it comes back with `--restore_from_failure`, which makes the
+client's requests are refused; it comes back with `--restore_from_failure` (or `--ps_reconnect`), which makes the
 rank expected again. The finetuning PS applies the same timeout to the acknowledgement of every update it sent.
 While the PS waits for clients (an INIT phase, a round with some uploads, the acknowledgements) and nothing has
 moved for 60 s, it logs every minute which ranks it heard from and which it waits for.
@@ -178,6 +178,29 @@ identifies a join, not a person: it is neither a secret nor an authentication.
 Run the parameter servers and the clients on trusted networks only (a VPN or a private network between the
 sites). The payload format closes code execution through the payloads (no pickle); it does not make the port
 safe to expose. The PS binds its port with `grpc.so_reuseport` off, so a second PS on a busy port fails at start.
+
+**Deadlines and failures** (`client/parameter_client.py`). `connect()` waits at most 60 s for the PS and fails with
+the address before the client loads its data and its model. The join and the acknowledgements have a 60 s
+deadline; the payload calls (uploads, downloads, and `CheckSyncStatus`, which the pretraining PS answers only in
+RECEIVING) have `--rpc_timeout` (default 1800 s: a sync-mode download waits for the round). A call running for
+more than 30 s is logged every minute with the RPC and the address. No call is retried. A failed call ends the
+client with one line (`parameter server <addr>:<port> unreachable during <rpc>: <status>`, or the PS's refusal),
+promptly: `client/main.py` exits with `os._exit` after flushing its logs (before, a failed GPU client lingered
+about 80 s: torch's DataLoader joins each persistent, pinned-memory worker at exit with a 5 s timeout).
+
+**Parameter-server restart** (client `--ps_reconnect SEC`, default 0 = exit; one process per client, not with
+RAVAN). When the PS becomes unreachable, was restarted (the session belongs to an earlier process) or dropped the
+client, the client abandons the round, waits up to `--ps_reconnect` seconds for a PS on the same address and joins
+again (`reconnect`). If that PS has a model (the same process, or a restarted one that another client already
+re-bootstrapped) the client adopts it and its version, as `--restore_from_failure` does. If it has none (a fresh
+process), worker 0 uploads its last global model (`global_sync_model`) with its version as the initial model and
+the other workers download it, so the version numbering continues. Every client resets its local model and
+`global_sync_model` to that model and logs how many local big steps it discarded; the abandoned round does not
+count towards `--max_sync_rounds`. Restored: the global model and its version. Lost: the local training since
+the last sync, the PS's round in progress (its pending uploads) and its counters; the optimizer state stays on
+the clients. Use it for a PS that is restarted on the same address (a crash, a host reboot); without it, a PS
+failure ends every client and the run is restarted by hand (`--restore_from_failure` needs a PS that still has
+the model). Multi-PS groups cannot replace a member (the gloo group is fixed at start).
 
 ## Repository layout
 
@@ -302,7 +325,8 @@ Owns everything that does not depend on what is trained:
   `VIS_LEGACY_MEASUREMENT=1`;
 - the distributed set-up, the parameter-server connection and the join (master process, before the data and
   the model are loaded), the initial model exchange (upload by the bootstrap client, worker 0; download into the
-  model built from the YAML otherwise; `--restore_from_failure`);
+  model built from the YAML otherwise; `--restore_from_failure`), and the prompt exit of a failing client
+  (`run()`: one line for a parameter-server error, the traceback otherwise, then `os._exit`);
 - `global_sync_model`, the CPU copy of the last global model (master process only, `None` on other
   ranks); it is passed to the sync manager and the task, never created by them;
 - the generic loop: LR schedule, gradient accumulation (`model.no_sync()` while accumulating under FSDP),
@@ -325,7 +349,9 @@ dataloaders (`task.build_dataloaders`), model (`task.build_model`), FSDP wrap, o
   -> `task.apply_sync`, with the round-trip time and byte counters for telemetry, the parameter print and
   the load time. A `Gradients` payload with `names` is sent with them (`send_gradients(..., names=...)`); a
   `State` payload goes through `send_ravan_state` / `get_ravan_update`. It keeps `model_version` (master
-  only), which `main.py` uses for the sync checkpoint names.
+  only), which `main.py` uses for the sync checkpoint names. With `--ps_reconnect` a parameter-server failure
+  makes it reconnect, join again and reset the model (`task.reset_to_global`); `sync()` then returns False
+  and the round does not count.
 
 ### `client/tasks/`
 

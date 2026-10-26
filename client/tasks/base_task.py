@@ -178,3 +178,10 @@ class BaseTask(ABC):
     def on_step(self, iter_num, sync_round):
         """Hook called once per iteration after the step bookkeeping; no-op by default."""
         return None
+
+    def reset_to_global(self, model, global_sync_model, state):
+        """``--ps_reconnect`` (one process per client): load a whole global model state into the model and into
+        ``global_sync_model``; the local training since the last sync is discarded. Default: ``load_state_dict``
+        into both (the model keeps its device)."""
+        model.load_state_dict(state)
+        global_sync_model.load_state_dict(state)
