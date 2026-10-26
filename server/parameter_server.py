@@ -1664,7 +1664,7 @@ def parse_arguments():
                              "dropped'), the round goes on without it and the next rounds expect the remaining workers "
                              "only. A dropped client comes back with --restore_from_failure (or --ps_reconnect).")
     parser.add_argument('--log_folder', type=str, default='runs_ps', help='Parent folder of the PS logs; the log goes to <log_folder>/<rpc_master_port>/parameter_server.log.')
-    parser.add_argument('--use_low_precision', action='store_true', help='Use low precision (BF16) for gradient and parameter communication.')
+    parser.add_argument('--use_low_precision', action='store_true', help='Use low precision (BF16) for gradient and parameter communication. Not with --payload_compression.')
     parser.add_argument('--payload_compression', choices=list(PAYLOAD_COMPRESSION_MODES), default='off',
                         help='Compression of the per-round payloads (gradients in, parameters out); the clients must use the same '
                              'setting (a client with another one is refused when it joins). off (default): torch.save payloads; '
@@ -1673,7 +1673,7 @@ def parse_arguments():
                         help='Quantisation of --payload_compression quant / quant_huffman (default minmax_uint16).')
     parser.add_argument('--enable_stats_upload', action='store_true',
                         help='Write the per-round PS telemetry (contract v2.1, role ps: round, aggregated_workers, bytes_in, '
-                             'bytes_out, allreduce_ms, comp_ratio, stale_updates, dropped_workers; docs/telemetry.md) to InfluxDB (GDLT_INFLUX_URL/ORG/TOKEN/BUCKET, fallback VIS_INFLUX_*). '
+                             'bytes_out, allreduce_ms, comp_ratio, stale_updates, dropped_workers; docs/telemetry.md) to InfluxDB (GDLT_INFLUX_URL/ORG/TOKEN/BUCKET, fallback VIS_INFLUX_*; refused at start-up when they are missing). '
                              'Site tag: GDLT_SITE (default the hostname).')
     parser.add_argument('--run_name', type=str, default=None,
                         help='Run tag of the PS telemetry: the clients\' base run name (without --run_name_suffix). Default: '
@@ -1714,6 +1714,17 @@ def parse_arguments():
                      f"finetuning tasks decide their own aggregation strategy.")
     if args.task_type == 'finetune' and args.payload_compression != 'off':
         parser.error("--payload_compression: the finetuning PS (--task_type finetune) does not compress payloads (v1)")
+    if args.use_low_precision and args.payload_compression != 'off':
+        parser.error(f"--payload_compression {args.payload_compression} quantises float32 payloads; it cannot be "
+                     f"combined with --use_low_precision (the clients refuse the same combination)")
+    if args.enable_stats_upload:
+        from client.utils.telemetry import INFLUX_KEYS, influx_settings
+        values, _ = influx_settings()
+        missing = [f"GDLT_INFLUX_{k}" for k in INFLUX_KEYS if not values[k]]
+        if missing:
+            parser.error(f"--enable_stats_upload needs the InfluxDB settings GDLT_INFLUX_URL, GDLT_INFLUX_ORG, "
+                         f"GDLT_INFLUX_TOKEN and GDLT_INFLUX_BUCKET (or the older VIS_INFLUX_*) in the environment: "
+                         f"{', '.join(missing)} missing (docs/telemetry.md)")
     given_ft = [f"--{name}" for name in FINETUNE_ONLY if getattr(args, name) is not None]
     if given_ft and args.task_type != 'finetune':
         parser.error(f"{', '.join(given_ft)}: accepted only with --task_type finetune (got --task_type {args.task_type}).")

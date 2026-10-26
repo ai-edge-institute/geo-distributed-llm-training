@@ -15,9 +15,12 @@ The types, units and cadences are listed in ``docs/telemetry.md`` (and in the vi
 ``docs/data-contract-backbone.md``, which the dashboards ``backbone-demo`` / ``backbone-ops`` read).
 
 Writing is asynchronous: ``report()`` formats line protocol and puts it on a queue; a daemon thread posts
-batches to ``/api/v2/write`` (every second or every 1000 lines), retries a failed batch with back-off and
-drops it with a warning after the last attempt, so a missing or slow database never stalls training.
-``close()`` flushes what is queued (bounded wait) and stops the thread. Standard library only.
+batches to ``/api/v2/write`` (every second or every 1000 lines; ``REQUEST_TIMEOUT`` per request), retries a failed
+batch with back-off and drops it after the last attempt, so a missing or slow database never stalls training. The
+first failed write is logged at once with the URL and the error, later failures at most once a minute
+(``FAILURE_REPORT_EVERY``) with the points dropped so far, and the recovery once. ``close()`` flushes what is queued,
+waiting at most ``CLOSE_TIMEOUT`` seconds (one attempt per batch, no back-off), and stops the thread. The client and
+the PS refuse ``--enable_stats_upload`` without the InfluxDB settings at start-up. Standard library only.
 
 ``VIS_LEGACY_MEASUREMENT=1`` additionally writes the contract-v1 points (measurement ``pretraining`` /
 ``finetuning``, tags ``type`` and ``client="Worker N"``, v1 type names) of every client report, for the
@@ -54,6 +57,9 @@ _V1_NAMES = {
 COMPRESSION_TYPES = ("comp_time_quant", "comp_time_encode", "comp_payload_sz", "comp_overhead_pct",
                      "comp_ratio", "skew_factor")
 MB = 1024 * 1024   # the exporters' "MB" (data_*_tot, comp_payload_sz) are MiB, as the parameter client counts
+REQUEST_TIMEOUT = 10.0      # seconds per write request
+CLOSE_TIMEOUT = 5.0         # seconds close() waits for the queue to drain (the end of a run, a failing client)
+FAILURE_REPORT_EVERY = 60.0 # seconds between two log lines of a continuing write failure
 
 
 def _finite(x):
@@ -107,7 +113,7 @@ class InfluxWriter:
     """
 
     def __init__(self, *, batch_size=1000, flush_interval=1.0, max_retries=5, retry_delay=1.0,
-                 max_queue=200_000, timeout=30.0):
+                 max_queue=200_000, timeout=REQUEST_TIMEOUT):
         cfg, legacy = influx_settings()
         self.url = (cfg["URL"] or "").rstrip("/")
         self.org = cfg["ORG"]
@@ -125,6 +131,8 @@ class InfluxWriter:
         self.retry_delay = retry_delay
         self.timeout = timeout
         self.stats = {"queued": 0, "written": 0, "dropped": 0, "failed_batches": 0}
+        self._failing = False      # the last write attempt failed (reported)
+        self._last_report = 0.0    # time of the last failure line
         self._q = queue.Queue(maxsize=max_queue)
         self._stop = threading.Event()
         self._thread = None
@@ -153,10 +161,26 @@ class InfluxWriter:
                 break
         return out
 
+    def _failed(self, error):
+        """A write attempt failed: the first failure (or the first after a recovery) is logged at once, a continuing
+        one at most every FAILURE_REPORT_EVERY seconds."""
+        now = time.time()
+        if not self._failing:
+            self._failing = True
+            self._last_report = now
+            logger.warning("Telemetry: cannot write to InfluxDB %s (%s); points are retried, then dropped (reported "
+                           "again at most once a minute)", self.url, error)
+        elif now - self._last_report >= FAILURE_REPORT_EVERY:
+            self._last_report = now
+            logger.warning("Telemetry: InfluxDB %s still failing (%s): %d points dropped so far, %d queued",
+                           self.url, error, self.stats["dropped"], self._q.qsize())
+
     def _post(self, lines):
         body = gzip.compress(("\n".join(lines) + "\n").encode("utf-8"))
         delay = self.retry_delay
-        for attempt in range(1, self.max_retries + 1):
+        # once close() was called: one attempt per batch, no back-off (close() waits CLOSE_TIMEOUT at most)
+        attempts = 1 if self._stop.is_set() else self.max_retries
+        for attempt in range(1, attempts + 1):
             req = urllib.request.Request(self._endpoint, data=body, method="POST", headers={
                 "Authorization": f"Token {self.token}", "Content-Type": "text/plain; charset=utf-8",
                 "Content-Encoding": "gzip"})
@@ -164,22 +188,24 @@ class InfluxWriter:
                 with urllib.request.urlopen(req, timeout=self.timeout) as r:
                     r.read()
                 self.stats["written"] += len(lines)
+                if self._failing:
+                    self._failing = False
+                    logger.warning("Telemetry: writes to InfluxDB %s succeed again (%d points were dropped)",
+                                   self.url, self.stats["dropped"])
                 return True
             except urllib.error.HTTPError as e:
-                # 4xx other than 429: the batch itself is bad, retrying will not help
+                # 4xx other than 429: the batch itself is bad (or the token / bucket), retrying will not help
                 if 400 <= e.code < 500 and e.code != 429:
-                    logger.warning("Telemetry: InfluxDB refused a batch of %d points (HTTP %d); dropped",
-                                   len(lines), e.code)
+                    self._failed(f"HTTP {e.code}: a batch of {len(lines)} points refused and dropped")
                     break
                 err = f"HTTP {e.code}"
             except Exception as e:   # URLError, timeouts, connection resets
-                err = type(e).__name__
-            if attempt < self.max_retries:
-                time.sleep(delay)
-                delay = min(delay * 2, 30.0)
-        else:
-            logger.warning("Telemetry: a batch of %d points was dropped after %d attempts (%s)",
-                           len(lines), self.max_retries, err)
+                err = f"{type(e).__name__}: {getattr(e, 'reason', e)}"
+            self._failed(err)
+            # the back-off ends early when close() is called; closing: no more attempts for this batch
+            if self._stop.is_set() or (attempt < attempts and self._stop.wait(delay)):
+                break
+            delay = min(delay * 2, 30.0)
         self.stats["failed_batches"] += 1
         self.stats["dropped"] += len(lines)
         return False
@@ -201,15 +227,19 @@ class InfluxWriter:
                 break
             self._post(batch)
 
-    def close(self, timeout=30.0):
-        """Flush what is queued (waiting at most ``timeout`` seconds) and stop the writer thread."""
+    def close(self, timeout=CLOSE_TIMEOUT):
+        """Flush what is queued (waiting at most ``timeout`` seconds, one attempt per batch) and stop the writer
+        thread; with write failures one summary line."""
         if self._thread is None:
             return
         self._stop.set()
         self._thread.join(timeout)
         if self._thread.is_alive():
-            logger.warning("Telemetry: close() timed out after %.0f s with %d points still queued",
-                           timeout, self._q.qsize())
+            logger.warning("Telemetry: close() gave up after %.0f s with %d points still queued (InfluxDB %s does "
+                           "not answer)", timeout, self._q.qsize(), self.url)
+        if self.stats["dropped"] or self._thread.is_alive():
+            logger.warning("Telemetry: %d points written, %d dropped, %d not sent", self.stats["written"],
+                           self.stats["dropped"], self._q.qsize())
         self._thread = None
 
 

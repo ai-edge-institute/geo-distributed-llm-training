@@ -28,8 +28,9 @@ one dashboard run and keep separate directories. A run whose clients have differ
 `openwebtext_{0,1,2}_fedavg.yaml`) needs `--run_name <tag>` on every client.
 
 Connection: each `GDLT_INFLUX_*` variable falls back to the older `VIS_INFLUX_*` name when it is empty; the
-exporter then logs one notice naming the old variables it used. Without a URL, org, token or bucket the
-exporter logs one warning and drops every point; training is not affected. Real runs write to
+exporter then logs one notice naming the old variables it used. Without a URL, org, token or bucket
+`--enable_stats_upload` is refused at start-up, by the client and by the PS, with one line naming the missing
+variables (it used to log one warning and drop every point). Real runs write to
 `gdlt_backbone` (the default of the Makefile, `sites.env.example`, `scripts/finetune/sites/.env.example` and
 `docker-compose.yml`); `gdlt_backbone_synth` holds synthetic data only (the dashboards' synthetic writer
 refuses any other bucket, and the harness' `influx_tool.py env` refuses `*_synth`). Run tags starting with
@@ -133,9 +134,14 @@ Several parameter servers of one run write the same series unless each gets its 
 ## Writer
 
 `InfluxWriter` queues line protocol and posts it from a daemon thread to `/api/v2/write` (gzip, every
-second or 1000 lines). A failed post is retried five times with back-off (1, 2, 4, 8 s); a batch refused
-with a 4xx other than 429 is dropped at once. Dropped points are logged as warnings, never raised.
-`close()` (end of training; PS shutdown) flushes the queue with a 30 s bound.
+second or 1000 lines, `REQUEST_TIMEOUT` = 10 s per request). A failed post is retried five times with back-off
+(1, 2, 4, 8 s); a batch refused with a 4xx other than 429 is dropped at once. Failures are logged as warnings,
+never raised: the first failed write at once, with the URL and the error (`Telemetry: cannot write to InfluxDB
+<url> (<error>) ...`), a continuing failure at most once a minute (`FAILURE_REPORT_EVERY`) with the points dropped
+so far, a recovery once. Training is not slowed down by a database that is down, refuses the token or does not
+answer. `close()` (end of training, a failing client's exit, PS shutdown) flushes the queue with one attempt per
+batch and waits at most `CLOSE_TIMEOUT` = 5 s (`client/utils/telemetry.py`; it was 30 s, so an unreachable database
+delayed every exit by 30 s); with failures it logs one summary line (points written, dropped, not sent).
 
 ## Changes in v2.1 (P7.3, issue #38)
 

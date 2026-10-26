@@ -33,8 +33,9 @@ from client.utils.fsdp_utils import full_state_dict
 
 from client.utils.training_utils import get_lr, setup_distributed_training
 
-from client.utils.config import TrainingConfig, RANDOM_SEED, TaskTypeEnum, InitFromEnum, resolve_run_paths
-from client.utils.startup import StartupError, check_resume, data_record
+from client.utils.config import (TrainingConfig, RANDOM_SEED, TaskTypeEnum, InitFromEnum, ConfigError,
+                                 describe_validation_error, resolve_run_paths)
+from client.utils.startup import check_resume, check_startup, data_record
 
 from client.utils.telemetry import TelemetryExporter
 
@@ -42,9 +43,10 @@ from client.sync_manager import SyncManager
 from client.tasks.base_task import BaseTask
 from client.tasks.pretrain_task import PretrainTask
 
+import typing
 from typing import Literal, Optional
 
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, ValidationError
 from pydantic_settings import BaseSettings
 
 def create_logger(config: TrainingConfig, dist_local_rank):
@@ -125,23 +127,23 @@ def create_task(config: TrainingConfig, *, logger, dist_training, master_process
 
 class ProgramArguments(BaseSettings):
     config: str = Field(..., description="Path to the YAML configuration file.")
-    rpc_master_addr: str = Field(..., description="Address of the RPC master node (the parameter server)")
-    rpc_master_port: int = Field(default=4242, description="Port of the RPC master node (the parameter server).")
-    rpc_num_workers: int = Field(default=1, description="Number of workers for training, excluding the parameter server.")
-    rpc_worker_rank: int = Field(..., description="Global RPC worker rank relative to the rpc parameter server. All FSDP workers share the same rpc worker rank. The rank should be an integer between 0 and num_workers-1.")
-    stats_upload_rank: Optional[int] = Field(None, description="Client id of the telemetry (tag rank, and client=\"Worker N\" of the v1 measurement) with --enable_stats_upload. Default: --rpc_worker_rank. Set it when several parameter servers number their clients from 0, so that the sites stay apart.")
+    rpc_master_addr: Optional[str] = Field(None, description="Address of the RPC master node (the parameter server); required unless the YAML sets eval_only: true.")
+    rpc_master_port: int = Field(default=4242, ge=1, le=65535, description="Port of the RPC master node (the parameter server).")
+    rpc_num_workers: int = Field(default=1, ge=1, description="Number of workers for training, excluding the parameter server.")
+    rpc_worker_rank: int = Field(..., ge=0, description="Global RPC worker rank relative to the rpc parameter server. All FSDP workers share the same rpc worker rank. The rank should be an integer between 0 and num_workers-1.")
+    stats_upload_rank: Optional[int] = Field(None, ge=0, description="Client id of the telemetry (tag rank, and client=\"Worker N\" of the v1 measurement) with --enable_stats_upload. Default: --rpc_worker_rank. Set it when several parameter servers number their clients from 0, so that the sites stay apart.")
     restore_from_failure: bool = Field(default=False, description="Attempt to restore the model from the latest state on the parameter server.")
-    rpc_timeout: float = Field(1800.0, description="Deadline in seconds of the payload calls to the parameter server (uploads, downloads; a sync-mode download waits for the round, default 1800). The join and the acknowledgements have 60 s. A call running longer than 30 s is logged every minute.")
-    ps_reconnect: float = Field(0.0, description="Seconds to wait for the parameter server when it becomes unreachable or was restarted (default 0 = exit with one line, as before). When on, the client reconnects and joins again: if the parameter server has a model it adopts it (as --restore_from_failure does); if it has none (a fresh process), worker 0 uploads its last global model with its version and the other workers download it. Every client resets its local model to that global model; the local big steps since the last sync are lost (logged), the version numbering continues. Single-process clients only (not under torchrun).")
+    rpc_timeout: float = Field(1800.0, gt=0, description="Deadline in seconds of the payload calls to the parameter server (uploads, downloads; a sync-mode download waits for the round, default 1800). The join and the acknowledgements have 60 s. A call running longer than 30 s is logged every minute.")
+    ps_reconnect: float = Field(0.0, ge=0, description="Seconds to wait for the parameter server when it becomes unreachable or was restarted (default 0 = exit with one line, as before). When on, the client reconnects and joins again: if the parameter server has a model it adopts it (as --restore_from_failure does); if it has none (a fresh process), worker 0 uploads its last global model with its version and the other workers download it. Every client resets its local model to that global model; the local big steps since the last sync are lost (logged), the version numbering continues. Single-process clients only (not under torchrun).")
     use_low_precision: bool = Field(default=False, description="Use low precision (BF16) for gradient and parameter communication.")
     payload_compression: Literal["off", "quant", "quant_huffman"] = Field(default="off", description="Compression of the per-round payloads (gradients out, parameters in); the parameter server must use the same setting. off (default): torch.save payloads; quant: min-max quantisation (--quantization_mode); quant_huffman: quantisation + Huffman coding. Not with --use_low_precision.")
     quantization_mode: Literal["minmax_uint8", "minmax_uint16"] = Field(default="minmax_uint16", description="Quantisation of --payload_compression quant / quant_huffman: minmax_uint8 or minmax_uint16 (default).")
     save_on_sync: bool = Field(default=False, description="Save a checkpoint at every global synchronization.")
-    enable_stats_upload: bool = Field(default=False, action="store_true", description="Enable metrics reporting to the visualization server (telemetry contract v2.1, docs/telemetry.md): InfluxDB from GDLT_INFLUX_URL/ORG/TOKEN/BUCKET (fallback VIS_INFLUX_*), run tag = the base run name (--run_name, else the YAML run_name or the config stem; never --run_name_suffix), site tag = GDLT_SITE (default the hostname).")
-    sync_mode: str = Field("async", description="Synchronization cadence. 'async' (default, wall-clock): after every big step the client asks the parameter server (CheckSyncStatus), which says yes once its --sync_seconds have passed (the paper's interval T). 'sync' (step-based): the client syncs every --sync_steps big steps (the paper's local steps H).")
-    sync_steps: int = Field(60, validation_alias=AliasChoices("sync_steps", "sync_interval"), description="Big steps (optimizer steps) between two synchronizations in 'sync' mode (default 60; the paper's local steps H). Not used in 'async' mode, where the parameter server's --sync_seconds sets the cadence. --sync_interval is the old name of this option and still works.")
-    max_sync_rounds: int = Field(-1, description="Maximum number of synchronization rounds before termination (-1 for unlimited)")
-    seed: Optional[int] = Field(None, description="Fixed seed term: replaces int(time.time()) in the per-process seeds (RANDOM_SEED * rpc_worker_rank + dist_rank + seed) of the model init and the data order. Takes precedence over the GDLT_SEED environment variable. Default: time-based, every run differs.")
+    enable_stats_upload: bool = Field(default=False, action="store_true", description="Enable metrics reporting to the visualization server (telemetry contract v2.1, docs/telemetry.md): InfluxDB from GDLT_INFLUX_URL/ORG/TOKEN/BUCKET (fallback VIS_INFLUX_*; refused at start-up when they are missing), run tag = the base run name (--run_name, else the YAML run_name or the config stem; never --run_name_suffix), site tag = GDLT_SITE (default the hostname).")
+    sync_mode: Literal["async", "sync"] = Field("async", description="Synchronization cadence. 'async' (default, wall-clock): after every big step the client asks the parameter server (CheckSyncStatus), which says yes once its --sync_seconds have passed (the paper's interval T). 'sync' (step-based): the client syncs every --sync_steps big steps (the paper's local steps H).")
+    sync_steps: int = Field(60, ge=1, validation_alias=AliasChoices("sync_steps", "sync_interval"), description="Big steps (optimizer steps) between two synchronizations in 'sync' mode (default 60; the paper's local steps H). Not used in 'async' mode, where the parameter server's --sync_seconds sets the cadence. --sync_interval is the old name of this option and still works.")
+    max_sync_rounds: int = Field(-1, ge=-1, description="Maximum number of synchronization rounds before termination (-1 for unlimited)")
+    seed: Optional[int] = Field(None, ge=0, description="Fixed seed term: replaces int(time.time()) in the per-process seeds (RANDOM_SEED * rpc_worker_rank + dist_rank + seed) of the model init and the data order. Takes precedence over the GDLT_SEED environment variable. Default: time-based, every run differs.")
     deterministic: bool = Field(default=False, description="Call torch.use_deterministic_algorithms(True, warn_only=True) and set CUBLAS_WORKSPACE_CONFIG=:4096:8 when it is unset. GDLT_DETERMINISTIC=1 in the environment does the same.")
     run_name: Optional[str] = Field(None, description="Run directory name under --runs_root; overrides the YAML run_name and the config-stem default. When set, --run_name_suffix is ignored.")
     run_name_suffix: Optional[str] = Field(None, description="Appended with `_` to the base run name (YAML run_name, else the config stem), e.g. --run_name_suffix smoketest -> shakespear_char_smoketest. Ignored when --run_name is given.")
@@ -158,6 +160,8 @@ def args_from_model(parser: argparse.ArgumentParser, model: ProgramArguments) ->
         }
         if field.annotation is bool:
             arguments["action"] = "store_true"
+        if typing.get_origin(field.annotation) is Literal:
+            arguments["choices"] = list(typing.get_args(field.annotation))   # argparse names the valid values
         # A field with validation_alias=AliasChoices(...) is offered under every alias, in the order given
         # (--sync_steps and its old name --sync_interval); the value always lands in the field's own name.
         option_names = [name]
@@ -172,7 +176,10 @@ def args_from_model(parser: argparse.ArgumentParser, model: ProgramArguments) ->
     args = parser.parse_args()
     argument_parser_output = vars(args)
     filtered_arguments = {k: v for k, v in argument_parser_output.items() if v is not None and v != False}
-    return ProgramArguments(**filtered_arguments)
+    try:
+        return ProgramArguments(**filtered_arguments)
+    except ValidationError as e:
+        raise ConfigError(describe_validation_error(e, "command line", flags=True, known=fields)) from None
 
 def initialize_config():
     parser = argparse.ArgumentParser(description="Train an LLM.")
@@ -197,7 +204,11 @@ def main():
 
     dist_training = os.environ.get("RANK", -1) != -1
 
-    # init_from: resume - check <out_dir>/ckpt.pt against this run before anything else (data stream, optimizer form)
+    # Start-up checks before anything is loaded or contacted (arguments, combinations, device, data, Hugging Face cache,
+    # telemetry settings); init_from: resume also checks <out_dir>/ckpt.pt against this run (data stream, optimizer)
+    check_startup(args, config, dist_training=dist_training,
+                  world_size=int(os.environ.get("WORLD_SIZE", 1)) if dist_training else 1,
+                  local_rank=int(os.environ.get("LOCAL_RANK", 0)))
     if config.init_from == InitFromEnum.resume:
         check_resume(config, rpc_worker_rank=args.rpc_worker_rank, rpc_num_workers=args.rpc_num_workers,
                      world_size=int(os.environ.get("WORLD_SIZE", 1)) if dist_training else 1,
@@ -229,10 +240,6 @@ def main():
         rpc_num_workers=args.rpc_num_workers,
     )
 
-    if config.task_type == TaskTypeEnum.finetune and args.payload_compression != "off":
-        raise ValueError("--payload_compression is not supported for task_type finetune (v1: named gradients and "
-                         "RAVAN states are sent uncompressed)")
-
     # Initialize metrics collection
     fstats: TelemetryExporter | None = None
     if args.enable_stats_upload:
@@ -263,21 +270,12 @@ def main():
         )
         gpu_logging_thread.start()
 
-    if args.ps_reconnect > 0 and dist_training:
-        raise ValueError("--ps_reconnect: not supported under torchrun (FSDP) yet; run the client as one process, "
-                         "or without --ps_reconnect")
-    if args.ps_reconnect > 0 and getattr(getattr(task, "method", None), "value", None) == "ravan":
-        raise ValueError("--ps_reconnect: not supported with adaptation ravan (the RAVAN state of the parameter "
-                         "server is not part of the model it keeps, so a restarted one could not be re-bootstrapped)")
-    if args.rpc_timeout <= 0 or args.ps_reconnect < 0:
-        raise ValueError(f"--rpc_timeout must be > 0 and --ps_reconnect >= 0 seconds (got {args.rpc_timeout:g}, "
-                         f"{args.ps_reconnect:g})")
-
     # Join the parameter server (master process) before the data and the model are loaded: an unreachable PS, a
-    # wrong rank, a task type or compression that differs from the PS's fail here, in seconds
+    # wrong rank, a task type or compression that differs from the PS's fail here, in seconds. eval_only: no PS.
+    eval_only = config.eval_only
     parameter_client = None
     join = None
-    if master_process:
+    if master_process and not eval_only:
         parameter_client = ParameterClient(
             args.rpc_master_addr,
             args.rpc_master_port,
@@ -344,7 +342,7 @@ def main():
         resumed_best_val_loss = float(checkpoint["best_val_loss"])
 
     # Synchronize initial model parameters on the master process
-    if master_process:
+    if master_process and not eval_only:
         if join.action == DOWNLOAD_LATEST:   # --restore_from_failure
             latest_state, model_version, data_size = (
                 parameter_client.get_latest_model_state()
@@ -386,7 +384,7 @@ def main():
 
     # Create a cpu model for global synchronization (owned here, passed to the sync manager)
     global_sync_model = None
-    if master_process:
+    if master_process and not eval_only:
         global_sync_model = copy.deepcopy(model).to(
             "cpu"
         )  # model for parameter server synchronization, placed on CPU
@@ -414,6 +412,11 @@ def main():
         )
     else:
         model = task.place_model(model, device)
+
+    if eval_only:
+        evaluate_only(task, model, val_loader, config, logger, fstats, master_process,
+                      resumed_iter if resumed_iter is not None else 0)
+        return
 
     # Optimizer must be created after the model is wrapped with FSDP
     device_type = "cuda" if "cuda" in device else "cpu"
@@ -647,9 +650,6 @@ def main():
                                 end_time = time.time()
                                 logger.info(f"Time taken to save checkpoint: {end_time - start_time:.2f} seconds")
 
-            if iter_num == 1 and config.eval_only:
-                break
-
             if dist_training:
                 # Perform gradient accumulation steps (if dist training)
                 with (
@@ -807,6 +807,28 @@ def main():
     time.sleep(5)
 
 
+def evaluate_only(task, model, val_loader, config, logger, fstats, master_process, iter_num):
+    """``eval_only: true``: one evaluation of the model as built (``init_from``), its lines as in training, then the
+    end of the run (no training step, no parameter server)."""
+    results = task.evaluate(model, val_loader, config)
+    if master_process:
+        line = f"epoch {0:05d} | step {iter_num:010d} | val loss {results['val_loss']:.4f}"
+        print(line)
+        logger.info(line)
+        task.log_eval(results, 0, iter_num, logger)
+        print_color("eval_only: evaluated once, exiting without training", "yellow")
+        logger.info("eval_only: evaluated once, exiting without training")
+        if fstats:
+            fstats.step_curr = iter_num
+            fstats.loss_eval = float(results["val_loss"])
+            fstats.eval_f1 = results.get("f1")
+            fstats.eval_em = results.get("exact_match")
+            fstats.report(evaluated=True)
+    if fstats:
+        _ON_FAILURE.remove(fstats.close)
+        fstats.close()
+
+
 def load_initial_state(model, payload):
     """Load the initial model of worker 0 (its state dict) into the model this client built from its YAML."""
     try:
@@ -828,7 +850,9 @@ def _exit_now(code, message=None):
     workers cost 16 x 5 s. The workers end by themselves once this process is gone."""
     if message:
         print(message, file=sys.stderr, flush=True)
-        logging.getLogger("Training Log").error(message)
+        log = logging.getLogger("Training Log")
+        if log.handlers:   # the run's log file (before it exists, the line above is all)
+            log.error(message)
     for hook in list(_ON_FAILURE):
         try:
             hook()
@@ -845,7 +869,7 @@ def run():
     server error as its one-line message, any other exception with its traceback."""
     try:
         main()
-    except (ParameterServerError, StartupError) as e:
+    except (ParameterServerError, ConfigError) as e:
         _exit_now(1, str(e))
     except KeyboardInterrupt:
         _exit_now(130, "interrupted")
