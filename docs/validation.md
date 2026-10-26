@@ -206,6 +206,7 @@ E-tier state is compared through `state_stats.json`, not element-wise, and the l
 | X2 | P4 negative test (check only): finetuning PS command lines with multi-PS flags (`--ps_rank/--num_ps/--ps_sync_interval/--dist_master_*`, for lora, ravan, hybrid_lora) must be refused (exit 2) | 0 | - (check) |
 | X3 | P4 fault recovery on the finetuning paradigm: E8a (LoRA QA, FSDP nproc 1) with 3 rounds, client 1 killed after round 1 and relaunched with `--restore_from_failure`; check `checks.py recovery --ps-restore-log no` (the finetuning PS does not log restore sends) | 2 | gpu |
 | X4 | P4 smoke (no golden): E2 (Llama-3.2-1B from scratch, FSDP nproc 1) with 2 PSs x 1 client, all-reduce every round, 2 rounds, no checkpoints; check `checks.py multi_ps --no-state` | 2 | - (check) |
+| X5 | parameter-server restart (issue #55, check only): the Q4 set-up (1 PS + 2 baby clients, 50 big steps x 4 rounds) with `--ps_reconnect 300`; the PS is SIGKILLed between rounds 2 and 3 and restarted on the same port; check (in `X5.sh`): both clients exit 0 with 4 syncs and one rejoin each, worker 0 re-bootstrapped the fresh PS with version 2 and worker 1 downloaded it, the fresh PS sent versions 3 and 4, sync checkpoint versions 0-3 | 1 | - (check) |
 
 Q-tier scenarios share `_q_baby.sh` (shakespear_char.yaml, batch 2, equivalent batch 8, `log_interval 1`,
 eval every 10 iterations on 5 batches); the GPT-2 E-tier scenarios share `_e_gpt2.sh`.

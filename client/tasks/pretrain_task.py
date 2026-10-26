@@ -130,3 +130,8 @@ class PretrainTask(BaseTask):
             model.load_state_dict(updated_params)
             model.to(self.device)
             global_sync_model.load_state_dict(updated_params)
+
+    def reset_to_global(self, model, global_sync_model, state):
+        """``--ps_reconnect``: the update of a round (the whole state; ``sync_payload`` may have left the model on
+        the CPU)."""
+        self.apply_sync(model, global_sync_model, state)

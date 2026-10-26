@@ -1,7 +1,9 @@
 import argparse
 import os
+import sys
 import time
 import copy
+import traceback
 from contextlib import nullcontext
 import logging
 import threading
@@ -24,7 +26,8 @@ import torch
 # FSDP
 from torch.distributed.fsdp import FullyShardedDataParallel as FSDP
 
-from client.parameter_client import ParameterClient, JOIN_INITIAL, JOIN_RESTORE, UPLOAD_INITIAL, DOWNLOAD_LATEST
+from client.parameter_client import (ParameterClient, ParameterServerError, JOIN_INITIAL, JOIN_RESTORE,
+                                     UPLOAD_INITIAL, DOWNLOAD_LATEST)
 from shared.model_payload import initial_model_payload
 from client.utils.fsdp_utils import full_state_dict
 
@@ -127,6 +130,8 @@ class ProgramArguments(BaseSettings):
     rpc_worker_rank: int = Field(..., description="Global RPC worker rank relative to the rpc parameter server. All FSDP workers share the same rpc worker rank. The rank should be an integer between 0 and num_workers-1.")
     stats_upload_rank: Optional[int] = Field(None, description="Client id of the telemetry (tag rank, and client=\"Worker N\" of the v1 measurement) with --enable_stats_upload. Default: --rpc_worker_rank. Set it when several parameter servers number their clients from 0, so that the sites stay apart.")
     restore_from_failure: bool = Field(default=False, description="Attempt to restore the model from the latest state on the parameter server.")
+    rpc_timeout: float = Field(1800.0, description="Deadline in seconds of the payload calls to the parameter server (uploads, downloads; a sync-mode download waits for the round, default 1800). The join and the acknowledgements have 60 s. A call running longer than 30 s is logged every minute.")
+    ps_reconnect: float = Field(0.0, description="Seconds to wait for the parameter server when it becomes unreachable or was restarted (default 0 = exit with one line, as before). When on, the client reconnects and joins again: if the parameter server has a model it adopts it (as --restore_from_failure does); if it has none (a fresh process), worker 0 uploads its last global model with its version and the other workers download it. Every client resets its local model to that global model; the local big steps since the last sync are lost (logged), the version numbering continues. Single-process clients only (not under torchrun).")
     use_low_precision: bool = Field(default=False, description="Use low precision (BF16) for gradient and parameter communication.")
     payload_compression: Literal["off", "quant", "quant_huffman"] = Field(default="off", description="Compression of the per-round payloads (gradients out, parameters in); the parameter server must use the same setting. off (default): torch.save payloads; quant: min-max quantisation (--quantization_mode); quant_huffman: quantisation + Huffman coding. Not with --use_low_precision.")
     quantization_mode: Literal["minmax_uint8", "minmax_uint16"] = Field(default="minmax_uint16", description="Quantisation of --payload_compression quant / quant_huffman: minmax_uint8 or minmax_uint16 (default).")
@@ -239,6 +244,7 @@ def main():
             gpu=dist_local_rank,   # tag of this process' gpu_util points (FSDP ranks share the rank tag)
         )
         fstats.epoch_tot = config.num_epochs
+        _ON_FAILURE.append(fstats.close)
     
     # Start GPU utilization logging thread on each process
     if torch.cuda.is_available():
@@ -250,8 +256,18 @@ def main():
         )
         gpu_logging_thread.start()
 
-    # Join the parameter server (master process) before the data and the model are loaded: a wrong rank, a task type
-    # or compression that differs from the PS's are refused here, before any payload moves
+    if args.ps_reconnect > 0 and dist_training:
+        raise ValueError("--ps_reconnect: not supported under torchrun (FSDP) yet; run the client as one process, "
+                         "or without --ps_reconnect")
+    if args.ps_reconnect > 0 and getattr(getattr(task, "method", None), "value", None) == "ravan":
+        raise ValueError("--ps_reconnect: not supported with adaptation ravan (the RAVAN state of the parameter "
+                         "server is not part of the model it keeps, so a restarted one could not be re-bootstrapped)")
+    if args.rpc_timeout <= 0 or args.ps_reconnect < 0:
+        raise ValueError(f"--rpc_timeout must be > 0 and --ps_reconnect >= 0 seconds (got {args.rpc_timeout:g}, "
+                         f"{args.ps_reconnect:g})")
+
+    # Join the parameter server (master process) before the data and the model are loaded: an unreachable PS, a
+    # wrong rank, a task type or compression that differs from the PS's fail here, in seconds
     parameter_client = None
     join = None
     if master_process:
@@ -262,6 +278,8 @@ def main():
             payload_compression=args.payload_compression,
             quantization_mode=args.quantization_mode,
             worker_rank=args.rpc_worker_rank,
+            rpc_timeout=args.rpc_timeout,
+            logger=logger,
         )
         parameter_client.connect()
         method = getattr(task, "method", None)
@@ -457,6 +475,8 @@ def main():
         rpc_worker_rank=args.rpc_worker_rank,
         fstats=fstats,
         model_version=model_version if master_process else None,
+        ps_reconnect=args.ps_reconnect,
+        model_args=config.model.model_dump(mode="json"),
     )
     if resumed_iter is not None and args.sync_mode == "sync":
         # keep the step-based sync schedule of the resumed run: the big steps done before resumed_iter count
@@ -624,8 +644,8 @@ def main():
                 # flush the gradients as soon as we can, no need for this memory anymore
                 local_optimizer.zero_grad(set_to_none=True)
 
-                if sync_manager.should_sync():
-                    sync_manager.sync(model, global_sync_model, iter_num)
+                # sync() is False when the round was replaced by a reconnect (--ps_reconnect): not a completed round
+                if sync_manager.should_sync() and sync_manager.sync(model, global_sync_model, iter_num):
 
                     # Increment sync round count and exit if reached max (a task may first write the
                     # sync checkpoint of that last round)
@@ -743,6 +763,7 @@ def main():
     
     # Flush the telemetry queue and stop its writer thread (every process that created an exporter)
     if fstats:
+        _ON_FAILURE.remove(fstats.close)
         fstats.close()
 
     # Sleep to make sure all metrics are exported and GPU logging thread has time to finish.
@@ -758,5 +779,44 @@ def load_initial_state(model, payload):
                            f"sections differ? worker 0: {payload.get('model_args')}): {e}") from None
 
 
+# Called before a failing client exits (the telemetry exporter's close)
+_ON_FAILURE = []
+
+
+def _exit_now(code, message=None):
+    """End a failing client at once: the message (one line), the failure hooks, the log files flushed, then
+    os._exit. A normal interpreter exit takes about 80 s on a GPU run: torch's DataLoader registers, for persistent
+    workers with pinned memory, an atexit hook per worker that joins it with a 5 s timeout; after an uncaught
+    exception the loaders are still alive at exit, their workers never got the stop signal, and two loaders of 8
+    workers cost 16 x 5 s. The workers end by themselves once this process is gone."""
+    if message:
+        print(message, file=sys.stderr, flush=True)
+        logging.getLogger("Training Log").error(message)
+    for hook in list(_ON_FAILURE):
+        try:
+            hook()
+        except Exception as e:
+            print(f"(while exiting: {e})", file=sys.stderr)
+    logging.shutdown()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)
+
+
+def run():
+    """Entry point: main(); a failure ends the process promptly with exit code 1 (130 on Ctrl-C): a parameter
+    server error as its one-line message, any other exception with its traceback."""
+    try:
+        main()
+    except ParameterServerError as e:
+        _exit_now(1, str(e))
+    except KeyboardInterrupt:
+        _exit_now(130, "interrupted")
+    except Exception:
+        traceback.print_exc()
+        sys.stderr.flush()
+        _exit_now(1)
+
+
 if __name__ == "__main__":
-    main()
+    run()
