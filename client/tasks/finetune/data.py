@@ -10,20 +10,60 @@ before the merge with main); the data order is unchanged:
   (``client/utils/data_shard.py``); the validation data keeps the RPC split in both modes;
 * text generation: ``IterableTextDataset`` on ``client/data/<dataset>/{train,val}.bin``, the training split
   shuffled with ``base_seed``;
-* question answering: ``torch.load`` of ``client/data/<dataset>/{train,val}_<model>.bin`` (written by
-  ``client/data/squad/prepare.py``), contiguous per-worker slices, the training loader shuffled
-  (``shuffle=True``: the sampler draws from the global torch generator);
+* question answering: ``client/data/<dataset>/{train,val}_<model>.bin`` written by ``client/data/squad/prepare.py``
+  (a dict of tensors, format ``gdlt-squad-tensors-1``, read with ``torch.load(weights_only=True)``; every example is
+  the dict of int64 tensors the Hugging Face dataset gave), contiguous per-worker slices, the training loader
+  shuffled (``shuffle=True``: the sampler draws from the global torch generator);
 * 8 loader workers with persistent workers on CUDA. On the CPU the loaders keep the workers (the branch
   passed ``persistent_workers=True`` with no workers, which the DataLoader refuses).
 """
 
 import os
+import pickle
 
 import torch
 
 from client.utils.config import FinetuneTaskEnum
 from client.utils.data import build_dataloaders, build_text_datasets
 from client.utils.data_shard import client_shard, log_shard
+
+
+SQUAD_FORMAT = "gdlt-squad-tensors-1"   # written by client/data/squad/prepare.py
+SQUAD_KEYS = ("input_ids", "attention_mask", "start_positions", "end_positions")
+
+
+class QATensorDataset(torch.utils.data.Dataset):
+    """A tokenised question-answering split of ``client/data/squad/prepare.py``: example ``i`` is
+    ``{key: tensor[i] as int64}`` for the four keys (what the Hugging Face dataset with the torch format gave)."""
+
+    def __init__(self, data, path):
+        sizes = {k: int(data[k].shape[0]) for k in SQUAD_KEYS}
+        if len(set(sizes.values())) != 1:
+            raise ValueError(f"{path}: the tensors hold different numbers of examples {sizes}")
+        self.tensors = {k: data[k] for k in SQUAD_KEYS}
+        self.size = sizes["input_ids"]
+
+    def __len__(self):
+        return self.size
+
+    def __getitem__(self, index):
+        return {k: v[index].long() for k, v in self.tensors.items()}
+
+
+def load_qa_split(path):
+    """The ``QATensorDataset`` of one prepared split (``torch.load(weights_only=True)``); a file of an older
+    ``prepare.py`` (a pickled ``datasets.Dataset``) is refused with what to do."""
+    try:
+        data = torch.load(path, map_location="cpu", weights_only=True)
+    except pickle.UnpicklingError:
+        raise ValueError(f"{path} was written by an older client/data/squad/prepare.py (a pickled datasets.Dataset "
+                         f"that points into the local datasets cache): run `python client/data/squad/prepare.py` "
+                         f"again") from None
+    if not isinstance(data, dict) or data.get("format") != SQUAD_FORMAT or any(
+            not torch.is_tensor(data.get(k)) for k in SQUAD_KEYS):
+        raise ValueError(f"{path} is not a prepared question-answering split ({SQUAD_FORMAT}): run "
+                         f"`python client/data/squad/prepare.py`")
+    return QATensorDataset(data, path)
 
 
 def build_finetune_datasets(config, base_seed, rpc_worker_rank, rpc_num_workers, logger, rank=-1, world_size=-1):
@@ -45,8 +85,8 @@ def build_finetune_datasets(config, base_seed, rpc_worker_rank, rpc_num_workers,
         val_file_path = os.path.join(data_dir, f"val_{model_name}.bin")
 
         # Load full datasets
-        full_train_dataset = torch.load(train_file_path, weights_only=False)
-        full_val_dataset = torch.load(val_file_path, weights_only=False)
+        full_train_dataset = load_qa_split(train_file_path)
+        full_val_dataset = load_qa_split(val_file_path)
 
         # Split the training data into the shard of this process (none: the RPC worker) and the validation
         # data between the RPC workers

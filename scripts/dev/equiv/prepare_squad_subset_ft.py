@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """
-Write a small tokenised SQuAD subset in the format the finetuning branches read
-(client/train.py, task question_answering: torch.load("client/data/<dataset>/{train,val}_gpt2.bin")).
+Write a small tokenised SQuAD subset in the format the client reads (client/tasks/finetune/data.py, question
+answering: client/data/<dataset>/{train,val}_gpt2.bin, a dict of tensors, format gdlt-squad-tensors-1, the format of
+client/data/squad/prepare.py; issue #58). Before, it saved the in-memory datasets.Dataset (a pickle); the
+directories written in that format are $V/p3/data/squad_subset and squad_full, the ones in this format
+squad_subset_t and squad_full_t (scenarios/_p3_ft.sh, _p3_e8.sh).
 
 The tokenisation is the one of client/data/squad/prepare.py on refactor-phase2 / vis-ravan
 (GPT-2 fast tokenizer, pad = eos, max_length 384, truncation only_second, padding max_length,
@@ -71,10 +74,24 @@ def preprocess_function(examples):
     return inputs
 
 
+def to_tensors(tokenized):
+    """client/data/squad/prepare.py's to_tensors (this script runs with python -I, without the repository on the path)."""
+    columns = tokenized.with_format("torch")
+    data = {"format": "gdlt-squad-tensors-1"}
+    for key, dtype in (("input_ids", torch.int32), ("attention_mask", torch.uint8),
+                       ("start_positions", torch.int64), ("end_positions", torch.int64)):
+        values = columns[key]
+        converted = values.to(dtype)
+        if not torch.equal(converted.to(values.dtype), values):
+            raise ValueError(f"{key}: values do not fit {dtype}")
+        data[key] = converted.contiguous()
+    return data
+
+
 squad = load_dataset("squad")
 os.makedirs(out_dir, exist_ok=True)
 for split, n, name in (("train", n_train, "train_gpt2.bin"), ("validation", n_val, "val_gpt2.bin")):
     ds = squad[split].select(range(n), keep_in_memory=True)
-    tok = ds.map(preprocess_function, batched=True, remove_columns=ds.column_names, keep_in_memory=True).with_format("torch")
-    torch.save(tok, os.path.join(out_dir, name))
+    tok = ds.map(preprocess_function, batched=True, remove_columns=ds.column_names, keep_in_memory=True)
+    torch.save(to_tensors(tok), os.path.join(out_dir, name))
     print(f"{split}: {len(tok)} examples -> {os.path.join(out_dir, name)}")

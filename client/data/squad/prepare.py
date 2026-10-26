@@ -1,7 +1,32 @@
-from transformers import GPT2TokenizerFast, GPT2ForQuestionAnswering
+"""Tokenise SQuAD v1.1 for question answering with GPT-2: client/data/squad/{train,val}_gpt2.bin.
+
+Each file is a ``torch.save`` dict of tensors (format ``gdlt-squad-tensors-1``): ``input_ids`` (int32, N x 384),
+``attention_mask`` (uint8, N x 384), ``start_positions`` and ``end_positions`` (int64, N), read by
+``client/tasks/finetune/data.py`` with ``torch.load(weights_only=True)``. The files hold the data themselves and can
+be copied to another machine (an older version saved the Hugging Face ``Dataset`` object: a 3 KB pickle that pointed
+into the local ``datasets`` cache).
+"""
+from transformers import GPT2TokenizerFast
 from datasets import load_dataset
 import os
 import torch
+
+SQUAD_FORMAT = "gdlt-squad-tensors-1"   # client/tasks/finetune/data.py reads this format
+
+
+def to_tensors(tokenized):
+    """The tokenised split (a ``datasets.Dataset`` with the four columns) as the dict of tensors the client reads."""
+    columns = tokenized.with_format("torch")
+    data = {"format": SQUAD_FORMAT}
+    for key, dtype in (("input_ids", torch.int32), ("attention_mask", torch.uint8),
+                       ("start_positions", torch.int64), ("end_positions", torch.int64)):
+        values = columns[key]
+        converted = values.to(dtype)
+        if not torch.equal(converted.to(values.dtype), values):
+            raise ValueError(f"{key}: values do not fit {dtype}")
+        data[key] = converted.contiguous()
+    return data
+
 
 def prepare_squad(model_name):
     # Load SQuAD dataset
@@ -73,12 +98,12 @@ def prepare_squad(model_name):
     validation_dataset = tokenized_squad["validation"].with_format("torch")
     print("Length of validation dataset: ", len(validation_dataset))
 
-    # Save the dataset to bin files
-    train_path = os.path.join(os.path.dirname(__file__), f'train_{model_name}.bin')
-    val_path = os.path.join(os.path.dirname(__file__), f'val_{model_name}.bin')
-    
-    torch.save(train_dataset, train_path)
-    torch.save(validation_dataset, val_path)
+    # Save the tokenised splits as tensors (the data itself, not a reference to the datasets cache)
+    train_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), f'train_{model_name}.bin')
+    val_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), f'val_{model_name}.bin')
+
+    torch.save(to_tensors(train_dataset), train_path)
+    torch.save(to_tensors(validation_dataset), val_path)
 
     print(f"Saved train dataset to: {train_path}")
     print(f"Saved validation dataset to: {val_path}")
