@@ -564,16 +564,32 @@ The initial model, the restore path (`GetLatestModelState`) and the multi-PS all
 
 ```
 shared/compression/
-  compression.py     PayloadCodec (encode/decode of gradients and of the model state), CompressionStats, skew_factor
+  compression.py     PayloadCodec (encode/decode of gradients and of the model state), CompressionStats, skew_factor,
+                     split_aliases / cast_state (tied tensors once)
   quantization.py    min-max uint8/uint16 of one flat float32 vector (all gradients, or the whole state)
-  huffman_coding.py  Huffman tree/codes/encode/decode (numpy; no bitarray), tree serialisation
+  huffman_coding.py  Huffman tree/codes, vectorised encoder and segment decoder (numpy; no bitarray), tree
+                     serialisation
 ```
 
 - Quantisation uses one min/max over the whole payload: the dequantised error of every element is at most
   half a step, `(max - min) / (2^b - 1) / 2`. The arithmetic is the branch's, unchanged.
-- The wire format is the branch's `np.savez` archive (same keys and order), so archives are interchangeable
-  with `CommOpt-multi-ps`; the Huffman bytes equal the branch's `bitarray` output (checked by
-  `scripts/dev/compression_selftest.py` against a reference implementation).
+- Wire format `gdlt-payload-2` (issues #58, #60): an `np.savez` archive of numeric arrays only, read with
+  `np.load(allow_pickle=False)`: `header` (UTF-8 JSON: modes, min / max, symbol count, tensor shapes; for a model
+  state the names and the tied aliases; `big_steps` / `model_version` or `version`; the Huffman bit count and
+  segment size) and `quantized_vector`, or with Huffman `encoded_payload`, the tree arrays `left` / `right` /
+  `freq` / `symbol` and `sync` (the bit offset of every segment). The decoder checks the array set, the dtypes and
+  that the shapes add up to the decoded symbols, and refuses anything else (`ValueError`); the branch's archive
+  (pickled `tensor_shapes`, `allow_pickle=True`) is not read any more. The quantised values and the Huffman bytes
+  are the branch's (checked by `scripts/dev/compression_selftest.py` against a reference implementation).
+- Tied tensors are sent once: a model state is quantised over the tensors that own their storage, a tied alias
+  (GPT-2's `lm_head.weight` = `transformer.wte.weight`) travels as a name and is decoded as the same tensor; the
+  logged and telemetry ratio counts what is sent (GPT-2 124M, uint16: 248.8 MB instead of 326.0 MB, ratio 0.500
+  of 497.5 MB). With `--use_low_precision` the PS converts every storage to bf16 once (`cast_state`), so
+  `torch.save` keeps the embedding shared.
+- Cost (issue #58): the gradients are concatenated once (the branch grew the vector tensor by tensor); the Huffman
+  encoder packs the codes into 64-bit words and the decoder decodes the segments between the `sync` offsets in lock
+  step with a 16-bit table (longer codes walk the tree), instead of a Python loop per bit; the PS encodes a round's
+  parameters once per model version and serves the same bytes to every client (both task types).
 - Hooks: `ParameterClient` owns a `PayloadCodec` (`_serialize_gradients`, `_load_parameters` /
   `_unpack_parameters`) and keeps the last `CompressionStats` (`last_send_stats`, `last_receive_stats`);
   `SyncManager.sync` logs one line per direction. The PS logs one line per decode and per send.

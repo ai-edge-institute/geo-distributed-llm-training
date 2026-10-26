@@ -66,7 +66,7 @@ import shared.grpc_parameter_server.parameter_server_pb2 as parameter_server_pb2
 import shared.grpc_parameter_server.parameter_server_pb2_grpc as parameter_server_pb2_grpc
 from shared.config import GRPC_CHUNK_SIZE
 from shared.compression import PAYLOAD_COMPRESSION_MODES, QUANTIZATION_MODES, PayloadCodec
-from shared.compression.compression import raw_tensor_bytes
+from shared.compression.compression import cast_state, raw_tensor_bytes
 from shared.model_payload import check_initial_payload, load_payload, retie
 
 from server import multi_ps
@@ -938,6 +938,7 @@ class PretrainRounds:
         self.init_awaiting = set(range(first, ps.num_workers))
 
         self.dtype = torch.bfloat16 if use_low_precision else torch.float32
+        self._result = None          # (model version, serialized round result): encoded once, served to every client
 
         # Payload compression of the per-round exchange (ReceiveGradients / SendUpdatedParameters)
         self.codec = PayloadCodec(payload_compression, quantization_mode)
@@ -1225,14 +1226,24 @@ class PretrainRounds:
         pass
 
     def encode_result(self, kind):
+        """The serialized parameters of the current version, encoded once per version and served to every client
+        (issue #58, F36: before, every download encoded the state again under the lock). Tied tensors are sent once
+        (``cast_state`` keeps GPT-2's tied embedding one tensor in bf16 with --use_low_precision; the codec lists
+        aliases by name)."""
+        version = self.ps.model_version
+        if self._result is not None and self._result[0] == version:
+            return self._result[1]
         if self.codec.enabled:
-            buffer, stats = self.codec.encode_state(self.state, self.ps.model_version, self.dtype)
+            buffer, stats = self.codec.encode_state(self.state, version, self.dtype)
             self.log(stats.encode_line("parameters"))
-            return buffer.getvalue()
-        return self.ps._serialize({
-            'model_state': {k: v.to(self.dtype) for k, v in self.state.items()},
-            'version': self.ps.model_version
-        })
+            payload = buffer.getvalue()
+        else:
+            payload = self.ps._serialize({
+                'model_state': cast_state(self.state, self.dtype),
+                'version': version
+            })
+        self._result = (version, payload)
+        return payload
 
     def result_sent(self, session):
         pass
@@ -1348,6 +1359,7 @@ class FinetuneRounds:
         self.names_result = {}
         self.names_pending = {}
         self.awaiting = {}          # rank -> (session, time the result was sent): acknowledgements awaited
+        self._results = {}          # kind -> (key, serialized result): encoded once, served to every client
 
         self.should_sync_flag = False
         self.last_sync_time = time.time()
@@ -1558,7 +1570,8 @@ class FinetuneRounds:
         )
 
     def encode_result(self, kind):
-        """The serialized result of the last round of ``kind`` (None: nothing to send yet)."""
+        """The serialized result of the last round of ``kind`` (None: nothing to send yet), encoded once per version
+        (and, for gradients, per set of named parameters) and served to every client (issue #58, F36)."""
         if kind == GRADIENTS:
             state = self.ps.latest_model_state
             if state is None:
@@ -1566,13 +1579,20 @@ class FinetuneRounds:
             # the global values of the parameters the uploads named (not the whole global state)
             names = dict(self.names_result)
             names.update(self.names_pending)
-            return self.ps._serialize({'model_state': {n: state[n] for n in names if n in state},
-                                       'version': self.ps.model_version})
+            key = (self.ps.model_version, id(state), tuple(sorted(names)))
+            if self._results.get(GRADIENTS, (None,))[0] != key:
+                self._results[GRADIENTS] = (key, self.ps._serialize(
+                    {'model_state': {n: state[n] for n in names if n in state}, 'version': self.ps.model_version}))
+            return self._results[GRADIENTS][1]
         if self.global_ravan_state is None:
             return None
         self.log(f"Sending RAVAN update with {len(self.global_ravan_state)} parameters, "
                  f"version: {self.ps.model_version}")
-        return self.ps._serialize({'ravan_state': self.global_ravan_state, 'version': self.ps.model_version})
+        key = (self.ps.model_version, id(self.global_ravan_state))
+        if self._results.get(RAVAN, (None,))[0] != key:
+            self._results[RAVAN] = (key, self.ps._serialize({'ravan_state': self.global_ravan_state,
+                                                             'version': self.ps.model_version}))
+        return self._results[RAVAN][1]
 
     def result_sent(self, session):
         self.awaiting[session.rank] = (session.token, time.time())

@@ -3,7 +3,8 @@
 The arithmetic is the branch's, unchanged (same numpy expressions, so the same quantised values):
 ``q = round((v - min) * (2^b - 1) / (max - min))``, ``v' = q * (max - min) / (2^b - 1) + min``; the
 dequantisation error of every element is at most half a step, ``(max - min) / (2^b - 1) / 2`` (plus float32
-rounding). Gradients travel as a list of shapes, model states as ``(key, shape, numel)`` metadata.
+rounding). Gradients travel as a list of shapes, model states as ``(key, shape)`` metadata of the tensors that own
+their storage (a tied alias, GPT-2's ``lm_head.weight``, is sent once; ``shared/compression/compression.py``).
 
 Dropped from the branch: ``quantized_vector_analysis`` (matplotlib histograms of the quantised values, never
 called) and the ``self`` argument (the functions take the quantisation mode).
@@ -75,83 +76,43 @@ def quantized_dtype(quantization_mode):
 # ---- gradients (client -> PS): a list of tensors
 
 def quantize_tensor_list(quantization_mode, tensor_list):
-    """Concatenate the tensors (float32, CPU) and quantise them with one min/max (the branch's quantization_worker)."""
-    concatenated_tensor_list = np.array([], dtype=np.float32)
-    tensor_shapes = []
-    for i, tensor in enumerate(tensor_list):
-        tensor = tensor.cpu().numpy()
-        tensor_shapes.append(np.array(tensor.shape))
-        concatenated_tensor_list = np.concatenate((concatenated_tensor_list, tensor.flatten()))
-
-    qvec, min_val, max_val = _quantize(quantization_mode, concatenated_tensor_list)
+    """Concatenate the tensors (float32, CPU) and quantise them with one min/max (the branch's quantization_worker).
+    One concatenation of all tensors (the branch grew the vector tensor by tensor, about 12e9 element copies for a
+    GPT-2 upload; issue #58, F35): the same vector. Returns (quantised vector, shapes, min, max)."""
+    tensor_shapes = [tuple(int(d) for d in tensor.shape) for tensor in tensor_list]
+    flat = [tensor.cpu().numpy().ravel() for tensor in tensor_list]
+    concatenated = np.concatenate(flat) if flat else np.zeros(0, dtype=np.float32)
+    qvec, min_val, max_val = _quantize(quantization_mode, concatenated)
     return qvec, tensor_shapes, min_val, max_val
 
 
-def dequantize_tensor_list(quantization_mode, data, quantized_vector):
-    """Inverse of quantize_tensor_list from the received arrays (the branch's dequantization_parameter_server)."""
-    tensor_shapes = data['tensor_shapes'].tolist()
-    min_val = float(data['min_val'])
-    max_val = float(data['max_val'])
-
-    reconstructed = _dequantize(quantization_mode, quantized_vector, min_val, max_val)
-
-    gradients_reconstructed = []
-    global_index = 0
-    for shape in tensor_shapes:
-        numel = np.prod(shape)
-        start_index = global_index
-        end_index = global_index + numel
-
-        flat_slice = reconstructed[start_index:end_index]
-        tensor = torch.from_numpy(flat_slice.copy()).view(tuple(shape))
-
-        gradients_reconstructed.append(tensor)
-        global_index += numel
-
-    return gradients_reconstructed
-
-
-# ---- model state (PS -> client): an ordered dict of tensors
-
-def flatten_state_dict(state_dict):
-    flat_arrays = []
-    metadata = []
-
-    for key, tensor in state_dict.items():
-        tensor_np = tensor.cpu().numpy().flatten()
-        flat_arrays.append(tensor_np)
-        metadata.append((key, tensor.shape, tensor_np.size))
-
-    flat_vector = np.concatenate(flat_arrays)
-
-    return flat_vector, metadata
-
-
-def reconstruct_state_dict(flat_vector, metadata, dtype=np.float32, device='cpu'):
-    state_dict = OrderedDict()
-    offset = 0
-
-    for key, shape, numel in metadata:
-        flat_slice = flat_vector[offset:offset + numel]
-        tensor = torch.from_numpy(flat_slice.astype(dtype)).view(shape).to(device)
-        state_dict[key] = tensor
+def _split(reconstructed, shapes):
+    """The float32 tensors of ``shapes`` cut from the dequantised vector (each one its own copy)."""
+    tensors, offset = [], 0
+    for shape in shapes:
+        numel = int(np.prod(shape, dtype=np.int64))
+        tensors.append(torch.from_numpy(reconstructed[offset:offset + numel].copy()).view(tuple(shape)))
         offset += numel
-
-    return state_dict
-
-
-def quantize_state_dict(quantization_mode, ordered_dict):
-    """Flatten the state and quantise it with one min/max (the branch's quantization_parameter_server)."""
-    flat_vector, tensor_shapes = flatten_state_dict(ordered_dict)
-    qvec, min_val, max_val = _quantize(quantization_mode, flat_vector)
-    return qvec, tensor_shapes, min_val, max_val
+    return tensors
 
 
-def dequantize_state_dict(quantization_mode, data, quantized_vector):
-    """Inverse of quantize_state_dict (the branch's dequantization_worker)."""
-    tensor_shapes = data['tensor_shapes'].tolist()
-    min_val = float(data['min_val'])
-    max_val = float(data['max_val'])
+def dequantize_tensor_list(quantization_mode, quantized_vector, tensor_shapes, min_val, max_val):
+    """Inverse of quantize_tensor_list (the branch's dequantization_parameter_server): float32 tensors."""
+    reconstructed = _dequantize(quantization_mode, quantized_vector, float(min_val), float(max_val))
+    return _split(reconstructed, tensor_shapes)
 
-    reconstructed_qvec = _dequantize(quantization_mode, quantized_vector, min_val, max_val)
-    return reconstruct_state_dict(reconstructed_qvec, tensor_shapes)
+
+# ---- model state (PS -> client): the tensors of a state dict that own their storage
+
+def quantize_tensors(quantization_mode, tensors):
+    """Flatten the tensors (float32, CPU) and quantise them with one min/max (the branch's
+    quantization_parameter_server over the state dict). Returns (quantised vector, min, max)."""
+    flat = [tensor.cpu().numpy().ravel() for tensor in tensors]
+    flat_vector = np.concatenate(flat) if flat else np.zeros(0, dtype=np.float32)
+    return _quantize(quantization_mode, flat_vector)
+
+
+def dequantize_tensors(quantization_mode, quantized_vector, shapes, min_val, max_val):
+    """Inverse of quantize_tensors (the branch's dequantization_worker): float32 tensors of ``shapes``."""
+    reconstructed = _dequantize(quantization_mode, quantized_vector, float(min_val), float(max_val))
+    return _split(reconstructed, shapes)

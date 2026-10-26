@@ -1,17 +1,17 @@
-# Quick check script - save as check_data.py
+# Quick check of the prepared question-answering data (run from client/data/squad after prepare.py)
 import torch
 
-# Load and inspect the data
-train_data = torch.load('train_gpt2.bin')
-val_data = torch.load('val_gpt2.bin')
+# Load and inspect the data: a dict of tensors (format gdlt-squad-tensors-1), loaded without unpickling objects
+train_data = torch.load('train_gpt2.bin', weights_only=True)
+val_data = torch.load('val_gpt2.bin', weights_only=True)
 
-print("Training data type:", type(train_data))
-print("Training data length:", len(train_data))
+print("Training data format:", train_data.get("format"))
+print("Training data length:", len(train_data["input_ids"]))
+print("Validation data length:", len(val_data["input_ids"]))
 
 # Check first sample
-if len(train_data) > 0:
-    sample = train_data[0]
-    print("\nFirst sample keys:", sample.keys() if hasattr(sample, 'keys') else dir(sample))
-    print("Input IDs shape:", sample['input_ids'].shape if 'input_ids' in sample else "N/A")
-    print("Start position:", sample['start_positions'] if 'start_positions' in sample else "N/A")
-    print("End position:", sample['end_positions'] if 'end_positions' in sample else "N/A")
+if len(train_data["input_ids"]) > 0:
+    print("\nKeys:", [k for k in train_data if k != "format"])
+    print("Input IDs shape:", train_data["input_ids"][0].shape)
+    print("Start position:", train_data["start_positions"][0])
+    print("End position:", train_data["end_positions"][0])

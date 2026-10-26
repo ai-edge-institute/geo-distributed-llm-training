@@ -44,7 +44,7 @@
 # tokenised like client/data/squad/prepare.py); scn_prepare builds it under bin/heavy when missing.
 
 P3_SCN_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-: "${GDLT_DATA_SQUAD_FT:=$GDLT_V/p3/data/squad_subset}"
+: "${GDLT_DATA_SQUAD_FT:=$GDLT_V/p3/data/squad_subset_t}"
 
 SCN_PROFILE=gpu
 SCN_GPUS=1                 # both clients share one card

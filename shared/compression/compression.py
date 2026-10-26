@@ -12,9 +12,17 @@ Modes (``--payload_compression``, client and PS must agree):
 
 Only the per-round gradient upload (``ReceiveGradients``) and the updated-parameter download
 (``SendUpdatedParameters``) are compressed; the initial model, the restore path and the multi-PS all-reduce are
-not. The wire format is the branch's ``np.savez`` archive (keys ``quantized_vector`` or ``encoded_payload`` /
-``encoded_length`` / ``left`` / ``right`` / ``freq`` / ``symbol`` / ``root_idx``, plus ``tensor_shapes``,
-``min_val``, ``max_val`` and ``big_steps`` / ``model_version`` or ``version``), so the archives are the same bytes.
+not. The quantised values and the Huffman bytes are the branch's (``scripts/dev/compression_selftest.py``).
+
+Wire format (issue #58 / #60, archive format ``gdlt-payload-2``): an ``np.savez`` archive of plain numeric arrays,
+read with ``np.load(allow_pickle=False)``: ``header`` (UTF-8 JSON: format, kind, modes, min / max, the symbol count,
+the tensor shapes, for a model state the names and the tied aliases, ``big_steps`` / ``model_version`` or
+``version``, the Huffman bit count and segment size) and ``quantized_vector`` or, with Huffman coding,
+``encoded_payload``, ``left`` / ``right`` / ``freq`` / ``symbol`` (the tree) and ``sync`` (the bit offset of every
+segment, for the vectorised decoder). The decoder checks the arrays it expects, their types, and that the header's
+shapes add up to the decoded symbols; anything else is a ``ValueError``. A model state sends every storage once: a
+tied alias (GPT-2's ``lm_head.weight`` = ``transformer.wte.weight``) is listed by name and rebuilt as the same tensor
+on the receiving side (before, it was quantised and sent twice, and the logged ratio counted it twice).
 
 The branch printed its metrics to stdout on every round; here every encode / decode returns a
 ``CompressionStats`` and the caller logs one line (and fills the telemetry fields).
@@ -22,6 +30,7 @@ The branch printed its metrics to stdout on every round; here every encode / dec
 
 from dataclasses import dataclass
 import io
+import json
 import time
 
 import numpy as np
@@ -50,9 +59,42 @@ def skew_factor(quantization_mode, array):
 
 def raw_tensor_bytes(tensors, dtype):
     """Uncompressed size of a payload: the tensors' elements at the wire dtype (``numel * element_size``).
-    The denominator of ``CompressionStats.ratio`` on the client and of the PS ``comp_ratio``."""
+    The denominator of ``CompressionStats.ratio`` on the client and of the PS ``comp_ratio``; for a model state the
+    caller passes the tensors that own their storage (``split_aliases``), which is what is sent."""
     itemsize = torch.empty((), dtype=dtype).element_size()
     return sum(int(t.numel()) for t in tensors) * itemsize
+
+
+def storage_key(tensor):
+    """Two tensors with the same key are the same data (tied parameters, views of one storage)."""
+    return (tensor.untyped_storage().data_ptr(), tensor.storage_offset(), tuple(tensor.shape), tuple(tensor.stride()),
+            tensor.dtype)
+
+
+def split_aliases(state_dict):
+    """``(owners, aliases)``: the ``(name, tensor)`` pairs of a state dict whose data is not an earlier entry's, in
+    order, and ``{alias: canonical}`` for the others (GPT-2's ``lm_head.weight`` -> ``transformer.wte.weight``)."""
+    owners, aliases, first = [], {}, {}
+    for name, tensor in state_dict.items():
+        key = storage_key(tensor)
+        if key in first:
+            aliases[name] = first[key]
+        else:
+            first[key] = name
+            owners.append((name, tensor))
+    return owners, aliases
+
+
+def cast_state(state_dict, dtype):
+    """``{name: tensor.to(dtype)}`` that keeps tied aliases tied: every storage is converted once and its aliases
+    share the result (``.to`` per entry made two tensors of GPT-2's tied embedding, sent twice by ``torch.save``;
+    issue #58, F34)."""
+    owners, aliases = split_aliases(state_dict)
+    cast = {name: tensor.to(dtype) for name, tensor in owners}
+    return {name: cast[aliases.get(name, name)] for name in state_dict}
+
+
+ARCHIVE_FORMAT = "gdlt-payload-2"
 
 
 @dataclass
@@ -104,6 +146,16 @@ class CompressionStats:
         return line
 
 
+def _header_array(header):
+    return np.frombuffer(json.dumps(header, separators=(",", ":")).encode("utf-8"), dtype=np.uint8)
+
+
+def _shape_list(value, what):
+    if not isinstance(value, list) or not all(isinstance(d, int) and not isinstance(d, bool) and d >= 0 for d in value):
+        raise ValueError(f"payload: bad shape of {what}: {value!r}")
+    return tuple(value)
+
+
 class PayloadCodec:
     """Encodes and decodes the per-round payloads for one ``--payload_compression`` / ``--quantization_mode``."""
 
@@ -131,38 +183,90 @@ class PayloadCodec:
         return CompressionStats(mode=self.mode, quantization_mode=self.quantization_mode)
 
     def _compress_vector(self, quantized_vector, stats):
-        """Huffman stage (quant_huffman only): the archive fields that replace ``quantized_vector``."""
+        """The archive arrays of the quantised vector and the header's ``huffman`` entry (None without Huffman)."""
         if not self.huffman:
-            return {"quantized_vector": np.asarray(quantized_vector)}
+            return {"quantized_vector": np.asarray(quantized_vector)}, None
         start_time = time.time()
-        tree = hc.build_huffman_tree(quantized_vector.flatten())
+        flat = quantized_vector.ravel()
+        tree = hc.build_huffman_tree(flat)
         codebook = hc.generate_codes(tree)
-        encoded, encoded_length = hc.huffman_encode(quantized_vector.flatten(), codebook)
+        segment = hc.segment_size(flat.size)
+        encoded, nbits, sync = hc.huffman_encode(flat, codebook, segment=segment)
+        sync = sync.astype(np.uint32 if nbits < 2 ** 32 else np.uint64)
         left, right, freq, symbol = hc.serialize_tree(tree)
         stats.time_encode = time.time() - start_time
         stats.skew = float(skew_factor(self.quantization_mode, quantized_vector))
-        stats.overhead_bytes += left.nbytes + right.nbytes + freq.nbytes + symbol.nbytes
-        return dict(encoded_payload=encoded, encoded_length=encoded_length,
-                    left=left, right=right, freq=freq, symbol=symbol, root_idx=np.int32(0))
+        stats.overhead_bytes += left.nbytes + right.nbytes + freq.nbytes + symbol.nbytes + sync.nbytes
+        return (dict(encoded_payload=encoded, left=left, right=right, freq=freq, symbol=symbol, sync=sync),
+                {"nbits": int(nbits), "segment": int(segment)})
 
-    def _quantized_vector(self, data, stats):
-        """The quantised vector of a received archive (Huffman-decoded first with quant_huffman)."""
-        if self.huffman:
-            start_time = time.time()
-            tree = hc.deserialize_tree(data["left"], data["right"], data["freq"], data["symbol"], data["root_idx"])
-            decoded = hc.huffman_decode(data["encoded_payload"], int(data["encoded_length"]), tree)
-            stats.time_encode = time.time() - start_time
-            quantized_vector = decoded
-        else:
-            quantized_vector = data["quantized_vector"]
-        return np.array(quantized_vector, dtype=qz.quantized_dtype(self.quantization_mode))
-
-    def _archive(self, stats, original_bytes, **fields):
+    def _archive(self, stats, original_bytes, header, arrays):
+        header = dict(header, format=ARCHIVE_FORMAT, mode=self.mode, quantization_mode=self.quantization_mode)
+        header_array = _header_array(header)
+        stats.overhead_bytes += header_array.nbytes
         buffer = io.BytesIO()
-        np.savez(buffer, **fields)
+        np.savez(buffer, header=header_array, **arrays)
         stats.payload_bytes = buffer.getbuffer().nbytes
         stats.original_bytes = original_bytes
         return buffer
+
+    def _open(self, buffer, kind, stats):
+        """The header and the quantised vector of a received archive (seeked to 0), checked strictly."""
+        stats.payload_bytes = buffer.getbuffer().nbytes
+        try:
+            data = np.load(buffer, allow_pickle=False)
+            files = set(data.files)
+            header = json.loads(bytes(data["header"]).decode("utf-8")) if "header" in files else None
+        except Exception as e:
+            raise ValueError(f"payload: not a compressed archive ({type(e).__name__}: {e})") from None
+        if not isinstance(header, dict) or header.get("format") != ARCHIVE_FORMAT:
+            raise ValueError(f"payload: archive format {header.get('format') if isinstance(header, dict) else None!r}, "
+                             f"expected {ARCHIVE_FORMAT} (a sender of another version?)")
+        if header.get("kind") != kind or header.get("mode") != self.mode \
+                or header.get("quantization_mode") != self.quantization_mode:
+            raise ValueError(f"payload: a {header.get('kind')} archive of {header.get('mode')} "
+                             f"({header.get('quantization_mode')}), expected {kind} of {self.describe()}")
+        count = header.get("count")
+        lo, hi = header.get("min"), header.get("max")
+        if not isinstance(count, int) or count < 0 or not all(isinstance(x, (int, float)) for x in (lo, hi)):
+            raise ValueError("payload: bad count / min / max in the header")
+        qdtype = qz.quantized_dtype(self.quantization_mode)
+        expected = {"header"} | ({"encoded_payload", "left", "right", "freq", "symbol", "sync"} if self.huffman
+                                 else {"quantized_vector"})
+        if files != expected:
+            raise ValueError(f"payload: arrays {sorted(files)}, expected {sorted(expected)}")
+        try:
+            if self.huffman:
+                start_time = time.time()
+                hf = header.get("huffman") or {}
+                arrays = {k: data[k] for k in ("encoded_payload", "left", "right", "symbol", "sync")}
+                for k, dtypes in (("encoded_payload", (np.uint8,)), ("left", (np.int32,)), ("right", (np.int32,)),
+                                  ("symbol", (np.int32,)), ("sync", (np.uint32, np.uint64))):
+                    if arrays[k].ndim != 1 or arrays[k].dtype not in [np.dtype(t) for t in dtypes]:
+                        raise ValueError(f"payload: bad array {k} ({arrays[k].dtype}, {arrays[k].ndim}-d)")
+                if not isinstance(hf.get("nbits"), int) or not isinstance(hf.get("segment"), int):
+                    raise ValueError("payload: bad Huffman entry in the header")
+                symbols = arrays["symbol"]
+                if (symbols >= np.iinfo(qdtype).max + 1).any():
+                    raise ValueError("payload: a Huffman symbol outside the quantisation range")
+                quantized_vector = hc.huffman_decode_segments(
+                    arrays["encoded_payload"], hf["nbits"], arrays["left"], arrays["right"], symbols, count,
+                    arrays["sync"], hf["segment"], qdtype)
+                stats.time_encode = time.time() - start_time
+            else:
+                quantized_vector = data["quantized_vector"]
+                if quantized_vector.dtype != qdtype or quantized_vector.ndim != 1 or quantized_vector.size != count:
+                    raise ValueError(f"payload: quantized_vector {quantized_vector.dtype} of {quantized_vector.size}, "
+                                     f"expected {np.dtype(qdtype)} of {count}")
+        except KeyError as e:
+            raise ValueError(f"payload: missing array {e}") from None
+        return header, quantized_vector
+
+    @staticmethod
+    def _check_total(shapes, count):
+        total = sum(int(np.prod(s, dtype=np.int64)) for s in shapes)
+        if total != count:
+            raise ValueError(f"payload: the tensor shapes hold {total} values, the archive {count}")
 
     # ---- client -> PS: gradients
     def encode_gradients(self, grads, big_steps, model_version, dtype=torch.float32):
@@ -174,55 +278,60 @@ class PayloadCodec:
         start_time = time.time()
         quantized_vector, tensor_shapes, min_val, max_val = qz.quantize_tensor_list(self.quantization_mode, grads_payload)
         stats.time_quant = time.time() - start_time
-        stats.overhead_bytes = (np.asarray(tensor_shapes, dtype=object).nbytes + np.asarray(min_val).nbytes
-                                + np.asarray(max_val).nbytes)
-        vector_fields = self._compress_vector(quantized_vector, stats)
-        buffer = self._archive(stats, original, **vector_fields,
-                               tensor_shapes=np.asarray(tensor_shapes, dtype=object),
-                               min_val=np.asarray(min_val),
-                               max_val=np.asarray(max_val),
-                               big_steps=big_steps,
-                               model_version=model_version)
-        return buffer, stats
+        arrays, huffman = self._compress_vector(quantized_vector, stats)
+        header = {"kind": "gradients", "count": int(quantized_vector.size), "min": float(min_val),
+                  "max": float(max_val), "shapes": [list(s) for s in tensor_shapes], "big_steps": int(big_steps),
+                  "model_version": int(model_version), "huffman": huffman}
+        return self._archive(stats, original, header, arrays), stats
 
     def decode_gradients(self, buffer):
         """Returns (grads, big_steps, model_version, CompressionStats) from a received archive (seeked to 0)."""
         stats = self._stats()
-        stats.payload_bytes = buffer.getbuffer().nbytes
-        data = np.load(buffer, allow_pickle=True)
-        quantized_vector = self._quantized_vector(data, stats)
+        header, quantized_vector = self._open(buffer, "gradients", stats)
+        shapes = [_shape_list(s, f"gradient {i}") for i, s in enumerate(header.get("shapes") or [])]
+        self._check_total(shapes, header["count"])
+        if not isinstance(header.get("big_steps"), int) or not isinstance(header.get("model_version"), int):
+            raise ValueError("payload: bad big_steps / model_version in the header")
         start_time = time.time()
-        grads = qz.dequantize_tensor_list(self.quantization_mode, data, quantized_vector)
+        grads = qz.dequantize_tensor_list(self.quantization_mode, quantized_vector, shapes, header["min"], header["max"])
         stats.time_quant = time.time() - start_time
-        return grads, int(data['big_steps']), int(data['model_version']), stats
+        return grads, header["big_steps"], header["model_version"], stats
 
     # ---- PS -> client: model state
     def encode_state(self, state_dict, version, dtype=torch.float32):
-        """Returns (BytesIO archive, CompressionStats) for the full model state."""
+        """Returns (BytesIO archive, CompressionStats) for the full model state; every storage is sent once."""
         stats = self._stats()
-        original = raw_tensor_bytes(state_dict.values(), dtype)   # the uncompressed size, for the ratio
+        owners, aliases = split_aliases(state_dict)
+        original = raw_tensor_bytes([t for _, t in owners], dtype)   # the uncompressed size, for the ratio
 
         start_time = time.time()
-        quantized_vector, tensor_shapes, min_val, max_val = qz.quantize_state_dict(self.quantization_mode, state_dict)
+        quantized_vector, min_val, max_val = qz.quantize_tensors(self.quantization_mode, [t for _, t in owners])
         stats.time_quant = time.time() - start_time
-        stats.overhead_bytes = (np.asarray(tensor_shapes, dtype=object).nbytes + np.asarray(min_val).nbytes
-                                + np.asarray(max_val).nbytes)
-        vector_fields = self._compress_vector(quantized_vector, stats)
-        buffer = self._archive(stats, original, **vector_fields,
-                               tensor_shapes=np.asarray(tensor_shapes, dtype=object),
-                               min_val=np.asarray(min_val),
-                               max_val=np.asarray(max_val),
-                               version=version)
-        return buffer, stats
+        arrays, huffman = self._compress_vector(quantized_vector, stats)
+        header = {"kind": "state", "count": int(quantized_vector.size), "min": float(min_val), "max": float(max_val),
+                  "keys": list(state_dict), "tensors": [[name, list(t.shape)] for name, t in owners],
+                  "aliases": aliases, "version": int(version), "huffman": huffman}
+        return self._archive(stats, original, header, arrays), stats
 
     def decode_state(self, buffer, dtype=torch.float32):
-        """Returns (state dict, version, CompressionStats) from a received archive (seeked to 0)."""
+        """Returns (state dict, version, CompressionStats) from a received archive (seeked to 0); a tied alias is the
+        same tensor as its canonical entry."""
         stats = self._stats()
-        stats.payload_bytes = buffer.getbuffer().nbytes
-        data = np.load(buffer, allow_pickle=True)
-        quantized_vector = self._quantized_vector(data, stats)
+        header, quantized_vector = self._open(buffer, "state", stats)
+        tensors, keys, aliases = header.get("tensors"), header.get("keys"), header.get("aliases")
+        if not isinstance(tensors, list) or not isinstance(keys, list) or not isinstance(aliases, dict) \
+                or not all(isinstance(t, list) and len(t) == 2 and isinstance(t[0], str) for t in tensors):
+            raise ValueError("payload: bad tensors / keys / aliases in the header")
+        names = [t[0] for t in tensors]
+        shapes = [_shape_list(t[1], t[0]) for t in tensors]
+        self._check_total(shapes, header["count"])
+        if sorted(keys) != sorted(set(names) | set(aliases)) or len(set(keys)) != len(keys) \
+                or any(c not in names for c in aliases.values()) or not isinstance(header.get("version"), int):
+            raise ValueError("payload: the header's keys, tensors and aliases do not match")
         start_time = time.time()
-        state = qz.dequantize_state_dict(self.quantization_mode, data, quantized_vector)
+        owned = dict(zip(names, qz.dequantize_tensors(self.quantization_mode, quantized_vector, shapes,
+                                                      header["min"], header["max"])))
         stats.time_quant = time.time() - start_time
+        state = {k: owned[aliases.get(k, k)] for k in keys}
         updated_params = {k: v.to(dtype) for k, v in state.items()}
-        return updated_params, int(data['version']), stats
+        return updated_params, header["version"], stats

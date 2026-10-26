@@ -7,7 +7,7 @@
 # (plus the test-accuracy pass over the client's half of the validation split). gpu profile, E tier
 # (state_stats.json of the sync checkpoints). Modular CLI only (refactor-phase2 after the merge with main).
 source "$(dirname "${BASH_SOURCE[0]}")/_p3_ft.sh"
-: "${GDLT_DATA_SQUAD_FULL:=$GDLT_V/p3/data/squad_full}"
+: "${GDLT_DATA_SQUAD_FULL:=$GDLT_V/p3/data/squad_full_t}"
 SCN_TIER=E
 SCN_GPUS=2
 SCN_CLIENTS=2
