@@ -40,7 +40,7 @@ refuses any other bucket, and the harness' `influx_tool.py env` refuses `*_synth
 
 | launcher | telemetry |
 |---|---|
-| `scripts/ps/run_ps.sh`, `scripts/ps/run_ps_fedavg.sh`, `scripts/pretrain/sites/run_ps{0,1}.sh`, `make start_ps` | `--enable_stats_upload --run_name "$GDLT_RUN_NAME"` when `GDLT_RUN_NAME` is set; `run_ps{0,1}.sh` default `GDLT_SITE` to `ps0` / `ps1` |
+| `scripts/ps/run_ps.sh`, `scripts/ps/run_ps_fedavg.sh`, `scripts/pretrain/sites/run_ps{0,1}.sh`, `make start_ps` | `--enable_stats_upload` when `GDLT_INFLUX_URL` (or `VIS_INFLUX_URL`) is set, `--run_name "$GDLT_RUN_NAME"` whenever that is set; `GDLT_RUN_NAME` without a URL prints `telemetry off: GDLT_INFLUX_URL is not set` on stderr and the PS starts without telemetry (the PS refuses `--enable_stats_upload` without the settings); `run_ps{0,1}.sh` default `GDLT_SITE` to `ps0` / `ps1` |
 | `scripts/pretrain/sites/run_{osu,utaustin,wisc}.sh`, `scripts/pretrain/run_llama_{osu,utaustin}.sh`, `make start_client_*` | `--enable_stats_upload` when `GDLT_INFLUX_URL` (or `VIS_INFLUX_URL`) is set, plus `--run_name "$GDLT_RUN_NAME"` when that is set; `GDLT_SITE` defaults to the site name |
 | `scripts/finetune/sites/run_<site>.sh` | as above; the YAML `run_name` becomes `$GDLT_RUN_NAME` when set, the run directory gets `--run_name_suffix site_<SITE>`; `GDLT_SITE` = the lower-case site name |
 | `scripts/finetune/sites/test_local.sh` | PS and clients share `GDLT_RUN_NAME` (default `hybrid_demo`); client directories `<run>_client<r>` |
@@ -158,7 +158,8 @@ Addition (issue #54): the PS type `dropped_workers`. Nothing was renamed.
 - `comp_ratio` on the client uses the raw tensor bytes as denominator, like the PS (v2 used the size of a
   `torch.save` archive of the payload, which adds the pickle overhead).
 - The client run tag drops `--run_name_suffix`.
-- The PS launchers pass `--enable_stats_upload --run_name "$GDLT_RUN_NAME"`; the client launchers share
+- The PS launchers pass `--enable_stats_upload --run_name "$GDLT_RUN_NAME"` (since issue #57 the upload
+  follows `GDLT_INFLUX_URL`, as on the clients; see "Launchers"); the client launchers share
   `GDLT_RUN_NAME` and set `GDLT_SITE`. `--disable_opentele` and the OpenTelemetry service of
   `docker-compose.yml` are gone (no OpenTelemetry exporter exists in the code).
 

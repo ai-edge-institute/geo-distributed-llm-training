@@ -4,8 +4,8 @@
 #   - view all available commands: make help
 #   - site settings (conda env, hosts, ports, InfluxDB): copy sites.env.example to sites.env
 #     and edit it, or override on the command line (make start_ps PPORT=4262 ...)
-#   - telemetry (docs/telemetry.md): the client upload is on when GDLT_INFLUX_URL is set (flag
-#     --enable_stats_upload); the PS upload when GDLT_RUN_NAME is set (the run tag of PS and clients)
+#   - telemetry (docs/telemetry.md): the client and PS uploads are on when GDLT_INFLUX_URL is set (flag
+#     --enable_stats_upload); GDLT_RUN_NAME is the run tag of PS and clients
 #   - before dataset prep.: export HF_HOME=<your HF cache>
 #####################################################################
 
@@ -105,7 +105,7 @@ help:
 	@echo "  SITE_PS_ADDR=<host>     (PS host)                current: $(SITE_PS_ADDR)"
 	@echo "  GDLT_INFLUX_URL=<url>   (InfluxDB; empty = off)  current: $(GDLT_INFLUX_URL)"
 	@echo "  GDLT_INFLUX_BUCKET=<b>  (InfluxDB bucket)        current: $(GDLT_INFLUX_BUCKET)"
-	@echo "  GDLT_RUN_NAME=<tag>     (run tag; PS upload on)  current: $(GDLT_RUN_NAME)"
+	@echo "  GDLT_RUN_NAME=<tag>     (run tag of PS, clients) current: $(GDLT_RUN_NAME)"
 	@echo "  TEST_TMUX_SESSION=<nm>  (tmux session name)      current: $(TEST_TMUX_SESSION)"
 	@echo "  DEMO_CONFIG=<yaml>      (demo client config)     current: $(DEMO_CONFIG)"
 	@echo "  DEMO_CLIENTS=<int>      (demo clients)           current: $(DEMO_CLIENTS)"

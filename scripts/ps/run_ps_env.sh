@@ -6,7 +6,9 @@
 #   RPC_MASTER_PORT    port (default 4242)
 #   LOG_FOLDER         --log_folder (default: the parameter server's own, runs_ps)
 #   USE_LOW_PRECISION  true or 1: --use_low_precision
-#   GDLT_RUN_NAME, GDLT_INFLUX_*, GDLT_SITE  telemetry, see scripts/ps/run_ps.sh
+#   GDLT_INFLUX_*      telemetry on when GDLT_INFLUX_URL is set (ORG, TOKEN, BUCKET too; see scripts/ps/run_ps.sh)
+#   GDLT_RUN_NAME      run tag of the PS telemetry (without GDLT_INFLUX_URL: 'telemetry off' on stderr)
+#   GDLT_SITE          site tag of the PS telemetry
 cd "$(dirname "$(readlink -f "$0")")/../.."   # repo root (the image keeps the repository layout under /app)
 ARGS=()
 if [ -n "${LOG_FOLDER:-}" ]; then ARGS+=(--log_folder "$LOG_FOLDER"); fi
