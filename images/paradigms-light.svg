@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 528" width="980" height="528" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+<rect x="10" y="10" width="470" height="418" rx="6" fill="none" stroke="#d0d7de" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="30.0" y="38.0" font-size="14" font-weight="bold" fill="#1f2328">Paradigm 1 · federated pretraining</text>
+<text x="30.0" y="56.6" font-size="12" fill="#59636e">task_type: pretrain</text>
+<rect x="30" y="76" width="430" height="96" rx="6" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.5"/>
+<text x="42.0" y="99.2" font-size="14" font-weight="bold" fill="#1f2328">Client: every parameter trains</text>
+<text x="42.0" y="119.4" font-size="13" fill="#1f2328">PretrainTask · GPT-2 or LLaMA · FSDP under torchrun</text>
+<text x="42.0" y="138.0" font-size="12" fill="#59636e">sends global − local of every parameter</text>
+<rect x="30" y="316" width="430" height="96" rx="6" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.5"/>
+<text x="42.0" y="339.2" font-size="14" font-weight="bold" fill="#1f2328">PS --task_type pretrain: PretrainRounds</text>
+<text x="42.0" y="359.3" font-size="13" fill="#1f2328">mean of the pseudo-gradients, SGD at lr 1</text>
+<text x="42.0" y="377.9" font-size="12" fill="#59636e">several PSs all-reduce over gloo</text>
+<polyline points="70.0,172.0 70.0,316.0" fill="none" stroke="#0969da" stroke-width="2.5"/>
+<polygon points="70.0,316.0 75.5,305.0 64.5,305.0" fill="#0969da"/>
+<polyline points="420.0,316.0 420.0,172.0" fill="none" stroke="#1f2328" stroke-width="2.0"/>
+<polygon points="420.0,172.0 414.5,183.0 425.5,183.0" fill="#1f2328"/>
+<text x="82.0" y="196.0" font-size="13" font-weight="bold" fill="#0969da">pseudo-gradient of every parameter</text>
+<text x="82.0" y="214.6" font-size="12" fill="#59636e">GPT-2 124M: about 0.5 GB (fp32)</text>
+<text x="408.0" y="268.0" font-size="13" font-weight="bold" text-anchor="end" fill="#1f2328">the whole global model</text>
+<text x="408.0" y="286.6" font-size="12" text-anchor="end" fill="#59636e">version v+1</text>
+<rect x="500" y="10" width="470" height="418" rx="6" fill="none" stroke="#d0d7de" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="520.0" y="38.0" font-size="14" font-weight="bold" fill="#1f2328">Paradigm 2 · federated fine-tuning</text>
+<text x="520.0" y="56.6" font-size="12" fill="#59636e">task_type: finetune · adaptation: lora | ravan | hybrid_lora</text>
+<rect x="520" y="76" width="430" height="96" rx="6" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.5"/>
+<text x="532.0" y="99.2" font-size="14" font-weight="bold" fill="#1f2328">Client: frozen backbone + adapters</text>
+<text x="532.0" y="119.4" font-size="13" fill="#1f2328">FinetuneTask · LoRA (FedIT), RAVAN, hybrid LoRA</text>
+<text x="532.0" y="138.0" font-size="12" fill="#59636e">text generation or SQuAD question answering</text>
+<rect x="520" y="316" width="430" height="96" rx="6" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.5"/>
+<text x="532.0" y="339.2" font-size="14" font-weight="bold" fill="#1f2328">PS --task_type finetune: FinetuneRounds</text>
+<text x="532.0" y="359.3" font-size="13" fill="#1f2328">mean per named parameter (RAVAN: of the products)</text>
+<text x="532.0" y="377.9" font-size="12" fill="#59636e">--sync_mode sync | async</text>
+<polyline points="560.0,172.0 560.0,316.0" fill="none" stroke="#0969da" stroke-width="2.5"/>
+<polygon points="560.0,316.0 565.5,305.0 554.5,305.0" fill="#0969da"/>
+<polyline points="910.0,316.0 910.0,172.0" fill="none" stroke="#1f2328" stroke-width="2.0"/>
+<polygon points="910.0,172.0 904.5,183.0 915.5,183.0" fill="#1f2328"/>
+<text x="572.0" y="196.0" font-size="13" font-weight="bold" fill="#0969da">pseudo-gradients of the adapters</text>
+<text x="572.0" y="214.6" font-size="12" fill="#59636e">RAVAN: the head products s·R</text>
+<text x="572.0" y="233.2" font-size="12" fill="#59636e">GPT-2 LoRA: about 4.5 MB per round</text>
+<text x="898.0" y="268.0" font-size="13" font-weight="bold" text-anchor="end" fill="#1f2328">their global values</text>
+<text x="898.0" y="286.6" font-size="12" text-anchor="end" fill="#59636e">RAVAN: the mean</text>
+<rect x="10" y="444" width="960" height="74" rx="6" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.5"/>
+<text x="22.0" y="467.2" font-size="14" font-weight="bold" fill="#1f2328">Shared by both paradigms</text>
+<text x="22.0" y="485.8" font-size="12" fill="#1f2328">the generic training loop · the gRPC protocol and its sessions · round and acknowledgement timeouts</text>
+<text x="22.0" y="504.4" font-size="12" fill="#1f2328">client restore and PS reconnect · checkpoints and resume · telemetry contract v2.1</text>
+</svg>

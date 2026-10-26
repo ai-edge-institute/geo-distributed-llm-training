@@ -1,12 +1,19 @@
 # Architecture
 
 This document describes how the backbone is put together: the components and how one training round flows
-through them, the gRPC protocol, then each module in detail. Usage is in `README.md`, finetuning in
+through them, the gRPC protocol, then each module in detail. Usage is in `docs/usage.md`, finetuning in
 `docs/finetuning.md`, the test harness in `docs/validation.md`, the mapping to the position paper
 ("Democratizing LLM Training with the Edge") in `docs/paper-mapping.md`. The overview sections are seeded from the
 branch study written before the 2026 consolidation and corrected to the merged code.
 
 ## Overview
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/topology-dark.svg">
+  <img alt="Two sites, each a client, send pseudo-gradients to a parameter server over gRPC and load the global model it sends back; a second parameter server and InfluxDB with Grafana are optional." src="../images/topology-light.svg">
+</picture>
+
+Inside a client and a parameter server:
 
 ```
  site A (one node)                                   site B (one node)
@@ -63,7 +70,33 @@ The same split in the code (sections, Algorithm 1 and protocol steps: `docs/pape
 
 `BaseTask` (`client/tasks/base_task.py`) is the interface between the two levels.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/paradigms-dark.svg">
+  <img alt="Pretraining sends the pseudo-gradient of every parameter and gets the whole model back; fine-tuning sends the pseudo-gradients of the adapters and gets their global values back; both share the training loop, the protocol, recovery, checkpoints and telemetry." src="../images/paradigms-light.svg">
+</picture>
+
 ### One round
+
+```mermaid
+sequenceDiagram
+    participant C0 as Client 0 (bootstrap)
+    participant PS as Parameter server
+    participant C1 as Client 1
+    C0->>PS: join (rank, task type, adaptation, compression)
+    C1->>PS: join
+    C0->>PS: initial model
+    PS->>C1: initial model
+    loop every round
+        Note over C0,C1: local training for H big steps or T seconds
+        C0->>PS: pseudo-gradient (global - local, version v)
+        C1->>PS: pseudo-gradient (global - local, version v)
+        Note over PS: mean, SGD at learning rate 1, version v+1
+        PS->>C0: global model v+1
+        PS->>C1: global model v+1
+        C0->>PS: acknowledgement
+        C1->>PS: acknowledgement
+    end
+```
 
 1. **Join and initial model.** Every client joins first (`NegotiateInitialUpload`, before it loads its data and its
    model): the PS checks the rank, the task type, the adaptation and the payload compression and hands out a
@@ -204,6 +237,11 @@ the model). Multi-PS groups cannot replace a member (the gloo group is fixed at 
 
 ## Repository layout
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/repository-dark.svg">
+  <img alt="client/ and server/ both import shared/; scripts/ holds the launchers and the harness; blue outlines mark the extension points." src="../images/repository-light.svg">
+</picture>
+
 ```
 client/
   main.py                 entry point and generic loop (see "Client entry and tasks")
@@ -242,7 +280,11 @@ scripts/
   pretrain/ (sites/), ps/, finetune/ (sites/, tools/), sample/   launchers
   dev/equiv/              equivalence harness; dev/smoke_pretrain.sh (tmux demo, via the Makefile), dev/compression_selftest.py
   ci/                     the CI checks: check_scripts.sh, repo_hygiene.sh, proto_stubs.sh, q1c_cpu.sh
-docs/                     architecture.md, finetuning.md, validation.md, colosseum.md
+docs/                     usage.md, architecture.md, paper-mapping.md, finetuning.md, telemetry.md, validation.md,
+                          colosseum.md, history.md
+tests/golden/Q1c/         the golden of the CPU CI
+images/                   figures of the README and of docs/ (light and dark SVG)
+third_party/              licence texts of code that came from other projects
 runs/<run_name>/          client outputs: logs/, ckpt/rank<N>/, artifacts/rank<N>/ (git-ignored)
 runs_ps/<port>/           parameter-server log (git-ignored)
 ```
@@ -294,7 +336,7 @@ runs_ps/<port>/           parameter-server log (git-ignored)
   (`task.restore_optimizer`: under torchrun every rank takes its shard of the full state with
   `FSDP.optim_state_dict_to_load`; hybrid LoRA both optimizers and its phase), LR schedule, data position (the first
   `resume_iter` batches are skipped) and the step-based sync schedule follow; the evaluation of a regular
-  checkpoint's iteration and the version-0 sync checkpoint are not repeated (README, "Run directories").
+  checkpoint's iteration and the version-0 sync checkpoint are not repeated (`docs/usage.md`, "Run directories").
 
 ## Telemetry
 

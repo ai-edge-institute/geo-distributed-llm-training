@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 430" width="980" height="430" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+<rect x="40" y="20" width="340" height="92" rx="6" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.5"/>
+<text x="52.0" y="43.2" font-size="14" font-weight="bold" fill="#1f2328">Site A · client, worker 0</text>
+<text x="52.0" y="63.4" font-size="13" fill="#1f2328">python -m client.main on one GPU</text>
+<text x="52.0" y="82.0" font-size="12" fill="#59636e">uploads the initial model (bootstrap)</text>
+<rect x="600" y="20" width="340" height="92" rx="6" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.5"/>
+<text x="612.0" y="43.2" font-size="14" font-weight="bold" fill="#1f2328">Site B · client, worker 1</text>
+<text x="612.0" y="63.4" font-size="13" fill="#1f2328">torchrun -m client.main, FSDP on 4 GPUs</text>
+<text x="612.0" y="82.0" font-size="12" fill="#59636e">FSDP rank 0 talks to the server</text>
+<rect x="300" y="300" width="380" height="112" rx="6" fill="#f6f8fa" stroke="#8c959f" stroke-width="1.5"/>
+<text x="312.0" y="323.2" font-size="14" font-weight="bold" fill="#1f2328">Parameter server (PS rank 0)</text>
+<text x="312.0" y="343.3" font-size="13" fill="#1f2328">python -m server.parameter_server</text>
+<text x="312.0" y="363.5" font-size="13" fill="#1f2328">averages the pseudo-gradients, SGD at lr 1</text>
+<text x="312.0" y="382.1" font-size="12" fill="#59636e">keeps the global model and its version</text>
+<rect x="740" y="300" width="220" height="112" rx="6" fill="none" stroke="#8c959f" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="752.0" y="323.2" font-size="14" font-weight="bold" fill="#1f2328">PS rank 1 (optional)</text>
+<text x="752.0" y="343.3" font-size="13" fill="#1f2328">serves its own clients</text>
+<text x="752.0" y="361.9" font-size="12" fill="#59636e">all-reduce over gloo every</text>
+<text x="752.0" y="380.6" font-size="12" fill="#59636e">--ps_sync_interval rounds</text>
+<rect x="20" y="300" width="220" height="112" rx="6" fill="none" stroke="#8c959f" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="32.0" y="323.2" font-size="14" font-weight="bold" fill="#1f2328">InfluxDB + Grafana</text>
+<text x="32.0" y="343.3" font-size="13" fill="#1f2328">optional telemetry</text>
+<text x="32.0" y="361.9" font-size="12" fill="#59636e">--enable_stats_upload</text>
+<text x="32.0" y="380.6" font-size="12" fill="#59636e">on the clients and the PS</text>
+<polyline points="320.0,112.0 320.0,300.0" fill="none" stroke="#0969da" stroke-width="2.5"/>
+<polygon points="320.0,300.0 325.5,289.0 314.5,289.0" fill="#0969da"/>
+<polyline points="360.0,300.0 360.0,112.0" fill="none" stroke="#1f2328" stroke-width="2.0"/>
+<polygon points="360.0,112.0 354.5,123.0 365.5,123.0" fill="#1f2328"/>
+<text x="308.0" y="196.0" font-size="13" font-weight="bold" text-anchor="end" fill="#0969da">pseudo-gradient</text>
+<text x="308.0" y="214.6" font-size="12" text-anchor="end" fill="#59636e">global − local, version v</text>
+<text x="372.0" y="168.0" font-size="13" font-weight="bold" fill="#1f2328">global model</text>
+<text x="372.0" y="186.6" font-size="12" fill="#59636e">version v+1</text>
+<polyline points="620.0,300.0 620.0,112.0" fill="none" stroke="#1f2328" stroke-width="2.0"/>
+<polygon points="620.0,112.0 614.5,123.0 625.5,123.0" fill="#1f2328"/>
+<polyline points="660.0,112.0 660.0,300.0" fill="none" stroke="#0969da" stroke-width="2.5"/>
+<polygon points="660.0,300.0 665.5,289.0 654.5,289.0" fill="#0969da"/>
+<text x="608.0" y="240.0" font-size="13" font-weight="bold" text-anchor="end" fill="#1f2328">global model</text>
+<text x="608.0" y="258.6" font-size="12" text-anchor="end" fill="#59636e">version v+1</text>
+<text x="672.0" y="196.0" font-size="13" font-weight="bold" fill="#0969da">pseudo-gradient</text>
+<text x="672.0" y="214.6" font-size="12" fill="#59636e">global − local, version v</text>
+<polyline points="680.0,356.0 740.0,356.0" fill="none" stroke="#59636e" stroke-width="2.0"/>
+<polygon points="680.0,356.0 691.0,361.5 691.0,350.5" fill="#59636e"/>
+<polygon points="740.0,356.0 729.0,350.5 729.0,361.5" fill="#59636e"/>
+<polyline points="300.0,356.0 240.0,356.0" fill="none" stroke="#59636e" stroke-width="2.0" stroke-dasharray="6 4"/>
+<polygon points="240.0,356.0 251.0,361.5 251.0,350.5" fill="#59636e"/>
+</svg>

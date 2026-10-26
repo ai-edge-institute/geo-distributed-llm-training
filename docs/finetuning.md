@@ -24,7 +24,7 @@ python client/data/squad/prepare.py
 
 # parameter server (CPU)
 CUDA_VISIBLE_DEVICES= python -m server.parameter_server --task_type finetune --adaptation lora \
-    --rpc_master_port 4242 --rpc_num_workers 2 --sync_seconds 60 --sync_mode sync
+    --rpc_master_port 4242 --rpc_num_workers 2 --sync_seconds 60 --sync_mode sync &
 
 # clients (one per site / card)
 for r in 0 1; do
