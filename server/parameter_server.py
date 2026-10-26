@@ -25,6 +25,7 @@ round control       phase machine (INIT_RECEIVING, INIT_SENDING, version counter
                     by the ``Notify*`` acknowledgements;         aggregation (at most ``--round_wait``);
                     ``CheckSyncStatus`` after ``--sync_seconds`` ``async``: answered at once, the clients poll
                                                                  ``CheckSyncStatus``
+download            the whole model                              the parameters the round's uploads named
 stale upload        not in the mean, still counted in the        ``sync`` mode: dropped; its sender gets the
                     round; its sender gets the round's result    current state (``async``: aggregated)
 log                 every transfer with size and time            one line per upload and per aggregation, a
@@ -1308,7 +1309,11 @@ class FinetuneRounds:
     """``--task_type finetune``: named pseudo-gradients (lora, hybrid_lora) averaged per parameter and subtracted
     from the global state; RAVAN states (ravan) averaged per ``lora_R_`` parameter. No phases: the model version
     counts the aggregations; ``--sync_mode sync`` makes an update request wait for its round (at most
-    ``--round_wait`` seconds), ``async`` answers at once and the clients poll ``CheckSyncStatus``."""
+    ``--round_wait`` seconds), ``async`` answers at once and the clients poll ``CheckSyncStatus``.
+
+    The download of a gradient round carries the global values of the parameters the round's uploads named (LoRA:
+    the adapters and the task head; hybrid LoRA: the parameters of the current phase), not the whole global state;
+    the clients load exactly the parameters they uploaded."""
 
     detailed_log = False       # one line per upload and per aggregation (the harness goldens rely on it)
     counts_big_steps = False   # the finetuning uploads' big steps are not read
@@ -1338,6 +1343,10 @@ class FinetuneRounds:
         self.uploads = {GRADIENTS: [], RAVAN: []}
         self.global_ravan_state = None
         self.initial_state = None   # the initial payload as worker 0 sent it (SendInitialModel)
+        # Names of the gradient uploads: of the last aggregated round (and stale uploads since), and of the uploads
+        # received since; a download carries the global values of their union
+        self.names_result = {}
+        self.names_pending = {}
         self.awaiting = {}          # rank -> (session, time the result was sent): acknowledgements awaited
 
         self.should_sync_flag = False
@@ -1449,6 +1458,8 @@ class FinetuneRounds:
         pass
 
     def add_upload(self, upload, stale):
+        if upload.kind == GRADIENTS:
+            self.names_pending.update(dict.fromkeys(upload.content))
         if stale:
             return False   # its sender fetches the current state
         uploads = self.uploads[upload.kind]
@@ -1477,6 +1488,7 @@ class FinetuneRounds:
         workers = len(uploads)
         if kind == GRADIENTS:
             self._apply_pseudo_gradients(uploads)
+            self.names_result, self.names_pending = self.names_pending, {}
         else:
             self._aggregate_ravan_states(uploads)
         self.uploads[kind].clear()
@@ -1548,10 +1560,14 @@ class FinetuneRounds:
     def encode_result(self, kind):
         """The serialized result of the last round of ``kind`` (None: nothing to send yet)."""
         if kind == GRADIENTS:
-            if self.ps.latest_model_state is None:
+            state = self.ps.latest_model_state
+            if state is None:
                 return None
-            # the whole global state; the client loads the parameters it trains
-            return self.ps._serialize({'model_state': self.ps.latest_model_state, 'version': self.ps.model_version})
+            # the global values of the parameters the uploads named (not the whole global state)
+            names = dict(self.names_result)
+            names.update(self.names_pending)
+            return self.ps._serialize({'model_state': {n: state[n] for n in names if n in state},
+                                       'version': self.ps.model_version})
         if self.global_ravan_state is None:
             return None
         self.log(f"Sending RAVAN update with {len(self.global_ravan_state)} parameters, "

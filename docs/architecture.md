@@ -491,6 +491,7 @@ file; a reader finds the differences side by side in the two classes:
 | `decode_gradients` / `decode_ravan_state` | dense pseudo-gradients through `PayloadCodec` (compression) | named pseudo-gradients (`names` required) / RAVAN products |
 | `check_upload`, `add_upload` | a second upload of one session in a round is refused; a stale upload stays in the round (not in the mean) | a stale upload (`--sync_mode sync`) is dropped; in `sync` mode a second upload of one session replaces its pending one |
 | `aggregate` | mean of the fresh uploads, SGD lr 1.0; every `--ps_sync_interval` rounds the multi-PS all-reduce (`server/multi_ps.py`) | mean per named parameter subtracted from the global state / mean of the RAVAN products |
+| `encode_result` | the whole model | the global values of the parameters the round's uploads named (LoRA: adapters and task head; hybrid LoRA: the current phase), not the whole state |
 | `uploads_open`, `result_ready`, `parameters_acknowledged` | the phase machine (RECEIVING, SENDING, `Notify*` acknowledgements) | `sync`: an update request waits for its round's aggregation, at most `--round_wait` (default 600 s; its expiry is a warning that names the missing ranks); `async`: no waits |
 | `awaited_acks`, `release`, `wait_status` | INIT_SENDING / SENDING acknowledgements (`--ack_timeout`) | the acknowledgement of every update sent (`--ack_timeout`) |
 | `should_sync` (`CheckSyncStatus`) | in RECEIVING, after `--sync_seconds` | after `--sync_seconds` or when a round is full (sync timer thread) |

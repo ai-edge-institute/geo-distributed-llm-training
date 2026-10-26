@@ -96,6 +96,12 @@ validation data are split across the RPC workers in both modes.
   is shared and the adapters stay private, as in the paper.
 - ravan: the products `s_i * R_i` (the paper's heads H_i are the `lora_R_` parameters); the PS averages them; each client loads the mean into R and resets the
   scaling to 1.
+- What comes back (lora, hybrid_lora): the PS sends the global values of the parameters the round's uploads named
+  (LoRA: the adapters and the QA head; hybrid LoRA: the parameters of the current phase) with the model version,
+  not its whole global state, and each client loads exactly the parameters it uploaded (a missing one is an
+  error). For GPT-2 124M a LoRA round moves about 4.5 MB each way instead of 4.5 MB up and 479 MB (QA) or 627 MB
+  (text generation) down. The whole global state still travels for the initial model and for
+  `--restore_from_failure`.
 
 ## Evaluation and telemetry
 

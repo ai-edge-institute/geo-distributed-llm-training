@@ -24,8 +24,9 @@ service ParameterServer {
   // hybrid LoRA: named, trainable parameters only) with its big steps and the model version they are based on.
   rpc ReceiveGradients (stream GradientRequest) returns (EmptyResponse);
   // Step 4 "Periodical parameter synchronization", download half (the paper's StreamModel): the new global
-  // model (pretraining) or global state (finetuning), after the round is aggregated (Algorithm 1 lines 12 and
-  // 5). Acknowledged with NotifyParametersReceived.
+  // model (pretraining) or, finetuning, the global values of the parameters the round's uploads named (LoRA:
+  // the adapters and the task head; hybrid LoRA: the parameters of the current phase), after the round is
+  // aggregated (Algorithm 1 lines 12 and 5). Acknowledged with NotifyParametersReceived.
   rpc SendUpdatedParameters (ClientRequest) returns (stream ParameterResponse);
   // Step 2 "Initial parameter upload" (a single PushDelta in the paper): the bootstrap client (worker 0, the
   // paper's master client) streams Theta_0 to PS rank 0 (Algorithm 1 line 2): its state dict, the parameter
