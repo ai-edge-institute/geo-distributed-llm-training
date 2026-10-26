@@ -1,6 +1,9 @@
 from dataclasses import dataclass
+import difflib
+import os
 from pathlib import Path
-from pydantic import AliasChoices, BaseModel, Field, PrivateAttr, field_validator, model_validator
+import re
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, field_validator, model_validator
 import yaml
 from typing import List, Literal, Optional, Union
 from enum import Enum
@@ -14,6 +17,31 @@ CONTROL_RPC_TIMEOUT = 60.0 # deadline of the join and the acknowledgements (payl
 WAIT_LOG_AFTER = 30.0      # a call running this long is logged ...
 WAIT_LOG_EVERY = 60.0      # ... and again at this interval
 # The gRPC chunk size of the client and the parameter server is shared/config.py:GRPC_CHUNK_SIZE
+
+class ConfigError(ValueError):
+    """A configuration error (YAML, command line, environment) found at start-up; the message is one line for the
+    user, naming the key or argument and the value."""
+
+
+def describe_validation_error(error: ValidationError, where: str, *, flags: bool = False, known=()):
+    """One line for a pydantic ``ValidationError``: ``<where>: <key>: <message> (got <value>)`` per error, ``; ``-joined.
+    ``flags``: the keys are command-line arguments (``--name``). ``known``: valid key names, for the "did you mean"
+    of an unknown key."""
+    parts = []
+    for err in error.errors():
+        loc = ".".join(str(x) for x in err.get("loc", ()))
+        key = f"--{loc}" if flags else loc
+        if err.get("type") == "extra_forbidden":
+            close = difflib.get_close_matches(loc.split(".")[-1], list(known), n=1)
+            parts.append(f"unknown key {key}" + (f" (did you mean {close[0]}?)" if close else ""))
+            continue
+        value = repr(err.get("input"))
+        value = value if len(value) <= 80 else value[:77] + "..."
+        msg = err.get("msg", "invalid").replace("Value error, ", "")
+        got = "" if err.get("type") in ("missing", "value_error") else f" (got {value})"
+        parts.append(f"{key}: {msg}{got}" if key else f"{msg}{got}")
+    return f"{where}: " + "; ".join(parts)
+
 
 class BackendEnum(str, Enum):
     nccl = "nccl"
@@ -55,14 +83,15 @@ class AdaptationConfig(BaseModel):
 
     The defaults are the values the finetuning branch hard-coded (rank 8, alpha 32, dropout 0.1; RAVAN:
     4 heads, B variance 0, R and A variance 0.02, random-normal initialisation)."""
+    model_config = ConfigDict(extra="forbid")
     method: AdaptationEnum = Field(AdaptationEnum.lora, description="lora | ravan | hybrid_lora")
-    r: int = Field(8, description="Adapter rank")
+    r: int = Field(8, ge=1, description="Adapter rank")
     lora_alpha: Union[int, float] = Field(32, description="Adapter scaling numerator (scaling = lora_alpha / r)")
-    lora_dropout: float = Field(0.1, description="Dropout on the adapter input")
+    lora_dropout: float = Field(0.1, ge=0.0, lt=1.0, description="Dropout on the adapter input")
     target_modules: Optional[List[str]] = Field(
         None, description="Modules to adapt (full paths or PEFT-style suffixes). Default: by model and task, "
                           "see client/tasks/finetune/adapters.py")
-    ravan_num_heads: int = Field(4, description="RAVAN: number of heads")
+    ravan_num_heads: int = Field(4, ge=1, description="RAVAN: number of heads")
     ravan_b_var: float = Field(0.0, description="RAVAN: initial variance of B")
     ravan_r_var: float = Field(0.02, description="RAVAN: initial variance of R")
     ravan_a_var: float = Field(0.02, description="RAVAN: initial variance of A")
@@ -70,7 +99,8 @@ class AdaptationConfig(BaseModel):
 
 class HybridLoraConfig(BaseModel):
     """Hybrid LoRA: alternate between training the LoRA adapters and the backbone."""
-    lora_phase_iters: int = Field(5, description="Big steps of the LoRA phase after every parameter-server sync; the backbone (LLM) phase follows until the next sync")
+    model_config = ConfigDict(extra="forbid")
+    lora_phase_iters: int = Field(5, ge=1, description="Big steps of the LoRA phase after every parameter-server sync; the backbone (LLM) phase follows until the next sync")
 
 class ModelTypeEnum(str, Enum):
     gpt2 = "gpt2"
@@ -99,20 +129,21 @@ def is_llama(spec) -> bool:
 
 
 class ModelConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     name: ModelTypeEnum = Field(ModelTypeEnum.gpt2, description="Name of the model")
-    n_layer: int = Field(12, description="Number of layers in the model")
-    n_head: int = Field(12, description="Number of attention heads")
-    n_embd: int = Field(768, description="Size of embeddings")
-    block_size: int = Field(1024, description="Context window length")
+    n_layer: int = Field(12, ge=1, description="Number of layers in the model")
+    n_head: int = Field(12, ge=1, description="Number of attention heads")
+    n_embd: int = Field(768, ge=1, description="Size of embeddings")
+    block_size: int = Field(1024, ge=1, description="Context window length")
     bias: bool = Field(False, description="Do we use bias inside LayerNorm and Linear layers?")
-    vocab_size: Optional[int] = Field(None, description="Size of the vocabulary (inferred from the dataset)")
-    dropout: float = Field(0.0, description="Dropout rate for the model")
+    vocab_size: Optional[int] = Field(None, ge=1, description="Size of the vocabulary (inferred from the dataset)")
+    dropout: float = Field(0.0, ge=0.0, lt=1.0, description="Dropout rate for the model")
 
 # Output-path keys removed from the schema in T1.1b; a YAML that still sets them is refused.
 REMOVED_PATH_KEYS_HINT = (
     "Output paths are no longer set in the YAML: they are derived as {runs_root}/{run_name}/{logs,ckpt/rank<N>,artifacts/rank<N>}. "
     "Delete these keys and set `run_name: <name>` instead (default: the config file stem); "
-    "the root comes from --runs_root (default `runs`), see 'Run directory layout' in README.md."
+    "the root comes from --runs_root (default `runs`), see 'Run directories' in docs/usage.md."
 )
 
 
@@ -126,6 +157,8 @@ class RunPaths:
 
 
 class TrainingConfig(BaseModel):
+    # unknown keys are refused (a misspelt key used to fall back to its default silently)
+    model_config = ConfigDict(extra="forbid")
     task_type: TaskTypeEnum = Field(TaskTypeEnum.pretrain, description="Task type: pretrain or finetune")
     # Finetuning (task_type: finetune); ignored by pretraining, which refuses adaptation / hybrid_lora
     finetune_task: FinetuneTaskEnum = Field(
@@ -147,14 +180,16 @@ class TrainingConfig(BaseModel):
         None,
         description="Filesystem identifier of this logical experiment: the subdirectory under --runs_root. "
                     "If unset, the config file stem is used.")
-    eval_interval: int = Field(1000, description="Interval for evaluation during training")
-    eval_iters: int = Field(200, description="Number of evaluation iterations")
-    eval_only: bool = Field(False, description="if True, script exits right after the first eval")
-    log_interval: int = Field(1, description="Interval for logging output")
-    gradient_accumulation_steps: int = Field(1, description="Steps for gradient accumulation")
+    eval_interval: int = Field(1000, ge=1, description="Interval for evaluation during training")
+    eval_iters: int = Field(200, description="Number of evaluation batches (-1: the whole validation loader)")
+    eval_only: bool = Field(False, description="If true, evaluate the model once (validation loss; F1 / EM for question "
+                                               "answering) and exit: no training step and no parameter server (the "
+                                               "model of init_from: resume, hf or scratch)")
+    log_interval: int = Field(1, ge=1, description="Interval for logging output")
+    gradient_accumulation_steps: int = Field(1, ge=1, description="Steps for gradient accumulation")
     always_save_checkpoint: bool = Field(True, description="Always save checkpoint flag")
-    max_checkpoints: int = Field(10, description="Maximum number of checkpoints to save")
-    max_sync_checkpoints: int = Field(100, description="Maximum number of sync checkpoints to save")
+    max_checkpoints: int = Field(10, ge=1, description="Maximum number of checkpoints to save (of each kind: best, regular)")
+    max_sync_checkpoints: int = Field(100, ge=1, description="Maximum number of sync checkpoints to save")
     dataset: str = Field("shakespeare_char", description="Dataset name")
     data_shard: Literal["none", "client"] = Field(
         "none",
@@ -163,30 +198,30 @@ class TrainingConfig(BaseModel):
         "across the RPC workers only). client: every process owns the global shard rpc_worker_rank * world_size + "
         "rank of rpc_num_workers * world_size (disjoint across clients and FSDP ranks). Validation data is not affected.",
     )
-    batch_size: int = Field(64, description="Batch size for training")
-    equivalent_batch_size: int = Field(480, description="Batch size for the entire system")
-    eval_batch_size: int = Field(12, description="Batch size for validation set")
-    num_epochs: int = Field(1, description="Number of epochs to train for")
+    batch_size: int = Field(64, ge=1, description="Batch size for training")
+    equivalent_batch_size: int = Field(480, ge=1, description="Batch size for the entire system")
+    eval_batch_size: int = Field(12, ge=1, description="Batch size for validation set")
+    num_epochs: int = Field(1, ge=1, description="Number of epochs to train for")
     
     # Optimizer settings
-    learning_rate: float = Field(6e-4, description="Max learning rate")
-    weight_decay: float = Field(1e-1, description="Weight decay for AdamW optimizer")
-    beta1: float = Field(0.9, description="Beta1 parameter for Adam optimizer")
-    beta2: float = Field(0.95, description="Beta2 parameter for Adam optimizer")
-    grad_clip: float = Field(1.0, description="Clip gradients at this value, or disable if == 0.0")
+    learning_rate: float = Field(6e-4, ge=0.0, description="Max learning rate")
+    weight_decay: float = Field(1e-1, ge=0.0, description="Weight decay for AdamW optimizer")
+    beta1: float = Field(0.9, ge=0.0, lt=1.0, description="Beta1 parameter for Adam optimizer")
+    beta2: float = Field(0.95, ge=0.0, lt=1.0, description="Beta2 parameter for Adam optimizer")
+    grad_clip: float = Field(1.0, ge=0.0, description="Clip gradients at this value, or disable if == 0.0")
     
     # Learning rate settings
     decay_lr: bool = Field(True, description="Whether to decay the learning rate")
-    warmup_iters: int = Field(2000, description="How many steps to warm up for")
-    lr_decay_iters: int = Field(600000, description="Iterations for learning rate decay")
-    min_lr: float = Field(6e-5, description="Minimum learning rate")
+    warmup_iters: int = Field(2000, ge=0, description="How many steps to warm up for")
+    lr_decay_iters: int = Field(600000, ge=0, description="Iterations for learning rate decay")
+    min_lr: float = Field(6e-5, ge=0.0, description="Minimum learning rate")
     
     # Distributed training settings
     backend: BackendEnum = Field(BackendEnum.nccl, description="Backend for distributed training (options: 'nccl', 'gloo')")
-    sharding_strategy: str = Field('full_shard', description="Sharding strategy for distributed training")
+    sharding_strategy: Literal["full_shard", "no_shard"] = Field('full_shard', description="Sharding strategy for distributed training: full_shard | no_shard")
     
     # Device settings
-    device: str = Field('cuda', description="Device for training: 'cpu', 'cuda', etc.")
+    device: str = Field('cuda', description="Device for training: cpu, cuda or cuda:<index>")
     
     # Model configuration
     model: ModelConfig = Field(..., description="Configuration for the model")
@@ -200,6 +235,20 @@ class TrainingConfig(BaseModel):
         # gpt2 / pretrain -> hf
         if isinstance(value, str) and not isinstance(value, InitFromEnum):
             return INIT_FROM_ALIASES.get(value, value)
+        return value
+
+    @field_validator("eval_iters")
+    @classmethod
+    def _eval_iters(cls, value):
+        if value != -1 and value < 1:
+            raise ValueError(f"must be >= 1, or -1 for the whole validation loader (got {value})")
+        return value
+
+    @field_validator("device")
+    @classmethod
+    def _device_name(cls, value):
+        if not re.fullmatch(r"cpu|cuda(:\d+)?", value):
+            raise ValueError(f"must be cpu, cuda or cuda:<index> (got {value!r})")
         return value
 
     @field_validator("adaptation", mode="before")
@@ -257,9 +306,25 @@ class TrainingConfig(BaseModel):
 
     @staticmethod
     def from_yaml(yaml_file: str) -> "TrainingConfig":
-        with open(yaml_file, 'r') as f:
-            config_dict = yaml.safe_load(f)
-        return TrainingConfig(**config_dict)
+        """The configuration of a YAML file; ``ConfigError`` (one line) for a missing or empty file, a file that is
+        not a mapping, an unknown key, a value out of range or a removed key."""
+        if not os.path.isfile(yaml_file):
+            raise ConfigError(f"--config {yaml_file}: no such file")
+        try:
+            with open(yaml_file, 'r') as f:
+                config_dict = yaml.safe_load(f)
+        except yaml.YAMLError as e:
+            raise ConfigError(f"{yaml_file}: not valid YAML: {' '.join(str(e).split())}") from None
+        if not isinstance(config_dict, dict):
+            what = "empty" if config_dict is None else f"a {type(config_dict).__name__}, not a mapping of keys"
+            raise ConfigError(f"{yaml_file}: the configuration is {what} (at least `model:` is required; see "
+                              f"client/config/*.yaml)")
+        try:
+            return TrainingConfig(**config_dict)
+        except ValidationError as e:
+            known = set(TrainingConfig.model_fields) | set(ModelConfig.model_fields) | set(AdaptationConfig.model_fields) \
+                | set(HybridLoraConfig.model_fields) | {"task"}
+            raise ConfigError(describe_validation_error(e, yaml_file, known=known)) from None
 
 
 def resolve_run_paths(config: TrainingConfig, *, config_path: str, rpc_worker_rank: int,
