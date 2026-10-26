@@ -400,9 +400,22 @@ class FinetuneTask(BaseTask):
         else:
             self._apply_gradients_update(model, global_sync_model, update)
 
+    def _check_update(self, update):
+        """The PS sends the global values of the parameters the round's uploads named (issue #59): every
+        parameter this client uploaded must be in it; nothing falls back to a whole global state."""
+        missing = [n for n in self._sync_names if n not in update]
+        if missing:
+            raise RuntimeError(
+                f"the update from the parameter server lacks {len(missing)} of the {len(self._sync_names)} "
+                f"parameters this client synchronises (first: {missing[:3]}): the client and the parameter server "
+                f"disagree on the trained parameters")
+
     def _apply_gradients_update(self, model, global_sync_model, update):
-        """Copy the synchronized parameters into the local model and into global_sync_model; every
-        other parameter stays local."""
+        """Copy the synchronized parameters (the ones this client uploaded; the update holds them and possibly
+        others that other clients trained) into the local model and into global_sync_model; every other
+        parameter stays local."""
+        if self.master_process:
+            self._check_update(update)
         if self.dist_training:
             synced = {n: update[n] for n in self._sync_names if n in update} if self.master_process else None
             # a copy: set_model_state_dict fills the dict with every key

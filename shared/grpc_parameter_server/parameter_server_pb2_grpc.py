@@ -142,8 +142,9 @@ class ParameterServerServicer(object):
 
     def SendUpdatedParameters(self, request, context):
         """Step 4 "Periodical parameter synchronization", download half (the paper's StreamModel): the new global
-        model (pretraining) or global state (finetuning), after the round is aggregated (Algorithm 1 lines 12 and
-        5). Acknowledged with NotifyParametersReceived.
+        model (pretraining) or, finetuning, the global values of the parameters the round's uploads named (LoRA:
+        the adapters and the task head; hybrid LoRA: the parameters of the current phase), after the round is
+        aggregated (Algorithm 1 lines 12 and 5). Acknowledged with NotifyParametersReceived.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
