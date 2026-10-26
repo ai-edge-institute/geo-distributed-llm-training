@@ -245,14 +245,22 @@ versions still load.
 `run_name`, `--runs_root` and `--rpc_worker_rank`, and the same data stream: `dataset`, `data_shard`,
 `torchrun --nproc_per_node` and training shard (the same `--rpc_num_workers` for `data_shard: client` and for
 finetuning). A mismatch is refused before the client joins, in one line naming both values. The run logs
-`Resumed from <ckpt.pt>: iteration <k>, best_val_loss <v>` and continues with iteration `k` (not evaluated again):
+`Resumed from <ckpt.pt>: iteration <k>, best_val_loss <v>` and continues with iteration `k` (not evaluated again;
+a regular checkpoint written inside a gradient-accumulation cycle restarts at the cycle's first micro-step, logged
+as `training restarts at iteration <j>`, so that the micro-batches the checkpoint does not hold are accumulated
+again):
 the learning-rate schedule, the best validation loss, the optimizer state (under `torchrun` every rank takes its
 shard; an older `torchrun` checkpoint is refused), the data position (the first `k` batches are skipped) and, with
 `--sync_mode sync`, the synchronisation schedule carry on; hybrid LoRA also restores both optimizers and its phase.
 Not restored: the random number generators, the parameter server's state (start a fresh one: worker 0 uploads the
 resumed model as the initial model) and `--max_sync_rounds`, which counts the rounds of the resumed process. To
 resume from a sync checkpoint, copy it to `ckpt.pt`: training continues with the iteration after it (a sync
-checkpoint of an earlier version repeats its iteration). Question answering and LLaMA finetuning refuse `resume`.
+checkpoint of an earlier version repeats its iteration). A resume from a sync checkpoint continues exactly as the
+uninterrupted run (scenarios E10 under `torchrun`, Q14 for hybrid LoRA: every loss and checkpoint tensor equal). A
+resume from a regular checkpoint equals it up to the floating-point rounding of the first synchronisation: the fresh
+parameter server starts from the resumed local model, while the uninterrupted run's computes the pseudo-gradient
+against the last global model, so the global model after that sync differs in the last bits and the runs drift
+apart at that level. Question answering and LLaMA finetuning refuse `resume`.
 Use `--run_name_suffix` for runs that must not share a directory.
 
 ## Configuration
