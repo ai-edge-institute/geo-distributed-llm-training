@@ -1,6 +1,6 @@
 {
   "scenario": "Q1c",
-  "scenario_file": "/research/nfs_liu_1736/william/problem3_refactor/worktrees/p7-ci/scripts/ci/scenarios/Q1c.sh",
+  "scenario_file": "<worktree>/scripts/ci/scenarios/Q1c.sh",
   "scenario_sha256": "625eeb0dc2d7ff4c6205e29e4cf614649678d3698f38b96d92d231e6bc4b3941",
   "scenario_files": {
     "Q1c.sh": "e0b2a0d726eb4ac2377f0b38a5d188be888f4257753fe9129908733260f451eb"
@@ -30,7 +30,7 @@
   ],
   "ref": ".",
   "sha": "0f41ac54ed68acb8f22deb44fb9be9ad1bd0d8fd",
-  "worktree": "/research/nfs_liu_1736/william/problem3_refactor/worktrees/p7-ci",
+  "worktree": "<worktree>",
   "worktree_dirty": "",
   "harness_sha": "0f41ac54ed68acb8f22deb44fb9be9ad1bd0d8fd",
   "harness_dirty_files": "0",
@@ -48,28 +48,28 @@
   },
   "budget_s": 480,
   "tmux_session": "eq-Q1c-Q1c",
-  "invocation": "scripts/dev/equiv/run.sh --scenario Q1c --scenario-dir scripts/ci/scenarios --ref . --seed 4096 --out /research/nfs_liu_1736/william/problem3_refactor/validation/p7/ci/work-a/run/Q1c ",
+  "invocation": "scripts/dev/equiv/run.sh --scenario Q1c --scenario-dir scripts/ci/scenarios --ref . --seed 4096 --out <work>/run/Q1c ",
   "commands": [
     {
       "name": "ps0",
       "cuda_visible_devices": "<none>",
-      "cmd": "/local/scratch/william/env/conda_envs/conda/envs/e2e_main/bin/python -m server.parameter_server --rpc_master_port 20807 --rpc_num_workers 1 --sync_interval 60 --log_folder /research/nfs_liu_1736/william/problem3_refactor/validation/p7/ci/work-a/run/Q1c/work/ps0/ps_logs "
+      "cmd": "<python> -m server.parameter_server --rpc_master_port 20807 --rpc_num_workers 1 --sync_interval 60 --log_folder <work>/run/Q1c/work/ps0/ps_logs "
     },
     {
       "name": "client0",
       "cuda_visible_devices": "<none>",
-      "cmd": "/local/scratch/william/env/conda_envs/conda/envs/e2e_main/bin/python -m client.main --config /research/nfs_liu_1736/william/problem3_refactor/validation/p7/ci/work-a/run/Q1c/work/c0/config.yaml --rpc_master_addr localhost --rpc_master_port 20807 --rpc_worker_rank 0 --rpc_num_workers 1 --sync_mode sync --sync_interval 5 --max_sync_rounds 3 --save_on_sync --runs_root /research/nfs_liu_1736/william/problem3_refactor/validation/p7/ci/work-a/run/Q1c/work/c0/runs --seed 4096 --deterministic  "
+      "cmd": "<python> -m client.main --config <work>/run/Q1c/work/c0/config.yaml --rpc_master_addr localhost --rpc_master_port 20807 --rpc_worker_rank 0 --rpc_num_workers 1 --sync_mode sync --sync_interval 5 --max_sync_rounds 3 --save_on_sync --runs_root <work>/run/Q1c/work/c0/runs --seed 4096 --deterministic  "
     }
   ],
   "env": [
     "CUBLAS_WORKSPACE_CONFIG=:4096:8",
-    "GDLT_DATA_SHAKESPEARE=/research/nfs_liu_1736/william/problem3_refactor/validation/p7/ci/work-a/data/shakespeare_char",
+    "GDLT_DATA_SHAKESPEARE=<work>/data/shakespeare_char",
     "GDLT_DETERMINISTIC=1",
-    "GDLT_HF_HOME=/research/nfs_liu_1736/william/problem3_refactor/validation/p7/ci/work-a/hf",
-    "GDLT_P=/research/nfs_liu_1736/william/problem3_refactor/validation/p7/ci/work-a/gdlt",
-    "GDLT_PY=/local/scratch/william/env/conda_envs/conda/envs/e2e_main/bin/python",
+    "GDLT_HF_HOME=<work>/hf",
+    "GDLT_P=<work>/gdlt",
+    "GDLT_PY=<python>",
     "GDLT_SEED=4096",
-    "HF_HUB_CACHE=/research/nfs_liu_1736/william/problem3_refactor/validation/p7/ci/work-a/hf/hub",
+    "HF_HUB_CACHE=<work>/hf/hub",
     "HF_HUB_OFFLINE=1",
     "MKL_CBWR=AVX2",
     "MKL_NUM_THREADS=2",
@@ -77,12 +77,12 @@
     "OPENBLAS_NUM_THREADS=2",
     "PYTHONHASHSEED=0",
     "TMPDIR=/tmp",
-    "TRANSFORMERS_CACHE=/research/nfs_liu_1736/william/problem3_refactor/validation/p7/ci/work-a/hf/hub"
+    "TRANSFORMERS_CACHE=<work>/hf/hub"
   ],
   "env_fingerprint": {
     "hostname": "<recording host>",
     "python": "3.10.20",
-    "executable": "/local/scratch/william/env/conda_envs/conda/envs/e2e_main/bin/python",
+    "executable": "<python>",
     "torch": "2.5.1",
     "cuda": "12.4",
     "cudnn": 90100,

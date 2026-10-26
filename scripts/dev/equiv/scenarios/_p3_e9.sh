@@ -8,6 +8,10 @@
 # (state_stats.json of the sync checkpoints, about 5 GB each). Modular CLI only.
 source "$(dirname "${BASH_SOURCE[0]}")/_p3_ft.sh"
 : "${GDLT_DATA_SHAKESPEARE_LLAMA:=$GDLT_V/p3/data/shakespeare_llama}"
+# Hub-layout cache with meta-llama/Llama-3.2-1B-Instruct (hf_model_id of ft/textgen_llama1b_shakespeare.yaml, read
+# offline): HF_HUB_CACHE / TRANSFORMERS_CACHE of the clients (driver.sh sets $GDLT_HF_HOME/hub, SCN_ENV wins)
+: "${GDLT_HF_LLAMA_CACHE:=$GDLT_HF_HOME/hub}"
+SCN_ENV+=" HF_HUB_CACHE=$GDLT_HF_LLAMA_CACHE TRANSFORMERS_CACHE=$GDLT_HF_LLAMA_CACHE"
 SCN_TIER=E
 SCN_GPUS=2
 SCN_CLIENTS=2

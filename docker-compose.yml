@@ -4,7 +4,8 @@
 #   GDLT_INFLUX_ORG     organisation (default aiedge)
 #   GDLT_INFLUX_BUCKET  bucket (default gdlt_backbone)
 #   GDLT_RUN_NAME       run tag of PS and client (default compose_demo)
-#   INFLUXDB_ADMIN_PASSWORD, GRAFANA_ADMIN_PASSWORD  web logins (defaults change-me-please / admin)
+#   INFLUXDB_ADMIN_PASSWORD  password of the InfluxDB user admin (required, at least 8 characters)
+#   GRAFANA_ADMIN_PASSWORD   password of the Grafana user admin (required)
 # The first `docker compose up` initialises InfluxDB with org, bucket and token (DOCKER_INFLUXDB_INIT_*); later
 # starts reuse the influxdb-data volume. In Grafana (http://localhost:3000) add an InfluxDB data source with
 # query language Flux, URL http://influxdb:8086, the org and the token.
@@ -16,7 +17,7 @@ services:
     environment:
       - DOCKER_INFLUXDB_INIT_MODE=setup
       - DOCKER_INFLUXDB_INIT_USERNAME=admin
-      - DOCKER_INFLUXDB_INIT_PASSWORD=${INFLUXDB_ADMIN_PASSWORD:-change-me-please}
+      - DOCKER_INFLUXDB_INIT_PASSWORD=${INFLUXDB_ADMIN_PASSWORD:?set INFLUXDB_ADMIN_PASSWORD}
       - DOCKER_INFLUXDB_INIT_ORG=${GDLT_INFLUX_ORG:-aiedge}
       - DOCKER_INFLUXDB_INIT_BUCKET=${GDLT_INFLUX_BUCKET:-gdlt_backbone}
       - DOCKER_INFLUXDB_INIT_ADMIN_TOKEN=${GDLT_INFLUX_TOKEN:?set GDLT_INFLUX_TOKEN}
@@ -28,7 +29,7 @@ services:
     ports:
       - "3000:3000"
     environment:
-      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-admin}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD}
     volumes:
       - grafana-data:/var/lib/grafana
     depends_on:

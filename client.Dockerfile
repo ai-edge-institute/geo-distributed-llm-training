@@ -17,19 +17,28 @@
 # Ubuntu 22.04 brings Python 3.10, the version the code needs (client/main.py uses `X | None` annotations) and
 # every validation run used; the CUDA 12.4 runtime matches the CUDA build of torch 2.5.1 installed below.
 FROM nvidia/cuda:12.4.1-runtime-ubuntu22.04
-ARG password=ChangeMe
 ARG DEBIAN_FRONTEND=noninteractive
+# SSH server with root login for the Colosseum testbed (docs/colosseum.md): off by default. ENABLE_SSH=1 installs
+# it and sets the root password ROOT_PASSWORD, which then has to be given (there is no default):
+#   docker build -f client.Dockerfile --build-arg ENABLE_SSH=1 --build-arg ROOT_PASSWORD=<password> .
+# Build arguments are recorded in the image history (docker history): change the password after the first login.
+ARG ENABLE_SSH=0
+ARG ROOT_PASSWORD
 
 # Set timezone
 ENV TZ=America/New_York
 RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
-RUN apt-get update && apt-get install -y openssh-server htop nano vim
+RUN apt-get update && apt-get install -y htop nano vim
 
-# These are required to enable ssh connection to use it on colosseum
-RUN ssh-keygen -A
-RUN mkdir -p /run/sshd
-RUN echo "root:${password}" | chpasswd
-RUN sed -i 's/#PermitRootLogin prohibit-password/PermitRootLogin yes/g' /etc/ssh/sshd_config
+# Required to log in over ssh on Colosseum; only with ENABLE_SSH=1
+RUN if [ "$ENABLE_SSH" = 1 ]; then \
+        if [ -z "$ROOT_PASSWORD" ]; then echo "ENABLE_SSH=1 needs --build-arg ROOT_PASSWORD=<password>" >&2; exit 1; fi; \
+        apt-get install -y openssh-server \
+        && ssh-keygen -A \
+        && mkdir -p /run/sshd \
+        && echo "root:${ROOT_PASSWORD}" | chpasswd \
+        && sed -i 's/#PermitRootLogin prohibit-password/PermitRootLogin yes/g' /etc/ssh/sshd_config; \
+    elif [ "$ENABLE_SSH" != 0 ]; then echo "ENABLE_SSH must be 0 or 1 (got '$ENABLE_SSH')" >&2; exit 1; fi
 
 # Delete apt libraries to reduce the size of the final image
 RUN rm -rf /var/lib/apt/lists/*

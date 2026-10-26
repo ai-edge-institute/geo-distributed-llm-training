@@ -1,10 +1,17 @@
 # Colosseum testbed: containers and experiment runs
 
 This guide was the repository README until the 2026 consolidation and is kept here unchanged, except for the
-image path (now relative to `docs/`). It describes the 2025 set-up: the clone URL
+image path (now relative to `docs/`) and the note on the SSH server below. It describes the 2025 set-up: the clone URL
 `ziyueluocs/Decentralized-LLM-Pretraining` is the repository's earlier home (now
 `ai-edge-institute/geo-distributed-llm-training`), and the client entry point is now `python -m client.main`
 (see the top-level `README.md`).
+
+**SSH in the client image.** Colosseum reaches the containers over SSH as `root`, which is why `client.Dockerfile`
+can install an SSH server. It is off by default; build the image for Colosseum with
+`--build-arg ENABLE_SSH=1 --build-arg ROOT_PASSWORD=<password>` (the build stops when `ENABLE_SSH=1` comes without a
+password; there is no default password). Build arguments are recorded in the image history (`docker history`), so
+treat the image as confidential and change the password with `passwd` after the first login. The Colosseum base
+images below come with their own default password, which the official guide explains how to change.
 
 ## 🛠️ **Create Custom Containers for Colosseum**
 
