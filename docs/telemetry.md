@@ -126,6 +126,7 @@ One point per type per round, written when every client has acknowledged the rou
 | `allreduce_ms` | ms | all-reduce between parameter servers in the round (0 without one) |
 | `comp_ratio` | 0-1 | compression on: received payload / raw tensor bytes (`numel * element_size` at the wire dtype) of the round's updates; the same definition as the client's `comp_ratio` |
 | `stale_updates` | count | client updates of the round discarded because they were based on an older model version (issue #40); written when the PS runs with `--round_timeout`, or when the round discarded at least one update |
+| `dropped_workers` | count | clients dropped because they did not acknowledge within `--ack_timeout` (issue #54); written with the round in which it happened (or the next one), when not zero |
 
 Several parameter servers of one run write the same series unless each gets its own `GDLT_SITE`.
 
@@ -137,6 +138,8 @@ with a 4xx other than 429 is dropped at once. Dropped points are logged as warni
 `close()` (end of training; PS shutdown) flushes the queue with a 30 s bound.
 
 ## Changes in v2.1 (P7.3, issue #38)
+
+Addition (issue #54): the PS type `dropped_workers`. Nothing was renamed.
 
 - Connection variables `GDLT_INFLUX_*` (the `VIS_INFLUX_*` names still work as a fallback, with a notice).
 - `gpu_util` points carry the tag `gpu` (local rank): the processes of one FSDP client no longer interleave

@@ -24,37 +24,43 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n3shared/grpc_parameter_server/parameter_server.proto\x12\x10parameter_server\"#\n\x0cModelRequest\x12\x13\n\x0bmodel_chunk\x18\x01 \x01(\x0c\"$\n\rModelResponse\x12\x13\n\x0bmodel_chunk\x18\x01 \x01(\x0c\")\n\x0fGradientRequest\x12\x16\n\x0egradient_chunk\x18\x01 \x01(\x0c\",\n\x11ParameterResponse\x12\x17\n\x0fparameter_chunk\x18\x01 \x01(\x0c\"\x0e\n\x0c\x45mptyRequest\"\x0f\n\rEmptyResponse\")\n\x12SyncStatusResponse\x12\x13\n\x0bshould_sync\x18\x01 \x01(\x08\")\n\x12ModelStateResponse\x12\x13\n\x0bstate_chunk\x18\x01 \x01(\x0c\")\n\x12NegotiationRequest\x12\x13\n\x0bworker_rank\x18\x01 \x01(\x05\"&\n\x13NegotiationResponse\x12\x0f\n\x07\x61llowed\x18\x01 \x01(\x08\"\"\n\x0fRavanStateChunk\x12\x0f\n\x07payload\x18\x01 \x01(\x0c\"&\n\x13RavanUpdateResponse\x12\x0f\n\x07payload\x18\x01 \x01(\x0c\x32\xeb\x08\n\x0fParameterServer\x12X\n\x10ReceiveGradients\x12!.parameter_server.GradientRequest\x1a\x1f.parameter_server.EmptyResponse(\x01\x12^\n\x15SendUpdatedParameters\x12\x1e.parameter_server.EmptyRequest\x1a#.parameter_server.ParameterResponse0\x01\x12X\n\x13ReceiveInitialModel\x12\x1e.parameter_server.ModelRequest\x1a\x1f.parameter_server.EmptyResponse(\x01\x12U\n\x10SendInitialModel\x12\x1e.parameter_server.EmptyRequest\x1a\x1f.parameter_server.ModelResponse0\x01\x12]\n\x13GetLatestModelState\x12\x1e.parameter_server.EmptyRequest\x1a$.parameter_server.ModelStateResponse0\x01\x12W\n\x0f\x43heckSyncStatus\x12\x1e.parameter_server.EmptyRequest\x1a$.parameter_server.SyncStatusResponse\x12[\n\x18NotifyParametersReceived\x12\x1e.parameter_server.EmptyRequest\x1a\x1f.parameter_server.EmptyResponse\x12[\n\x18NotifyModelStateReceived\x12\x1e.parameter_server.EmptyRequest\x1a\x1f.parameter_server.EmptyResponse\x12]\n\x1aNotifyInitialModelReceived\x12\x1e.parameter_server.EmptyRequest\x1a\x1f.parameter_server.EmptyResponse\x12\x65\n\x16NegotiateInitialUpload\x12$.parameter_server.NegotiationRequest\x1a%.parameter_server.NegotiationResponse\x12Y\n\x11ReceiveRavanState\x12!.parameter_server.RavanStateChunk\x1a\x1f.parameter_server.EmptyResponse(\x01\x12Z\n\x0fSendRavanUpdate\x12\x1e.parameter_server.EmptyRequest\x1a%.parameter_server.RavanUpdateResponse0\x01\x62\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n3shared/grpc_parameter_server/parameter_server.proto\x12\x10parameter_server\"Z\n\x0cModelRequest\x12\x13\n\x0bmodel_chunk\x18\x01 \x01(\x0c\x12\x13\n\x0bworker_rank\x18\x02 \x01(\x05\x12\x0f\n\x07session\x18\x03 \x01(\t\x12\x0f\n\x07version\x18\x04 \x01(\x03\"$\n\rModelResponse\x12\x13\n\x0bmodel_chunk\x18\x01 \x01(\x0c\"O\n\x0fGradientRequest\x12\x16\n\x0egradient_chunk\x18\x01 \x01(\x0c\x12\x13\n\x0bworker_rank\x18\x02 \x01(\x05\x12\x0f\n\x07session\x18\x03 \x01(\t\",\n\x11ParameterResponse\x12\x17\n\x0fparameter_chunk\x18\x01 \x01(\x0c\"\x0e\n\x0c\x45mptyRequest\"\x0f\n\rEmptyResponse\"5\n\rClientRequest\x12\x13\n\x0bworker_rank\x18\x01 \x01(\x05\x12\x0f\n\x07session\x18\x02 \x01(\t\")\n\x12SyncStatusResponse\x12\x13\n\x0bshould_sync\x18\x01 \x01(\x08\")\n\x12ModelStateResponse\x12\x13\n\x0bstate_chunk\x18\x01 \x01(\x0c\"\xfc\x01\n\x12NegotiationRequest\x12\x13\n\x0bworker_rank\x18\x01 \x01(\x05\x12\x18\n\x10protocol_version\x18\x02 \x01(\x05\x12(\n\x04join\x18\x03 \x01(\x0e\x32\x1a.parameter_server.JoinKind\x12\x11\n\ttask_type\x18\x04 \x01(\t\x12\x12\n\nadaptation\x18\x05 \x01(\t\x12\x1b\n\x13payload_compression\x18\x06 \x01(\t\x12\x19\n\x11quantization_mode\x18\x07 \x01(\t\x12\x19\n\x11use_low_precision\x18\x08 \x01(\x08\x12\x13\n\x0bnum_workers\x18\t \x01(\x05\"\xb8\x01\n\x13NegotiationResponse\x12\x0f\n\x07\x61llowed\x18\x01 \x01(\x08\x12\x0f\n\x07session\x18\x02 \x01(\t\x12\x18\n\x10protocol_version\x18\x03 \x01(\x05\x12,\n\x06\x61\x63tion\x18\x04 \x01(\x0e\x32\x1c.parameter_server.JoinAction\x12\x11\n\thas_model\x18\x05 \x01(\x08\x12\x15\n\rmodel_version\x18\x06 \x01(\x03\x12\r\n\x05ps_id\x18\x07 \x01(\t\"H\n\x0fRavanStateChunk\x12\x0f\n\x07payload\x18\x01 \x01(\x0c\x12\x13\n\x0bworker_rank\x18\x02 \x01(\x05\x12\x0f\n\x07session\x18\x03 \x01(\t\"&\n\x13RavanUpdateResponse\x12\x0f\n\x07payload\x18\x01 \x01(\x0c*B\n\x08JoinKind\x12\x10\n\x0cJOIN_INITIAL\x10\x00\x12\x10\n\x0cJOIN_RESTORE\x10\x01\x12\x12\n\x0eJOIN_RECONNECT\x10\x02*\\\n\nJoinAction\x12\x0f\n\x0b\x41\x43TION_NONE\x10\x00\x12\x12\n\x0eUPLOAD_INITIAL\x10\x01\x12\x14\n\x10\x44OWNLOAD_INITIAL\x10\x02\x12\x13\n\x0f\x44OWNLOAD_LATEST\x10\x03\x32\xf3\x08\n\x0fParameterServer\x12X\n\x10ReceiveGradients\x12!.parameter_server.GradientRequest\x1a\x1f.parameter_server.EmptyResponse(\x01\x12_\n\x15SendUpdatedParameters\x12\x1f.parameter_server.ClientRequest\x1a#.parameter_server.ParameterResponse0\x01\x12X\n\x13ReceiveInitialModel\x12\x1e.parameter_server.ModelRequest\x1a\x1f.parameter_server.EmptyResponse(\x01\x12V\n\x10SendInitialModel\x12\x1f.parameter_server.ClientRequest\x1a\x1f.parameter_server.ModelResponse0\x01\x12^\n\x13GetLatestModelState\x12\x1f.parameter_server.ClientRequest\x1a$.parameter_server.ModelStateResponse0\x01\x12X\n\x0f\x43heckSyncStatus\x12\x1f.parameter_server.ClientRequest\x1a$.parameter_server.SyncStatusResponse\x12\\\n\x18NotifyParametersReceived\x12\x1f.parameter_server.ClientRequest\x1a\x1f.parameter_server.EmptyResponse\x12\\\n\x18NotifyModelStateReceived\x12\x1f.parameter_server.ClientRequest\x1a\x1f.parameter_server.EmptyResponse\x12^\n\x1aNotifyInitialModelReceived\x12\x1f.parameter_server.ClientRequest\x1a\x1f.parameter_server.EmptyResponse\x12\x65\n\x16NegotiateInitialUpload\x12$.parameter_server.NegotiationRequest\x1a%.parameter_server.NegotiationResponse\x12Y\n\x11ReceiveRavanState\x12!.parameter_server.RavanStateChunk\x1a\x1f.parameter_server.EmptyResponse(\x01\x12[\n\x0fSendRavanUpdate\x12\x1f.parameter_server.ClientRequest\x1a%.parameter_server.RavanUpdateResponse0\x01\x62\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
 _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'shared.grpc_parameter_server.parameter_server_pb2', _globals)
 if not _descriptor._USE_C_DESCRIPTORS:
   DESCRIPTOR._loaded_options = None
+  _globals['_JOINKIND']._serialized_start=1060
+  _globals['_JOINKIND']._serialized_end=1126
+  _globals['_JOINACTION']._serialized_start=1128
+  _globals['_JOINACTION']._serialized_end=1220
   _globals['_MODELREQUEST']._serialized_start=73
-  _globals['_MODELREQUEST']._serialized_end=108
-  _globals['_MODELRESPONSE']._serialized_start=110
-  _globals['_MODELRESPONSE']._serialized_end=146
-  _globals['_GRADIENTREQUEST']._serialized_start=148
-  _globals['_GRADIENTREQUEST']._serialized_end=189
-  _globals['_PARAMETERRESPONSE']._serialized_start=191
-  _globals['_PARAMETERRESPONSE']._serialized_end=235
-  _globals['_EMPTYREQUEST']._serialized_start=237
-  _globals['_EMPTYREQUEST']._serialized_end=251
-  _globals['_EMPTYRESPONSE']._serialized_start=253
-  _globals['_EMPTYRESPONSE']._serialized_end=268
-  _globals['_SYNCSTATUSRESPONSE']._serialized_start=270
-  _globals['_SYNCSTATUSRESPONSE']._serialized_end=311
-  _globals['_MODELSTATERESPONSE']._serialized_start=313
-  _globals['_MODELSTATERESPONSE']._serialized_end=354
-  _globals['_NEGOTIATIONREQUEST']._serialized_start=356
-  _globals['_NEGOTIATIONREQUEST']._serialized_end=397
-  _globals['_NEGOTIATIONRESPONSE']._serialized_start=399
-  _globals['_NEGOTIATIONRESPONSE']._serialized_end=437
-  _globals['_RAVANSTATECHUNK']._serialized_start=439
-  _globals['_RAVANSTATECHUNK']._serialized_end=473
-  _globals['_RAVANUPDATERESPONSE']._serialized_start=475
-  _globals['_RAVANUPDATERESPONSE']._serialized_end=513
-  _globals['_PARAMETERSERVER']._serialized_start=516
-  _globals['_PARAMETERSERVER']._serialized_end=1647
+  _globals['_MODELREQUEST']._serialized_end=163
+  _globals['_MODELRESPONSE']._serialized_start=165
+  _globals['_MODELRESPONSE']._serialized_end=201
+  _globals['_GRADIENTREQUEST']._serialized_start=203
+  _globals['_GRADIENTREQUEST']._serialized_end=282
+  _globals['_PARAMETERRESPONSE']._serialized_start=284
+  _globals['_PARAMETERRESPONSE']._serialized_end=328
+  _globals['_EMPTYREQUEST']._serialized_start=330
+  _globals['_EMPTYREQUEST']._serialized_end=344
+  _globals['_EMPTYRESPONSE']._serialized_start=346
+  _globals['_EMPTYRESPONSE']._serialized_end=361
+  _globals['_CLIENTREQUEST']._serialized_start=363
+  _globals['_CLIENTREQUEST']._serialized_end=416
+  _globals['_SYNCSTATUSRESPONSE']._serialized_start=418
+  _globals['_SYNCSTATUSRESPONSE']._serialized_end=459
+  _globals['_MODELSTATERESPONSE']._serialized_start=461
+  _globals['_MODELSTATERESPONSE']._serialized_end=502
+  _globals['_NEGOTIATIONREQUEST']._serialized_start=505
+  _globals['_NEGOTIATIONREQUEST']._serialized_end=757
+  _globals['_NEGOTIATIONRESPONSE']._serialized_start=760
+  _globals['_NEGOTIATIONRESPONSE']._serialized_end=944
+  _globals['_RAVANSTATECHUNK']._serialized_start=946
+  _globals['_RAVANSTATECHUNK']._serialized_end=1018
+  _globals['_RAVANUPDATERESPONSE']._serialized_start=1020
+  _globals['_RAVANUPDATERESPONSE']._serialized_end=1058
+  _globals['_PARAMETERSERVER']._serialized_start=1223
+  _globals['_PARAMETERSERVER']._serialized_end=2362
 # @@protoc_insertion_point(module_scope)

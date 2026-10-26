@@ -24,7 +24,8 @@ import torch
 # FSDP
 from torch.distributed.fsdp import FullyShardedDataParallel as FSDP
 
-from client.parameter_client import ParameterClient
+from client.parameter_client import ParameterClient, JOIN_INITIAL, JOIN_RESTORE, UPLOAD_INITIAL, DOWNLOAD_LATEST
+from shared.model_payload import initial_model_payload
 from client.utils.fsdp_utils import full_state_dict
 
 from client.utils.training_utils import get_lr, setup_distributed_training
@@ -249,14 +250,29 @@ def main():
         )
         gpu_logging_thread.start()
 
-    parameter_client = ParameterClient(
-        args.rpc_master_addr,
-        args.rpc_master_port,
-        use_low_precision=args.use_low_precision,
-        payload_compression=args.payload_compression,
-        quantization_mode=args.quantization_mode,
-    )
-    parameter_client.connect()
+    # Join the parameter server (master process) before the data and the model are loaded: a wrong rank, a task type
+    # or compression that differs from the PS's are refused here, before any payload moves
+    parameter_client = None
+    join = None
+    if master_process:
+        parameter_client = ParameterClient(
+            args.rpc_master_addr,
+            args.rpc_master_port,
+            use_low_precision=args.use_low_precision,
+            payload_compression=args.payload_compression,
+            quantization_mode=args.quantization_mode,
+            worker_rank=args.rpc_worker_rank,
+        )
+        parameter_client.connect()
+        method = getattr(task, "method", None)
+        join = parameter_client.join(
+            JOIN_RESTORE if args.restore_from_failure else JOIN_INITIAL,
+            task_type=config.task_type.value,
+            adaptation=getattr(method, "value", method) or "",
+            num_workers=args.rpc_num_workers,
+        )
+        logger.info(f"Joined the parameter server {parameter_client.target} as worker {args.rpc_worker_rank}: "
+                    f"session {join.session}")
 
     if args.use_low_precision:
         print_color(
@@ -300,7 +316,7 @@ def main():
 
     # Synchronize initial model parameters on the master process
     if master_process:
-        if args.restore_from_failure:
+        if join.action == DOWNLOAD_LATEST:   # --restore_from_failure
             latest_state, model_version, data_size = (
                 parameter_client.get_latest_model_state()
             )
@@ -314,16 +330,19 @@ def main():
 
             print_color("Model successfully restored from parameter server state")
         else:
-            # Attempt preflight negotiation; only worker 0 may upload and only to PS rank 0
-            if args.rpc_worker_rank == 0 and parameter_client.negotiate_initial_upload(args.rpc_worker_rank):
-                data_size = parameter_client.send_initial_model(model)
+            # The join decided: only worker 0 talking to PS rank 0 uploads; the initial model travels as a state dict
+            # (shared/model_payload.py), never as a pickled module
+            if join.action == UPLOAD_INITIAL:
                 model_version = 0
+                data_size = parameter_client.send_initial_model(
+                    initial_model_payload(model, model_version, config.model.model_dump(mode="json")))
                 print_color(
                     f"Sent initial model (version {model_version}, {data_size:.2f} MB) to the parameter server for worker {args.rpc_worker_rank}"
                 )
             else:
-                # Receive the initial model from the parameter server
-                model, model_version, data_size = parameter_client.get_initial_model()
+                # Receive the initial model from the parameter server into the model built from this client's YAML
+                payload, model_version, data_size = parameter_client.get_initial_model()
+                load_initial_state(model, payload)
                 model = task.on_initial_model(model)
                 print_color(
                     f"Received initial model (version {model_version}, {data_size:.2f} MB) from the parameter server for worker {args.rpc_worker_rank}"
@@ -728,6 +747,15 @@ def main():
 
     # Sleep to make sure all metrics are exported and GPU logging thread has time to finish.
     time.sleep(5)
+
+
+def load_initial_state(model, payload):
+    """Load the initial model of worker 0 (its state dict) into the model this client built from its YAML."""
+    try:
+        model.load_state_dict(payload["state"])
+    except RuntimeError as e:
+        raise RuntimeError(f"the initial model of worker 0 does not fit the model of this client (do the YAML model "
+                           f"sections differ? worker 0: {payload.get('model_args')}): {e}") from None
 
 
 if __name__ == "__main__":
