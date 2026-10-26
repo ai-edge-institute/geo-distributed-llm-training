@@ -4,8 +4,10 @@ batch_size: 1
 dataset: openwebtext_llama
 
 run_name: 'openwebtext_llama_wisc'
-max_checkpoints: 5
-max_sync_checkpoints: 2000
+# Retention: a Llama-3.2-1B checkpoint with its AdamW state is about 14.8 GB. One best and one regular checkpoint
+# (ckpt.pt is a hard link to the latest) and the last two sync checkpoints: at most about 59 GB per client.
+max_checkpoints: 1
+max_sync_checkpoints: 2
 eval_interval: 2000
 
 model:

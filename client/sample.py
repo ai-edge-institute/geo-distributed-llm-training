@@ -1,8 +1,10 @@
 """Sample from a checkpoint written by the client (``python -m client.sample --checkpoint <file or dir>``).
 
 One entry point for every checkpoint of ``client/main.py`` (regular ``<iter>-<epoch>-<loss>.pt``, ``best-*``,
-``ckpt.pt``, ``sync-model_version-*``). It dispatches on the ``TrainingConfig`` saved in the checkpoint
-(``checkpoint['config']``; ``--config <yaml>`` supplies one for a checkpoint without it):
+``ckpt.pt``, ``sync-model_version-*``), read with ``torch.load(weights_only=True)`` (``load_checkpoint``). It
+dispatches on the ``TrainingConfig`` saved in the checkpoint (``checkpoint['config']``: a plain dict, or the pickled
+``TrainingConfig`` of a checkpoint written before format 2; ``--config <yaml>`` supplies one for a checkpoint without
+it):
 
 * ``task_type: pretrain``: GPT-2 (shape from the checkpoint's ``model_args`` and embedding tensors) or LLaMA
   (the architecture of ``model.name``), text generation;
@@ -27,7 +29,7 @@ import pickle
 import torch
 
 from client.utils.config import HF_MODEL_IDS, AdaptationConfig, AdaptationEnum, FinetuneTaskEnum, ModelTypeEnum, TaskTypeEnum, TrainingConfig, is_llama
-from client.utils.training_utils import gpt_args_from_checkpoint, load_model_state
+from client.utils.training_utils import gpt_args_from_checkpoint, load_checkpoint, load_model_state
 from client.utils.utils import print_color
 
 
@@ -62,6 +64,8 @@ def run_config(checkpoint, yaml_path):
     if yaml_path:
         return TrainingConfig.from_yaml(yaml_path)
     config = checkpoint.get("config")
+    if isinstance(config, dict):   # checkpoint format 2: the configuration as a plain dict
+        return TrainingConfig.model_validate(config)
     if not isinstance(config, TrainingConfig):
         raise ValueError("The checkpoint carries no TrainingConfig (checkpoint['config']); pass --config <yaml>")
     return config
@@ -192,7 +196,7 @@ def main():
         torch.cuda.manual_seed(args.seed)
     path = resolve_checkpoint(args.checkpoint)
     print_color(f"Loading checkpoint from {path}...", "yellow")
-    checkpoint = torch.load(path, map_location="cpu", weights_only=False)
+    checkpoint = load_checkpoint(path, map_location="cpu")
     config = run_config(checkpoint, args.config)
     task = config.task_type.value
     if config.task_type == TaskTypeEnum.finetune:

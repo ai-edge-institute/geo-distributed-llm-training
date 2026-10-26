@@ -270,14 +270,31 @@ runs_ps/<port>/           parameter-server log (git-ignored)
 - **Checkpoints** (`CheckpointManager`, `client/utils/utils.py`): under `runs/<run_name>/ckpt/rank<N>/`, at the
   evaluations `best-<iter>-<epoch>-<val_loss>.pt` when the validation loss improves and, with
   `always_save_checkpoint`, `<iter>-<epoch>-<val_loss>.pt` otherwise (at most `max_checkpoints` of each), and with
-  `--save_on_sync` `sync-model_version-<v>-iter-<i>-epoch-<e>.pt` (at most `max_sync_checkpoints`). `ckpt.pt` is
-  the latest regular (best or `<iter>-`) checkpoint: a hard link (or a copy) swapped in with `os.replace`, never
-  evicted. A checkpoint holds the model and optimizer state, the model arguments, the iteration, the best
-  validation loss and the config; it is written at the top of iteration `iter_num`, before its forward pass.
-  `init_from: resume` loads `ckpt.pt` (`initialize_model`, finetuning text generation after the adapters are set
-  up) and `main.py` continues with iteration `iter_num`: best validation loss, LR schedule, data position (the
-  first `iter_num` batches are skipped) and the step-based sync schedule follow, the evaluation of that
-  iteration and the version-0 sync checkpoint are not repeated (README, "Run directories").
+  `--save_on_sync` `sync-model_version-<v>-iter-<i>-epoch-<e>.pt` (at most `max_sync_checkpoints`). Retention
+  counts the files in the directory by name pattern, not what the process wrote: at start-up it logs the
+  checkpoints of earlier runs, after every write it removes the oldest files of that kind (modification time, then
+  iteration) beyond the limit, so a restarted or resumed run keeps the limit too. `ckpt.pt` is the latest regular
+  (best or `<iter>-`) checkpoint: a hard link (or a copy) swapped in with `os.replace`, never counted or evicted.
+  A checkpoint (format 2, `make_checkpoint` in `client/utils/training_utils.py`) holds the model state, the
+  optimizer state (`optimizer_format`: `local` = `optimizer.state_dict()` of a single process; `fsdp_full` = under
+  torchrun the full state gathered on rank 0 with `FSDP.optim_state_dict`, keyed by parameter name), the model
+  arguments, `iter_num`, `resume_iter`, `sync`, the best validation loss, the config as a plain dict, `data` (the
+  data stream: dataset, `data_shard`, client count, world size, rank 0's training shard) and, for hybrid LoRA,
+  `hybrid_lora` (both optimizers, the phase, the big steps since the last sync). Every checkpoint is read with
+  `torch.load(weights_only=True)` (`load_checkpoint`); a checkpoint of an older version, which pickled the
+  `TrainingConfig`, still loads that way (only this code's configuration classes are allowed).
+  A regular checkpoint is written at the top of iteration `iter_num` (after its evaluation, before its forward
+  pass), a sync checkpoint after iteration `iter_num` was trained and synchronised; `resume_iter` is where a resumed
+  run continues (`iter_num`, or `iter_num + 1` for a sync checkpoint). `init_from: resume` loads `ckpt.pt`
+  (`initialize_model`, finetuning text generation after the adapters are set up); before the client joins the
+  parameter server `check_resume` (`client/utils/startup.py`) refuses a checkpoint written with another dataset,
+  `data_shard`, training shard or torchrun world size, and one whose optimizer form does not fit (a `local` state
+  under torchrun, an older torchrun checkpoint that holds FSDP rank 0's shard only, a `fsdp_full` state without
+  torchrun). `main.py` then continues with iteration `resume_iter`: best validation loss, the optimizer state
+  (`task.restore_optimizer`: under torchrun every rank takes its shard of the full state with
+  `FSDP.optim_state_dict_to_load`; hybrid LoRA both optimizers and its phase), LR schedule, data position (the first
+  `resume_iter` batches are skipped) and the step-based sync schedule follow; the evaluation of a regular
+  checkpoint's iteration and the version-0 sync checkpoint are not repeated (README, "Run directories").
 
 ## Telemetry
 

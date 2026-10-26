@@ -15,6 +15,7 @@ from client.model.llama import Llama
 
 from client.utils.config import TrainingConfig, ModelConfig, InitFromEnum, ModelTypeEnum, HF_MODEL_IDS, is_llama
 
+import pickle
 import random
 import numpy as np
 import time
@@ -97,21 +98,74 @@ def load_model_state(model, state_dict, strict=True):
     return model.load_state_dict(state_dict, strict=strict)
 
 
-def make_checkpoint(model_state, optimizer, config: TrainingConfig, iter_num, best_val_loss, *, sync=False):
+CHECKPOINT_FORMAT = 2
+"""Version of the checkpoint dict written by ``make_checkpoint``. 2: ``config`` is a plain dict, ``resume_iter``,
+``sync``, ``data``, ``optimizer_format`` (and ``hybrid_lora``) are present. Checkpoints without ``format`` were
+written before (``config`` is the pickled ``TrainingConfig``; ``load_checkpoint`` still reads them)."""
+
+
+def make_checkpoint(model_state, optimizer_entries, config: TrainingConfig, iter_num, best_val_loss, *, sync=False,
+                    resume_iter=None, data=None):
     """The checkpoint dict the client writes (regular, best and ``--save_on_sync`` checkpoints).
 
-    ``model_args`` (the YAML model section) is stored for GPT-2 only in the regular and best checkpoints, and
-    for every model in the sync checkpoints (``sync=True``); ``init_from: resume`` and ``client/sample.py``
-    read it for GPT-2. ``config`` is the whole ``TrainingConfig`` (``client/sample.py`` dispatches on it).
+    ``optimizer_entries``: what the task's ``optimizer_checkpoint`` returned (``optimizer``, ``optimizer_format`` and
+    task entries such as ``hybrid_lora``). ``model_args`` (the YAML model section) is stored for GPT-2 only in the
+    regular and best checkpoints, and for every model in the sync checkpoints (``sync=True``); ``init_from: resume``
+    and ``client/sample.py`` read it for GPT-2. ``config`` is the whole ``TrainingConfig`` as a plain dict
+    (``client/sample.py`` dispatches on it), so the file loads with ``torch.load(weights_only=True)``.
+
+    Where training continues (``resume_iter``): a regular or best checkpoint is written at the top of iteration
+    ``iter_num``, after its evaluation and before its forward pass, so a resumed run starts with ``iter_num`` and does
+    not evaluate it again; a sync checkpoint is written after iteration ``iter_num`` was trained and synchronised, so
+    a resumed run starts with ``iter_num + 1`` (and evaluates there if the schedule says so); ``resume_iter`` overrides
+    it (the sync checkpoint of the initial model resumes at 0). ``data``: the training data stream of the run
+    (``client/utils/startup.data_record``), checked by a resume.
     """
-    return {
+    checkpoint = {
+        "format": CHECKPOINT_FORMAT,
         "model": model_state,
-        "optimizer": optimizer.state_dict(),
-        "model_args": config.model.model_dump() if sync or config.model.name == ModelTypeEnum.gpt2 else None,
+        "model_args": (config.model.model_dump(mode="json") if sync or config.model.name == ModelTypeEnum.gpt2
+                       else None),
         "iter_num": iter_num,
+        "resume_iter": int(resume_iter) if resume_iter is not None else (iter_num + 1 if sync else iter_num),
+        "sync": bool(sync),
         "best_val_loss": best_val_loss,
-        "config": config,
+        "config": config.model_dump(mode="json"),
+        "data": data,
     }
+    checkpoint.update(optimizer_entries)
+    return checkpoint
+
+
+def _legacy_checkpoint_globals():
+    """The classes a checkpoint written before format 2 pickled with its ``TrainingConfig`` (the config models, their
+    enums, the run paths, ``set`` for pydantic's fields-set): allowed by ``load_checkpoint`` so that those files load
+    with ``weights_only=True`` as well (nothing else is unpickled)."""
+    from client.utils import config as cfg
+    return [cfg.TrainingConfig, cfg.ModelConfig, cfg.AdaptationConfig, cfg.HybridLoraConfig, cfg.RunPaths,
+            cfg.InitFromEnum, cfg.TaskTypeEnum, cfg.FinetuneTaskEnum, cfg.AdaptationEnum, cfg.ModelTypeEnum,
+            cfg.BackendEnum, set]
+
+
+def load_checkpoint(path, map_location="cpu", mmap=False):
+    """``torch.load`` of a client checkpoint with ``weights_only=True``: tensors, containers and plain values, plus,
+    for a file written before checkpoint format 2, the pickled ``TrainingConfig`` of this code's own configuration
+    classes (``_legacy_checkpoint_globals``). A file that needs anything else is refused with a ``ValueError`` (it was
+    not written by this client, or by a much older one). ``mmap=True`` maps the tensors instead of reading them (the
+    resume checks at start-up, before the model is built)."""
+    try:
+        with torch.serialization.safe_globals(_legacy_checkpoint_globals()):
+            try:
+                return torch.load(path, map_location=map_location, weights_only=True, mmap=mmap)
+            except RuntimeError as e:
+                if not mmap or "zipfile" not in str(e):
+                    raise
+                # a file in torch's legacy (pre-zip) format cannot be memory-mapped
+                return torch.load(path, map_location=map_location, weights_only=True)
+    except pickle.UnpicklingError as e:
+        reason = str(e).split("WeightsUnpickler error:")[-1].strip().splitlines()[0]
+        raise ValueError(f"{path} is not a checkpoint this client can read with weights_only=True ({reason}); "
+                         f"checkpoints are loaded without unpickling arbitrary objects") from None
 
 
 def _llama_from_scratch(model_config: ModelConfig, print_info):
@@ -167,7 +221,7 @@ def initialize_model(init_from, model_config: ModelConfig, *, crop_to_config, pr
         if model_config.name == ModelTypeEnum.gpt2:
             print_color(f"Resuming training from {out_dir}", 'yellow')
             ckpt_path = resume_checkpoint_path(out_dir)
-            checkpoint = torch.load(ckpt_path, map_location=map_location, weights_only=False)
+            checkpoint = load_checkpoint(ckpt_path, map_location=map_location, mmap=True)
             # force these config attributes to be equal otherwise we can't even resume training
             # the rest of the attributes (e.g. dropout) can stay as desired from command line
             model_args = gpt_args_from_checkpoint(checkpoint, model_args)
@@ -176,7 +230,7 @@ def initialize_model(init_from, model_config: ModelConfig, *, crop_to_config, pr
         elif is_llama(model_config):
             print_color(f"Resuming training from {out_dir}", 'yellow')
             ckpt_path = resume_checkpoint_path(out_dir)
-            checkpoint = torch.load(ckpt_path, map_location=map_location, weights_only=False)
+            checkpoint = load_checkpoint(ckpt_path, map_location=map_location, mmap=True)
             model = Llama(LlamaConfig.from_pretrained(HF_MODEL_IDS[model_config.name]))
         else:
             raise NotImplementedError(f"Unknown model type: {model_config.name}")

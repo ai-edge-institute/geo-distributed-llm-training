@@ -13,6 +13,8 @@ from abc import ABC, abstractmethod
 
 from client.utils.utils import print_color
 from client.utils.training_utils import configure_optimizers, seed_term
+from client.utils.fsdp_utils import (OPTIM_FORMAT_FSDP_FULL, OPTIM_FORMAT_LOCAL, full_optim_state_dict,
+                                     load_full_optim_state_dict)
 
 
 class SyncPayload:
@@ -147,6 +149,25 @@ class BaseTask(ABC):
             device_type,
             print_info=True,
         )
+
+    def optimizer_checkpoint(self, model, optimizer, *, sync):
+        """The optimizer entries of a checkpoint (``client/utils/training_utils.make_checkpoint``), called on every rank
+        right before a checkpoint is written; ``sync`` is True for a sync checkpoint (written after a synchronised
+        iteration). Single process: ``optimizer.state_dict()``. Under FSDP a collective: the full optimizer state
+        (``full_optim_state_dict``) on the master process (an empty dict on the other ranks, which write nothing)."""
+        if self.dist_training:
+            return {"optimizer": full_optim_state_dict(model, optimizer), "optimizer_format": OPTIM_FORMAT_FSDP_FULL}
+        return {"optimizer": optimizer.state_dict(), "optimizer_format": OPTIM_FORMAT_LOCAL}
+
+    def restore_optimizer(self, model, optimizer, checkpoint):
+        """``init_from: resume``: load the checkpoint's optimizer state into ``optimizer`` (every rank; under FSDP a
+        collective that gives every rank its shard of the full state). The start-up checks (``check_resume``) have
+        refused a checkpoint whose optimizer state does not fit this run. Returns a description for the log."""
+        if self.dist_training:
+            load_full_optim_state_dict(model, optimizer, checkpoint["optimizer"])
+            return "the full FSDP optimizer state, sharded across the ranks"
+        optimizer.load_state_dict(checkpoint["optimizer"])
+        return "the optimizer state"
 
     def log_first_batch(self, batch, logger):
         """Print the first values of the first batch (data-order check); called at iteration 0."""

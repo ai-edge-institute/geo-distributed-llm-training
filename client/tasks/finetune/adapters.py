@@ -263,6 +263,14 @@ class HybridOptimizer:
     def load_state_dict(self, state_dict):
         return self.active.load_state_dict(state_dict)
 
+    def which(self, state_dict):
+        """``"lora"`` or ``"llm"``: the optimizer whose parameter groups have the sizes of ``state_dict``'s (an
+        optimizer state written by a version that stored the active optimizer only); None when both or neither fit."""
+        sizes = [len(g["params"]) for g in state_dict.get("param_groups", [])]
+        fits = [phase for phase, opt in (("lora", self.lora_optimizer), ("llm", self.llm_optimizer))
+                if sizes == [len(g["params"]) for g in opt.param_groups]]
+        return fits[0] if len(fits) == 1 else None
+
 
 def build_hybrid_optimizer(model, config, device_type):
     """The two hybrid-LoRA optimizers; leaves the model in the LoRA phase."""
