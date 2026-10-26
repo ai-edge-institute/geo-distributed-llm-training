@@ -1,4 +1,9 @@
-# Finetuning quick test: GPT-2 124M from the Hugging Face weights, LoRA, character-level shakespeare.
+# Finetuning quick test: GPT-2 124M from the Hugging Face weights, LoRA, text generation.
+# Data: GPT-2 BPE tokens, python client/data/openwebtext_gpt/prepare.py (uint16 train.bin / val.bin, about
+# 18 GB). The character-level shakespeare_char (65 ids) does not fit the GPT-2 weights: they would read its ids
+# as GPT-2 tokens, and sampled ids outside the 65 characters decode to U+FFFD; that data is for a GPT trained
+# from scratch (client/config/finetune_shakespeare_char.yaml). One epoch of OpenWebText is long: bound the run
+# with the client's --max_sync_rounds.
 task_type: finetune
 finetune_task: text_generation
 adaptation: lora
@@ -32,7 +37,7 @@ warmup_iters: 50    # Shorter warmup
 lr_decay_iters: 1500  # Match expected training length
 min_lr: 0.00006
 
-dataset: shakespeare_char
+dataset: openwebtext_gpt  # GPT-2 BPE token ids (see the header)
 
 device: cuda
 backend: nccl
@@ -41,4 +46,4 @@ sharding_strategy: full_shard
 always_save_checkpoint: false
 max_checkpoints: 3
 
-init_from: gpt2
+init_from: hf  # the Hugging Face GPT-2 weights (gpt2 is the older spelling)

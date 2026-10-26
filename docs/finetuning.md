@@ -19,9 +19,8 @@ The paper's terms are mapped to the code in `docs/paper-mapping.md`.
 ## Quick start (one PS, two clients, one machine)
 
 ```bash
-# data
-python client/data/squad/prepare.py              # client/data/squad/{train,val}_gpt2.bin (question answering)
-python client/data/shakespeare_char/prepare.py   # client/data/shakespeare_char/{train,val}.bin (text generation)
+# data: SQuAD tokenised for GPT-2, client/data/squad/{train,val}_gpt2.bin (tensors, about 190 MB)
+python client/data/squad/prepare.py
 
 # parameter server (CPU)
 CUDA_VISIBLE_DEVICES= python -m server.parameter_server --task_type finetune --adaptation lora \
@@ -36,7 +35,9 @@ done
 ```
 
 Outputs go to `runs/<run_name>/{logs,ckpt/rank<N>,artifacts/rank<N>}` (`--runs_root`, `--run_name`), the PS
-log to `runs_ps/<port>/parameter_server.log`.
+log to `runs_ps/<port>/parameter_server.log`. Text generation with the GPT-2 weights
+(`client/config/quick_test_config.yaml`) reads GPT-2 BPE tokens: `python client/data/openwebtext_gpt/prepare.py`
+(about 18 GB); see "YAML keys" for which data fits which model.
 
 ## YAML keys
 
@@ -50,25 +51,36 @@ log to `runs_ps/<port>/parameter_server.log`.
 | `adaptation.target_modules` | module names (full paths or suffixes) | by model and task (below) |
 | `adaptation.ravan_num_heads`, `ravan_b_var`, `ravan_r_var`, `ravan_a_var`, `ravan_init_scheme` | RAVAN settings | 4, 0.0, 0.02, 0.02, `random_normal` |
 | `hybrid_lora.lora_phase_iters` | big steps of the LoRA phase after every sync | 5 |
-| `init_from` | `hf` (Hugging Face weights; `gpt2` and `pretrain` are older spellings of `hf`), `scratch`, `resume` | `scratch` |
+| `init_from` | `hf` (Hugging Face weights; `gpt2` and `pretrain` are older spellings of `hf`), `scratch`, `resume` (GPT-2 text generation only, below) | `scratch` |
 | `model.name` | `gpt2`, `llama_1b`, `llama_8b` | `gpt2` |
 | `hf_model_id` | Hugging Face id or local snapshot directory for `init_from: hf` | by `model.name` (`gpt2`, `meta-llama/Llama-3.2-1B`, `meta-llama/Llama-3.1-8B`) |
 
-`adaptation`, `hybrid_lora` and `hf_model_id` are refused unless `task_type` is `finetune`.
+`adaptation`, `hybrid_lora` and `hf_model_id` are refused unless `task_type` is `finetune`. `init_from: resume`
+(the run directory's `ckpt.pt`) works for GPT-2 text generation with every adapter; question answering and LLaMA
+finetuning refuse it at start-up (`client/utils/startup.py`): start them from `hf`.
 
 | Model / task | `init_from` | Model class | Default target modules |
 |---|---|---|---|
-| GPT-2, text generation | `hf` | `client/model/gpt2.py` `GPT` with the GPT-2 weights (1024 positions, not cropped) | `attn.c_attn attn.c_proj mlp.c_fc mlp.c_proj` |
+| GPT-2, text generation | `hf` | `client/model/gpt2.py` `GPT` with the GPT-2 weights (1024 positions, not cropped); reads GPT-2 BPE ids | `attn.c_attn attn.c_proj mlp.c_fc mlp.c_proj` |
 | GPT-2, question answering | `hf` (`scratch` = old spelling) | `GPT2ForQuestionAnswering` | the attention / MLP projections (auto-detected); the QA head trains too |
 | LLaMA, text generation | `hf` | `client/model/llama.py` (`LlamaForCausalLM`), `meta-llama/Llama-3.2-1B` / `Llama-3.1-8B` | `q_proj k_proj v_proj o_proj gate_proj up_proj down_proj` |
 | LLaMA, question answering | `hf` | `LlamaForQuestionAnswering` | as above; QA data for the LLaMA tokenizer is not prepared by `client/data/squad/prepare.py` |
 
-Text generation reads `client/data/<dataset>/{train,val}.bin` (uint16 for GPT-2, uint32 for LLaMA, e.g.
-`client/data/openwebtext_llama`). Question answering reads `client/data/<dataset>/{train,val}_<model>.bin`.
+Text generation reads `client/data/<dataset>/{train,val}.bin`, token ids of the model's tokenizer (uint16 for
+GPT-2, uint32 for LLaMA). With `init_from: hf` they must come from the tokenizer of those weights: GPT-2 BPE for
+GPT-2 (`client/data/openwebtext_gpt`), the LLaMA tokenizer for LLaMA (`client/data/openwebtext_llama`). The
+character-level `shakespeare_char` (65 ids) fits only a GPT trained from scratch (`init_from: scratch`, the baby GPT
+of `client/config/finetune_shakespeare_char.yaml`): the GPT-2 weights would read its ids as GPT-2 tokens
+(punctuation and single letters), and `client.sample` decodes every sampled id outside the 65 characters to
+U+FFFD. Question answering reads `client/data/<dataset>/{train,val}_<model>.bin`.
 The training data are split by `data_shard`: `none` (default) across the RPC workers (`--rpc_worker_rank` of
 `--rpc_num_workers`), `client` into the global shard `rpc_worker_rank * world_size + rank` of
 `rpc_num_workers * world_size` (disjoint across clients and FSDP ranks, `client/utils/data_shard.py`). The
 validation data are split across the RPC workers in both modes.
+
+Seeds: a finetuning process seeds the model and the data order with `4096 * rpc_worker_rank + dist_rank` only;
+`--seed` and `GDLT_SEED` are ignored, except for the data seed of a client started with `--restore_from_failure`
+(`FinetuneTask.seed_term`), so the seeds are the same in every run, with or without `--seed`.
 
 ## Parameter server
 
@@ -129,10 +141,11 @@ tensors under FSDP (FSDP refuses scalar parameters).
 | Adapter | Single process | torchrun / FSDP |
 |---|---|---|
 | lora | yes | yes (P3 gate E8a: GPT-2 QA; E9a: Llama-3.2-1B, nproc 1) |
-| ravan | yes | GPT-2: yes (E8b, nproc 1). LLaMA: deferred: with the trainable tied embedding / lm_head, torch 2.5 FSDP (use_orig_params, bf16) fails in the first forward after an optimizer step (bf16 gradient assigned to an fp32 parameter in `_use_sharded_grad_views`) |
-| hybrid_lora | yes | `NotImplementedError` |
+| ravan | yes | GPT-2: yes (E8b, nproc 1). LLaMA: refused at start-up: with the trainable tied embedding / lm_head, torch 2.5 FSDP (use_orig_params, bf16) fails in the first forward after an optimizer step (bf16 gradient assigned to an fp32 parameter in `_use_sharded_grad_views`); run it as one process per client |
+| hybrid_lora | yes | refused at start-up (it toggles `requires_grad` between parameter groups, which has not been validated with FSDP) |
 
-Only one rank per client has been run (nproc 1).
+Only one rank per client has been run (nproc 1). The two refusals come from `check_startup`
+(`client/utils/startup.py`), before the client joins the parameter server, so nothing is uploaded.
 
 ## Scripts
 
@@ -148,4 +161,6 @@ environment (`ADAPTATION_METHOD`, `NUM_EPOCHS`, `ALWAYS_SAVE_CHECKPOINT`, `RUN_T
 `scripts/dev/equiv/scenarios/`: Q8 (LoRA QA), Q8b (LoRA text generation), Q9 (RAVAN), Q10 (hybrid LoRA); E8a/E8b
 (LoRA / RAVAN on GPT-2 SQuAD under torchrun nproc 1), E8c (hybrid LoRA, single process), E9a (Llama-3.2-1B(-Instruct)
 LoRA under torchrun) and E9b (RAVAN, single process) on tiny-shakespeare tokenised with the Llama tokenizer
-(`scripts/dev/equiv/prepare_shakespeare_llama.py`); two cards each. See `docs/validation.md`.
+(`scripts/dev/equiv/prepare_shakespeare_llama.py`); two cards each. See `docs/validation.md`. Q8b, Q9 and Q10 feed the
+character-level shakespeare to the GPT-2 weights on purpose: they compare the mechanics of two code versions, not
+the quality of the text.
