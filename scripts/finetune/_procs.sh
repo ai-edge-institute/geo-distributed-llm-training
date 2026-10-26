@@ -45,7 +45,7 @@ procs_stop() {
         kill -0 "$pid" 2>/dev/null || continue
         pids+=("$pid")
         # the process group when the process leads one (procs_start), else the process alone
-        kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null
+        kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
     done
     (( ${#pids[@]} )) || return 0
     for ((i = 0; i < 10; i++)); do
@@ -55,8 +55,8 @@ procs_stop() {
         sleep 1
     done
     for pid in "${pids[@]}"; do
-        kill -0 "$pid" 2>/dev/null && { kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null; }
+        kill -0 "$pid" 2>/dev/null && { kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true; }
     done
-    for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null; done
+    for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null || true; done
     return 0
 }
