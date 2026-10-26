@@ -8,18 +8,22 @@ The functions here hold no servicer state: the phase machine, the counters and t
 stay in ``server.parameter_server.ParameterServer``, which calls them through thin delegates.
 The optional keyword-only hooks let the servicer write its log lines at their original places
 (after the barrier, between the all-reduce and the copy-back) and count the received bytes.
+
+Every wait is bounded (``--ps_sync_timeout``, the process group's timeout): a parameter server that
+does not arrive makes the others raise, and the servicer stops with an error instead of hanging.
 """
-import io
+import datetime
 import os
-from typing import Callable, Optional
+from typing import Callable, Iterable, Optional
 
 import torch
 import torch.distributed as dist
-import torch.nn as nn
 
 
-def setup_pytorch_distributed(ps_rank: int, num_ps: int, master_addr: str, master_port: int) -> None:
-    """Join the gloo (CPU) process group of the parameter servers as rank ``ps_rank`` of ``num_ps``."""
+def setup_pytorch_distributed(ps_rank: int, num_ps: int, master_addr: str, master_port: int,
+                              timeout_s: float = 1800.0) -> None:
+    """Join the gloo (CPU) process group of the parameter servers as rank ``ps_rank`` of ``num_ps``; its
+    collectives (the initial-model broadcast, the all-reduce) give up after ``timeout_s`` seconds."""
     os.environ['MASTER_ADDR'] = master_addr
     os.environ['MASTER_PORT'] = str(master_port)
     os.environ['WORLD_SIZE'] = str(num_ps)
@@ -28,25 +32,28 @@ def setup_pytorch_distributed(ps_rank: int, num_ps: int, master_addr: str, maste
     dist.init_process_group(
         backend='gloo',  # CPU backend
         rank=ps_rank,
-        world_size=num_ps
+        world_size=num_ps,
+        timeout=datetime.timedelta(seconds=timeout_s),
     )
 
 
-def perform_model_allreduce(model: nn.Module, num_ps: int, *,
+def perform_model_allreduce(params: Iterable[torch.Tensor], num_ps: int, *, timeout_s: float = 1800.0,
                             after_barrier: Optional[Callable[[], None]] = None,
                             after_allreduce: Optional[Callable[[], None]] = None) -> None:
-    """Average the parameters of ``model`` over all parameter servers, in place.
+    """Average the parameter tensors ``params`` (the model's, in a fixed order) over all parameter servers, in place.
 
-    Waits for every PS (barrier), sums each parameter with ``all_reduce`` (CPU tensors for gloo),
-    divides by ``num_ps`` and copies the averages back onto the parameters' devices.
-    ``after_barrier`` runs once every PS has arrived, ``after_allreduce`` before the copy-back.
+    Waits for every PS (a monitored barrier: it raises, naming the missing ranks, after ``timeout_s`` seconds),
+    sums each parameter with ``all_reduce`` (CPU tensors for gloo), divides by ``num_ps`` and copies the averages
+    back onto the parameters' devices. ``after_barrier`` runs once every PS has arrived, ``after_allreduce``
+    before the copy-back.
     """
-    dist.barrier()  # Block until all PSs are ready
+    params = list(params)
+    dist.monitored_barrier(timeout=datetime.timedelta(seconds=timeout_s), wait_all_ranks=True)
     if after_barrier is not None:
         after_barrier()
 
     # Current model parameters as CPU tensors (gloo)
-    model_params = [param.data.cpu() for param in model.parameters()]
+    model_params = [param.data.cpu() for param in params]
 
     # All-reduce with SUM, then average
     for param_tensor in model_params:
@@ -56,7 +63,7 @@ def perform_model_allreduce(model: nn.Module, num_ps: int, *,
         after_allreduce()
 
     # Update the model with the averaged parameters
-    for param, avg_param in zip(model.parameters(), model_params):
+    for param, avg_param in zip(params, model_params):
         param.data.copy_(avg_param.to(param.device))
 
 
@@ -66,18 +73,26 @@ def cleanup_distributed() -> None:
         dist.destroy_process_group()
 
 
-def receive_initial_model_from_ps0(*, stats: Optional[dict] = None) -> nn.Module:
-    """Block until PS rank 0 broadcasts the serialized initial model and return it, loaded on CPU.
+def broadcast_initial_model(serialized: bytes) -> None:
+    """PS rank 0: send the serialized initial model to the other parameter servers (its length, then its bytes as a
+    uint8 tensor: no pickle between the parameter servers either)."""
+    data = torch.frombuffer(bytearray(serialized), dtype=torch.uint8)
+    dist.broadcast(torch.tensor([data.numel()], dtype=torch.int64), src=0)
+    dist.broadcast(data, src=0)
+
+
+def receive_initial_model_from_ps0(*, stats: Optional[dict] = None) -> bytes:
+    """Block until PS rank 0 broadcasts the serialized initial model (the initial-model payload of the bootstrap
+    client, ``shared/model_payload.py``; ``broadcast_initial_model``) and return its bytes; the caller loads them
+    with ``weights_only=True``. Bounded by the process group's timeout.
 
     When ``stats`` is given, ``stats["bytes"]`` is set to the size of the received payload.
     """
-    obj_list = [None]
-    # Blocks until PS0 broadcasts the serialized initial model bytes
-    dist.broadcast_object_list(obj_list, src=0)
-    serialized_model = obj_list[0]
-    assert isinstance(serialized_model, (bytes, bytearray)), "Expected serialized model bytes from PS0"
+    size = torch.zeros(1, dtype=torch.int64)
+    dist.broadcast(size, src=0)
+    data = torch.empty(int(size.item()), dtype=torch.uint8)
+    dist.broadcast(data, src=0)
+    serialized = data.numpy().tobytes()
     if stats is not None:
-        stats["bytes"] = len(serialized_model)
-
-    buffer = io.BytesIO(serialized_model)
-    return torch.load(buffer, map_location='cpu', weights_only=False)
+        stats["bytes"] = len(serialized)
+    return serialized

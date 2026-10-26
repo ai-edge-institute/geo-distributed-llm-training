@@ -26,11 +26,22 @@ if _version_not_supported:
 
 
 class ParameterServerStub(object):
-    """Client <-> parameter server (PS) protocol. Every call is made by a client (a site; under FSDP only its rank 0)
-    over one outbound connection. Names of the position paper "Democratizing LLM Training with the Edge" (Section
-    III-B5, protocol steps 1-6, and Algorithm 1) are given per RPC; docs/paper-mapping.md has the full table.
+    """Client <-> parameter server (PS) protocol, version 2. Every call is made by a client (a site; under FSDP only its
+    rank 0) over one outbound connection. Names of the position paper "Democratizing LLM Training with the Edge"
+    (Section III-B5, protocol steps 1-6, and Algorithm 1) are given per RPC; docs/paper-mapping.md has the full table.
     The "gradients" of this protocol are pseudo-gradients, global - local, i.e. the negative of the paper's
     delta = phi_c - phi_PS; the PS averages them and applies them with SGD at learning rate 1.0.
+
+    Identity (version 2): a client joins once (NegotiateInitialUpload) and gets a session token; every later RPC
+    carries its worker rank and that session (ClientRequest, or the identity fields of the first chunk of an upload
+    stream). The PS refuses, with INVALID_ARGUMENT or FAILED_PRECONDITION and a message that names the rank: a rank
+    outside [0, --rpc_num_workers), a second client for a rank whose session is live, a session it did not hand out
+    (a version-1 client, or a session of an earlier PS process: the PS was restarted), a session it dropped (no
+    acknowledgement within --ack_timeout), a second upload of one session in a round, and a join whose task type,
+    adaptation or payload compression differs from the PS's. A session token identifies a join; it is not a secret
+    and not an authentication: the protocol has no TLS and no authentication (trusted networks only).
+    Payloads are torch.save dicts of tensors and plain values, loaded with weights_only=True (no pickled objects),
+    or np.savez archives (--payload_compression).
     """
 
     def __init__(self, channel):
@@ -46,7 +57,7 @@ class ParameterServerStub(object):
                 _registered_method=True)
         self.SendUpdatedParameters = channel.unary_stream(
                 '/parameter_server.ParameterServer/SendUpdatedParameters',
-                request_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+                request_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ClientRequest.SerializeToString,
                 response_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ParameterResponse.FromString,
                 _registered_method=True)
         self.ReceiveInitialModel = channel.stream_unary(
@@ -56,32 +67,32 @@ class ParameterServerStub(object):
                 _registered_method=True)
         self.SendInitialModel = channel.unary_stream(
                 '/parameter_server.ParameterServer/SendInitialModel',
-                request_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+                request_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ClientRequest.SerializeToString,
                 response_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ModelResponse.FromString,
                 _registered_method=True)
         self.GetLatestModelState = channel.unary_stream(
                 '/parameter_server.ParameterServer/GetLatestModelState',
-                request_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+                request_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ClientRequest.SerializeToString,
                 response_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ModelStateResponse.FromString,
                 _registered_method=True)
         self.CheckSyncStatus = channel.unary_unary(
                 '/parameter_server.ParameterServer/CheckSyncStatus',
-                request_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+                request_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ClientRequest.SerializeToString,
                 response_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.SyncStatusResponse.FromString,
                 _registered_method=True)
         self.NotifyParametersReceived = channel.unary_unary(
                 '/parameter_server.ParameterServer/NotifyParametersReceived',
-                request_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+                request_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ClientRequest.SerializeToString,
                 response_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
                 _registered_method=True)
         self.NotifyModelStateReceived = channel.unary_unary(
                 '/parameter_server.ParameterServer/NotifyModelStateReceived',
-                request_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+                request_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ClientRequest.SerializeToString,
                 response_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
                 _registered_method=True)
         self.NotifyInitialModelReceived = channel.unary_unary(
                 '/parameter_server.ParameterServer/NotifyInitialModelReceived',
-                request_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+                request_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ClientRequest.SerializeToString,
                 response_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
                 _registered_method=True)
         self.NegotiateInitialUpload = channel.unary_unary(
@@ -96,17 +107,28 @@ class ParameterServerStub(object):
                 _registered_method=True)
         self.SendRavanUpdate = channel.unary_stream(
                 '/parameter_server.ParameterServer/SendRavanUpdate',
-                request_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+                request_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ClientRequest.SerializeToString,
                 response_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.RavanUpdateResponse.FromString,
                 _registered_method=True)
 
 
 class ParameterServerServicer(object):
-    """Client <-> parameter server (PS) protocol. Every call is made by a client (a site; under FSDP only its rank 0)
-    over one outbound connection. Names of the position paper "Democratizing LLM Training with the Edge" (Section
-    III-B5, protocol steps 1-6, and Algorithm 1) are given per RPC; docs/paper-mapping.md has the full table.
+    """Client <-> parameter server (PS) protocol, version 2. Every call is made by a client (a site; under FSDP only its
+    rank 0) over one outbound connection. Names of the position paper "Democratizing LLM Training with the Edge"
+    (Section III-B5, protocol steps 1-6, and Algorithm 1) are given per RPC; docs/paper-mapping.md has the full table.
     The "gradients" of this protocol are pseudo-gradients, global - local, i.e. the negative of the paper's
     delta = phi_c - phi_PS; the PS averages them and applies them with SGD at learning rate 1.0.
+
+    Identity (version 2): a client joins once (NegotiateInitialUpload) and gets a session token; every later RPC
+    carries its worker rank and that session (ClientRequest, or the identity fields of the first chunk of an upload
+    stream). The PS refuses, with INVALID_ARGUMENT or FAILED_PRECONDITION and a message that names the rank: a rank
+    outside [0, --rpc_num_workers), a second client for a rank whose session is live, a session it did not hand out
+    (a version-1 client, or a session of an earlier PS process: the PS was restarted), a session it dropped (no
+    acknowledgement within --ack_timeout), a second upload of one session in a round, and a join whose task type,
+    adaptation or payload compression differs from the PS's. A session token identifies a join; it is not a secret
+    and not an authentication: the protocol has no TLS and no authentication (trusted networks only).
+    Payloads are torch.save dicts of tensors and plain values, loaded with weights_only=True (no pickled objects),
+    or np.savez archives (--payload_compression).
     """
 
     def ReceiveGradients(self, request_iterator, context):
@@ -129,16 +151,18 @@ class ParameterServerServicer(object):
 
     def ReceiveInitialModel(self, request_iterator, context):
         """Step 2 "Initial parameter upload" (a single PushDelta in the paper): the bootstrap client (worker 0, the
-        paper's master client) streams Theta_0 to PS rank 0 (Algorithm 1 line 2).
-        PS rank 0 forwards it to the other parameter servers (multi-PS).
+        paper's master client) streams Theta_0 to PS rank 0 (Algorithm 1 line 2): its state dict, the parameter
+        names in parameters() order, the tied (shared) tensors and its model arguments, never a pickled module.
+        PS rank 0 forwards it to the other parameter servers (multi-PS). After a PS restart (client --ps_reconnect)
+        the bootstrap client uploads its last global model with its version (ModelRequest.version).
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
     def SendInitialModel(self, request, context):
-        """Step 3 "Initial parameter distribution": every other client downloads Theta_0. Acknowledged with
-        NotifyInitialModelReceived.
+        """Step 3 "Initial parameter distribution": every other client downloads Theta_0 (the same payload) and loads
+        it into the model it built from its own configuration. Acknowledged with NotifyInitialModelReceived.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -146,7 +170,8 @@ class ParameterServerServicer(object):
 
     def GetLatestModelState(self, request, context):
         """Step 6 "Latest parameter retrieval" (Algorithm 1 line 10): a client restarted with --restore_from_failure
-        downloads the latest global model. Acknowledged with NotifyModelStateReceived.
+        (or rejoining with --ps_reconnect) downloads the latest global model. Acknowledged with
+        NotifyModelStateReceived.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -182,8 +207,10 @@ class ParameterServerServicer(object):
         raise NotImplementedError('Method not implemented!')
 
     def NegotiateInitialUpload(self, request, context):
-        """Step 1 "Model initialization": decides which client bootstraps the model. Only worker 0 talking to PS
-        rank 0 is allowed to upload; every other client downloads (SendInitialModel).
+        """Step 1 "Model initialization", and the join of protocol version 2: checks the client's rank, task type,
+        adaptation and payload compression against the PS, hands out the session and says what the client does
+        next (JoinAction): upload the initial model (only worker 0 talking to PS rank 0, and only while the PS has
+        no model), download it (SendInitialModel), or download the latest model (GetLatestModelState).
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -214,7 +241,7 @@ def add_ParameterServerServicer_to_server(servicer, server):
             ),
             'SendUpdatedParameters': grpc.unary_stream_rpc_method_handler(
                     servicer.SendUpdatedParameters,
-                    request_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
+                    request_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ClientRequest.FromString,
                     response_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ParameterResponse.SerializeToString,
             ),
             'ReceiveInitialModel': grpc.stream_unary_rpc_method_handler(
@@ -224,32 +251,32 @@ def add_ParameterServerServicer_to_server(servicer, server):
             ),
             'SendInitialModel': grpc.unary_stream_rpc_method_handler(
                     servicer.SendInitialModel,
-                    request_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
+                    request_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ClientRequest.FromString,
                     response_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ModelResponse.SerializeToString,
             ),
             'GetLatestModelState': grpc.unary_stream_rpc_method_handler(
                     servicer.GetLatestModelState,
-                    request_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
+                    request_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ClientRequest.FromString,
                     response_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ModelStateResponse.SerializeToString,
             ),
             'CheckSyncStatus': grpc.unary_unary_rpc_method_handler(
                     servicer.CheckSyncStatus,
-                    request_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
+                    request_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ClientRequest.FromString,
                     response_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.SyncStatusResponse.SerializeToString,
             ),
             'NotifyParametersReceived': grpc.unary_unary_rpc_method_handler(
                     servicer.NotifyParametersReceived,
-                    request_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
+                    request_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ClientRequest.FromString,
                     response_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.SerializeToString,
             ),
             'NotifyModelStateReceived': grpc.unary_unary_rpc_method_handler(
                     servicer.NotifyModelStateReceived,
-                    request_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
+                    request_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ClientRequest.FromString,
                     response_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.SerializeToString,
             ),
             'NotifyInitialModelReceived': grpc.unary_unary_rpc_method_handler(
                     servicer.NotifyInitialModelReceived,
-                    request_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
+                    request_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ClientRequest.FromString,
                     response_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.SerializeToString,
             ),
             'NegotiateInitialUpload': grpc.unary_unary_rpc_method_handler(
@@ -264,7 +291,7 @@ def add_ParameterServerServicer_to_server(servicer, server):
             ),
             'SendRavanUpdate': grpc.unary_stream_rpc_method_handler(
                     servicer.SendRavanUpdate,
-                    request_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.FromString,
+                    request_deserializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ClientRequest.FromString,
                     response_serializer=shared_dot_grpc__parameter__server_dot_parameter__server__pb2.RavanUpdateResponse.SerializeToString,
             ),
     }
@@ -276,11 +303,22 @@ def add_ParameterServerServicer_to_server(servicer, server):
 
  # This class is part of an EXPERIMENTAL API.
 class ParameterServer(object):
-    """Client <-> parameter server (PS) protocol. Every call is made by a client (a site; under FSDP only its rank 0)
-    over one outbound connection. Names of the position paper "Democratizing LLM Training with the Edge" (Section
-    III-B5, protocol steps 1-6, and Algorithm 1) are given per RPC; docs/paper-mapping.md has the full table.
+    """Client <-> parameter server (PS) protocol, version 2. Every call is made by a client (a site; under FSDP only its
+    rank 0) over one outbound connection. Names of the position paper "Democratizing LLM Training with the Edge"
+    (Section III-B5, protocol steps 1-6, and Algorithm 1) are given per RPC; docs/paper-mapping.md has the full table.
     The "gradients" of this protocol are pseudo-gradients, global - local, i.e. the negative of the paper's
     delta = phi_c - phi_PS; the PS averages them and applies them with SGD at learning rate 1.0.
+
+    Identity (version 2): a client joins once (NegotiateInitialUpload) and gets a session token; every later RPC
+    carries its worker rank and that session (ClientRequest, or the identity fields of the first chunk of an upload
+    stream). The PS refuses, with INVALID_ARGUMENT or FAILED_PRECONDITION and a message that names the rank: a rank
+    outside [0, --rpc_num_workers), a second client for a rank whose session is live, a session it did not hand out
+    (a version-1 client, or a session of an earlier PS process: the PS was restarted), a session it dropped (no
+    acknowledgement within --ack_timeout), a second upload of one session in a round, and a join whose task type,
+    adaptation or payload compression differs from the PS's. A session token identifies a join; it is not a secret
+    and not an authentication: the protocol has no TLS and no authentication (trusted networks only).
+    Payloads are torch.save dicts of tensors and plain values, loaded with weights_only=True (no pickled objects),
+    or np.savez archives (--payload_compression).
     """
 
     @staticmethod
@@ -325,7 +363,7 @@ class ParameterServer(object):
             request,
             target,
             '/parameter_server.ParameterServer/SendUpdatedParameters',
-            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ClientRequest.SerializeToString,
             shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ParameterResponse.FromString,
             options,
             channel_credentials,
@@ -379,7 +417,7 @@ class ParameterServer(object):
             request,
             target,
             '/parameter_server.ParameterServer/SendInitialModel',
-            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ClientRequest.SerializeToString,
             shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ModelResponse.FromString,
             options,
             channel_credentials,
@@ -406,7 +444,7 @@ class ParameterServer(object):
             request,
             target,
             '/parameter_server.ParameterServer/GetLatestModelState',
-            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ClientRequest.SerializeToString,
             shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ModelStateResponse.FromString,
             options,
             channel_credentials,
@@ -433,7 +471,7 @@ class ParameterServer(object):
             request,
             target,
             '/parameter_server.ParameterServer/CheckSyncStatus',
-            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ClientRequest.SerializeToString,
             shared_dot_grpc__parameter__server_dot_parameter__server__pb2.SyncStatusResponse.FromString,
             options,
             channel_credentials,
@@ -460,7 +498,7 @@ class ParameterServer(object):
             request,
             target,
             '/parameter_server.ParameterServer/NotifyParametersReceived',
-            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ClientRequest.SerializeToString,
             shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
             options,
             channel_credentials,
@@ -487,7 +525,7 @@ class ParameterServer(object):
             request,
             target,
             '/parameter_server.ParameterServer/NotifyModelStateReceived',
-            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ClientRequest.SerializeToString,
             shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
             options,
             channel_credentials,
@@ -514,7 +552,7 @@ class ParameterServer(object):
             request,
             target,
             '/parameter_server.ParameterServer/NotifyInitialModelReceived',
-            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ClientRequest.SerializeToString,
             shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyResponse.FromString,
             options,
             channel_credentials,
@@ -595,7 +633,7 @@ class ParameterServer(object):
             request,
             target,
             '/parameter_server.ParameterServer/SendRavanUpdate',
-            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.EmptyRequest.SerializeToString,
+            shared_dot_grpc__parameter__server_dot_parameter__server__pb2.ClientRequest.SerializeToString,
             shared_dot_grpc__parameter__server_dot_parameter__server__pb2.RavanUpdateResponse.FromString,
             options,
             channel_credentials,

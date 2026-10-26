@@ -74,8 +74,12 @@ validation data are split across the RPC workers in both modes.
 
 `python -m server.parameter_server --task_type finetune [--adaptation lora|ravan|hybrid_lora] [--sync_mode async|sync]`
 
+- A client joins with its task type and adaptation; the PS refuses a pretraining client, and, when it was started
+  with `--adaptation`, a client with another adaptation.
 - `--sync_mode sync` with clients started with `--sync_mode sync --sync_steps N`: every client syncs after N
-  big steps (the paper's local steps H) and the PS answers once every client has sent (deterministic). `async`
+  big steps (the paper's local steps H) and the PS answers once every client has sent (deterministic); an update
+  request waits at most `--round_wait` seconds (default 600) for its round, then the PS logs a warning with the
+  missing workers and sends the current state (the client's next upload replaces its pending one). `async`
   (default): the clients ask the PS every big step; it triggers a sync every `--sync_seconds` seconds (the
   paper's interval T; with two or more clients the first one to ask gets the trigger).
 - `--sync_steps` (client) and `--sync_seconds` (PS) were both called `--sync_interval`; the old name still works

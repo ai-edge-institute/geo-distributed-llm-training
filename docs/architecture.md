@@ -57,7 +57,7 @@ The same split in the code (sections, Algorithm 1 and protocol steps: `docs/pape
 | Level 1: communication (gRPC protocol) | `shared/grpc_parameter_server/` (`.proto`, stubs), `client/parameter_client.py`, `shared/config.py` |
 | Level 1: synchronisation | `client/sync_manager.py`; local steps H = client `--sync_steps` (`--sync_mode sync`), wall-clock interval T = PS `--sync_seconds` (`--sync_mode async`, `CheckSyncStatus`) |
 | Level 1: compression | `shared/compression/` (`--payload_compression`, `--quantization_mode`); `--use_low_precision` |
-| Level 1: fault tolerance | `--restore_from_failure` -> `GetLatestModelState`; client checkpoints (`--save_on_sync`, `eval_interval`) |
+| Level 1: fault tolerance | `--restore_from_failure` -> `GetLatestModelState`; PS `--ack_timeout` (a silent client is dropped); client checkpoints (`--save_on_sync`, `eval_interval`) |
 | Level 2: Paradigm 1, federated pretraining | `task_type: pretrain` -> `client/tasks/pretrain_task.py` |
 | Level 2: Paradigm 2, federated fine-tuning | `task_type: finetune` -> `client/tasks/finetune/` (`adaptation: lora` = FedIT, `hybrid_lora`, `ravan`) + the PS with `--task_type finetune` (`FinetuneRounds` in `server/parameter_server.py`) |
 
@@ -65,10 +65,13 @@ The same split in the code (sections, Algorithm 1 and protocol steps: `docs/pape
 
 ### One round
 
-1. **Initial model.** The bootstrap client (worker 0 of PS rank 0, the paper's master client) negotiates the upload
-   (`NegotiateInitialUpload`) and sends its freshly initialised model (`ReceiveInitialModel`); PS rank 0 broadcasts it to the other parameter servers; every
-   other client downloads it (`SendInitialModel`, `NotifyInitialModelReceived`). A client started with
-   `--restore_from_failure` downloads the server's latest model instead (`GetLatestModelState`).
+1. **Join and initial model.** Every client joins first (`NegotiateInitialUpload`, before it loads its data and its
+   model): the PS checks the rank, the task type, the adaptation and the payload compression and hands out a
+   session (see "gRPC protocol"). The bootstrap client (worker 0 of PS rank 0, the paper's master client) then
+   sends its freshly initialised model as a state dict (`ReceiveInitialModel`); PS rank 0 broadcasts it to the
+   other parameter servers; every other client downloads it (`SendInitialModel`, `NotifyInitialModelReceived`) and
+   loads it into the model it built from its own YAML. A client started with `--restore_from_failure` downloads
+   the server's latest model instead (`GetLatestModelState`).
 2. **Local training.** The loop in `client/main.py` runs micro-steps with gradient accumulation up to
    `equivalent_batch_size`; one optimizer step is a "big step". `global_sync_model` (a CPU copy of the last
    global model, master process only) stays untouched.
@@ -99,12 +102,25 @@ SENDING        --(every worker acknowledged the new model)---------> RECEIVING
 GetLatestModelState (restore) is served in any phase from latest_model_state.
 ```
 
-A round's **participants** are the uploads counted in `curr_update_size`: fresh ones (based on the current
-model version, summed into `accumulated_grads` and counted in `total_aggregated_worker_num`) and stale ones
-(an older version, discarded but counted). RECEIVING ends when `--rpc_num_workers` participants have uploaded;
-SENDING ends when every participant has acknowledged (`NotifyParametersReceived`). An upload that arrives in
-SENDING waits for the next RECEIVING, so it joins the next round; a client is in at most one round at a time
-(it uploads, waits in `SendUpdatedParameters` for SENDING, acknowledges, then trains again).
+A round's **participants** are the ranks that uploaded in it (`round_uploads`, rank -> session): fresh uploads
+(based on the current model version, summed into `accumulated_grads` and counted in `total_aggregated_worker_num`)
+and stale ones (an older version, discarded but counted). RECEIVING ends when every rank that has not been dropped
+has uploaded (`--rpc_num_workers` of them while nobody was dropped); SENDING ends when every participant has
+acknowledged (`NotifyParametersReceived`). An upload that arrives in SENDING waits for the next RECEIVING, so it
+joins the next round; a client is in at most one round at a time (it uploads, waits in `SendUpdatedParameters` for
+SENDING, acknowledges, then trains again), and a second upload of one session in a round is refused. The round
+summary (`All gradients received and applied. Total big steps: n`) counts the big steps of the applied uploads;
+a discarded stale upload's big steps are named in its own line.
+
+**Acknowledgement timeout** (`--ack_timeout SEC`, default 600, 0 = off): INIT_SENDING and SENDING wait for
+acknowledgements; when one has not arrived `--ack_timeout` seconds after the phase began, the PS drops the
+silent client (`Round r: worker k (session ...) did not acknowledge ... within 600 s; dropped`; telemetry
+`dropped_workers`), ends the phase with the acknowledgements it has, and expects uploads from the remaining ranks
+only. A client that died between its upload and its acknowledgement therefore no longer wedges the PS. A dropped
+client's requests are refused; it comes back with `--restore_from_failure`, which makes the
+rank expected again. The finetuning PS applies the same timeout to the acknowledgement of every update it sent.
+While the PS waits for clients (an INIT phase, a round with some uploads, the acknowledgements) and nothing has
+moved for 60 s, it logs every minute which ranks it heard from and which it waits for.
 
 **Round timeout** (`--round_timeout SEC`, issue #40; default 0 = off): the first upload of a round arms a timer
 (`_arm_round_timer`). When it expires and the round is still in RECEIVING, the PS aggregates the fresh uploads
@@ -123,7 +139,7 @@ current state), and the timer aggregates the pending uploads at expiry.
 
 | RPC | Direction | Purpose | Paper (protocol step) |
 |---|---|---|---|
-| `NegotiateInitialUpload` | client -> PS | may this client upload the initial model (the bootstrap client: worker 0 of PS rank 0) | 1, model initialization |
+| `NegotiateInitialUpload` | client -> PS | the join: checks the client, hands out its session and says what it does next (upload the initial model: the bootstrap client, worker 0 of PS rank 0; download it; or download the latest model) | 1, model initialization |
 | `ReceiveInitialModel` | client -> PS, stream | initial model upload | 2, initial parameter upload |
 | `SendInitialModel` / `NotifyInitialModelReceived` | PS -> client, stream / ack | initial model download | 3, initial parameter distribution |
 | `CheckSyncStatus` | client -> PS | time-based sync decision (`--sync_mode async`, PS `--sync_seconds`) | wall-clock interval T |
@@ -134,9 +150,34 @@ current state), and the timer aggregates the pending uploads at expiry.
 
 The `.proto` file carries the same mapping as comments on every RPC.
 
-Payloads are `torch.save` dicts (or `np.savez` archives with `--payload_compression`) streamed in chunks of
-`GRPC_CHUNK_SIZE` = 64 KiB (`shared/config.py`). `--use_low_precision` casts payloads to bf16. The stubs are
-generated by `compile_grpc.sh` with grpcio-tools 1.66.0; the CI checks that they match the `.proto`.
+Payloads are `torch.save` dicts of tensors and plain values (or `np.savez` archives with `--payload_compression`)
+streamed in chunks of `GRPC_CHUNK_SIZE` = 64 KiB (`shared/config.py`), and both sides load them with
+`torch.load(..., weights_only=True)`: no pickled object crosses the network. The initial model is the bootstrap
+client's state dict with the parameter names in `parameters()` order, the tied tensors (`{alias: canonical}`,
+e.g. GPT-2's `lm_head.weight` = `transformer.wte.weight`), its model arguments and the version
+(`shared/model_payload.py`); the PS applies the pretraining pseudo-gradients by name in that order and keeps tied
+tensors shared, the other clients load the state into the model they built, and PS rank 0 forwards the same bytes
+to the other parameter servers. `--use_low_precision` casts payloads to bf16. The stubs are generated by
+`compile_grpc.sh` with grpcio-tools 1.66.0; the CI checks that they match the `.proto`.
+
+**Protocol version 2: sessions.** A client joins once (`NegotiateInitialUpload` with its rank, protocol version,
+join kind `initial` | `restore` | `reconnect`, task type, adaptation, payload compression, quantisation mode). The
+PS refuses, by name and before any payload moves: a rank outside `[0, --rpc_num_workers)` (INVALID_ARGUMENT); a
+task type, adaptation (when the PS was given `--adaptation`) or payload compression that differs from its own; a
+second `initial` join of a rank whose session is live (a duplicate `--rpc_worker_rank`); a `restore` join when it has
+no model; an `initial` join once it is past the initial model exchange (relaunch with `--restore_from_failure`). It
+answers with the session token, the action and its model version. A `restore` or `reconnect` join replaces the
+rank's earlier session. Every later request carries the rank and the token (`ClientRequest`, or the first
+message of an upload stream); the PS refuses (FAILED_PRECONDITION, with the trailing metadata `gdlt-refusal:
+<reason>`) a request without a session (a protocol-version-1 client), with a session of an earlier PS process
+(`restarted`), of a replaced or a dropped session, and a second upload of one session in a round. A token
+identifies a join, not a person: it is neither a secret nor an authentication.
+
+**Network boundary.** The protocol has no TLS and no authentication (`grpc.insecure_channel` /
+`add_insecure_port`): anyone who reaches the PS port can join as a free rank, upload updates and read the model.
+Run the parameter servers and the clients on trusted networks only (a VPN or a private network between the
+sites). The payload format closes code execution through the payloads (no pickle); it does not make the port
+safe to expose. The PS binds its port with `grpc.so_reuseport` off, so a second PS on a busy port fails at start.
 
 ## Repository layout
 
@@ -259,8 +300,9 @@ Owns everything that does not depend on what is trained:
 - the InfluxDB exporter (`client/utils/telemetry.py`, contract v2, `docs/telemetry.md`) tags every point with the
   run, site, rank, role, task and method; the task's `measurement` is the v1 measurement it also writes with
   `VIS_LEGACY_MEASUREMENT=1`;
-- the distributed set-up, the parameter-server connection and the initial model exchange
-  (upload by the bootstrap client, worker 0; download otherwise; `--restore_from_failure`);
+- the distributed set-up, the parameter-server connection and the join (master process, before the data and
+  the model are loaded), the initial model exchange (upload by the bootstrap client, worker 0; download into the
+  model built from the YAML otherwise; `--restore_from_failure`);
 - `global_sync_model`, the CPU copy of the last global model (master process only, `None` on other
   ranks); it is passed to the sync manager and the task, never created by them;
 - the generic loop: LR schedule, gradient accumulation (`model.no_sync()` while accumulating under FSDP),
@@ -418,15 +460,16 @@ file; a reader finds the differences side by side in the two classes:
 
 | Hook | `PretrainRounds` (`--task_type pretrain`) | `FinetuneRounds` (`--task_type finetune`) |
 |---|---|---|
-| `install_initial_model`, `initial_model_installed` | model + SGD optimizer; multi-PS broadcast from PS rank 0; INIT_SENDING (RECEIVING with one worker) | a copy of the uploaded state is the global state |
-| `initial_model_ready`, `initial_model_acknowledged` | the INIT_SENDING phase; counts acknowledgements, then RECEIVING | worker 0's upload is in (600 s limit); no-op |
+| `install_initial_model`, `initial_model_installed` | the state dict, the parameters in the bootstrap client's order + SGD optimizer; multi-PS broadcast from PS rank 0; INIT_SENDING (RECEIVING with one worker) | a copy of the uploaded state (tied tensors shared) is the global state |
+| `initial_model_ready`, `initial_model_acknowledged` | the INIT_SENDING phase; the acknowledgement of every downloading rank, then RECEIVING | worker 0's upload is in (`--round_wait` limit); no-op |
 | `decode_gradients` / `decode_ravan_state` | dense pseudo-gradients through `PayloadCodec` (compression) | named pseudo-gradients (`names` required) / RAVAN products |
-| `add_upload` | a stale upload stays in the round (not in the mean) | a stale upload (`--sync_mode sync`) is dropped |
+| `check_upload`, `add_upload` | a second upload of one session in a round is refused; a stale upload stays in the round (not in the mean) | a stale upload (`--sync_mode sync`) is dropped; in `sync` mode a second upload of one session replaces its pending one |
 | `aggregate` | mean of the fresh uploads, SGD lr 1.0; every `--ps_sync_interval` rounds the multi-PS all-reduce (`server/multi_ps.py`) | mean per named parameter subtracted from the global state / mean of the RAVAN products |
-| `wait_for_uploads`, `wait_for_result`, `parameters_acknowledged` | the phase machine (RECEIVING, SENDING, `Notify*` acknowledgements) | `sync`: an update request waits for its round's aggregation; `async`: no waits |
+| `uploads_open`, `result_ready`, `parameters_acknowledged` | the phase machine (RECEIVING, SENDING, `Notify*` acknowledgements) | `sync`: an update request waits for its round's aggregation, at most `--round_wait` (default 600 s; its expiry is a warning that names the missing ranks); `async`: no waits |
+| `awaited_acks`, `release`, `wait_status` | INIT_SENDING / SENDING acknowledgements (`--ack_timeout`) | the acknowledgement of every update sent (`--ack_timeout`) |
 | `should_sync` (`CheckSyncStatus`) | in RECEIVING, after `--sync_seconds` | after `--sync_seconds` or when a round is full (sync timer thread) |
 | `detailed_log` | every transfer with size and time, `Sent ...` lines | one line per upload and per aggregation; a `Server stats` line every minute |
-| gRPC threads, chunk size | `--rpc_num_workers`, 64 KiB | 10, 1 MiB |
+| gRPC threads, chunk size | 2 x `--rpc_num_workers` + 8, 64 KiB | 2 x `--rpc_num_workers` + 8, 1 MiB |
 
 Both strategies keep the log lines that `scripts/dev/equiv/trace.py` and `checks.py` parse; the finetuning PS
 does not log transfers (`detailed_log = False`), as before the merge. `--sync_mode` and `--adaptation` (informational)
@@ -441,9 +484,9 @@ delegates with the old method names, the phase machine (`ALLREDUCE_SYNC` between
 
 | Function | Called by |
 |---|---|
-| `setup_pytorch_distributed(ps_rank, num_ps, master_addr, master_port)` | `PretrainRounds.__init__` when `--num_ps >= 2` |
-| `receive_initial_model_from_ps0()` -> `nn.Module` | the listener thread of PS ranks >= 1; the result becomes `self.model` |
-| `perform_model_allreduce(model, num_ps)` | `PretrainRounds.aggregate` in the `ALLREDUCE_SYNC` phase, every `--ps_sync_interval` rounds |
+| `setup_pytorch_distributed(ps_rank, num_ps, master_addr, master_port, timeout_s)` | `PretrainRounds.__init__` when `--num_ps >= 2` (the group's timeout is `--ps_sync_timeout`) |
+| `broadcast_initial_model(bytes)` / `receive_initial_model_from_ps0()` -> `bytes` | PS rank 0 after the initial upload / the listener thread of PS ranks >= 1, which loads the payload (`weights_only=True`); the bytes travel as a uint8 tensor (no pickle) |
+| `perform_model_allreduce(params, num_ps, timeout_s)` | `PretrainRounds.aggregate` in the `ALLREDUCE_SYNC` phase, every `--ps_sync_interval` rounds (a monitored barrier bounded by `--ps_sync_timeout`) |
 | `cleanup_distributed()` | server shutdown (`serve` -> `PretrainRounds.cleanup`) |
 
 Keyword-only extras keep the servicer's log lines where they were: `perform_model_allreduce` takes
@@ -451,9 +494,14 @@ Keyword-only extras keep the servicer's log lines where they were: `perform_mode
 model parameters" lines), and `receive_initial_model_from_ps0(stats=d)` sets `d["bytes"]` to the payload
 size for the received-data counter. PS rank 0 still broadcasts the initial model from `ReceiveInitialModel` (`PretrainRounds.initial_model_installed`).
 
+Every wait between the parameter servers is bounded by `--ps_sync_timeout` (default 1800 s): a failed receive or
+broadcast of the initial model, or an all-reduce whose barrier the other parameter servers do not reach in time,
+is logged as an error and stops the PS process (exit 1) instead of leaving it in INIT_RECEIVING or in the barrier.
+The barrier runs under the PS lock with that bound.
+
 Multi-PS all-reduce is pretraining-only infrastructure: every PS averages full model parameters.
 The server accepts `--task_type pretrain|finetune` (default `pretrain`); the multi-PS flags (`--num_ps`,
-`--ps_rank`, `--ps_sync_interval`, `--dist_master_addr`, `--dist_master_port`) are refused with any other
+`--ps_rank`, `--ps_sync_interval`, `--ps_sync_timeout`, `--dist_master_addr`, `--dist_master_port`) are refused with any other
 task type (exit 2, the message names the flags given). Finetuning tasks decide their own aggregation strategy.
 
 ## Payload compression (`shared/compression/`)

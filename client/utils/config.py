@@ -7,6 +7,7 @@ from enum import Enum
 
 RANDOM_SEED = 4096  # Random seed for initializing the model
 MAX_RETRY_ATTEMPTS = 1  # Attempts per client RPC exchange (client/parameter_client.py); 1 = no retry
+PROTOCOL_VERSION = 2    # of shared/grpc_parameter_server/parameter_server.proto (NegotiationRequest)
 # The gRPC chunk size of the client and the parameter server is shared/config.py:GRPC_CHUNK_SIZE
 
 class BackendEnum(str, Enum):
