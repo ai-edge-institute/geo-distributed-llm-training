@@ -407,15 +407,19 @@ loop differs, P3b):
 | `log_first_batch(batch, logger)` / `batch_to_device(...)` | print X / Y; move `(X, Y)` | no print; `(X, Y)` or a dict (QA) |
 | `log_step_now(iter_num, config)` | `(iter_num + 1) % log_interval == 0` | `iter_num % log_interval == 0` when the YAML sets `log_interval`, else every 50 |
 | `log_eval(results, epoch, iter_num, logger)` | none | `val f1` / `val em` (QA), the epoch summary line |
+| `log_params_after_sync` | `True` (parameter sample after a sync) | `False` |
+| `log_sync_summary` | `False` | `True`: `Synchronized with parameter server. Sent: ..MB, Received: ..MB, New version: v` |
+| `checkpoint_last_sync_round` | `False` (`--max_sync_rounds` stops before the sync checkpoint of the last round and prints no stop line) | `True` (writes it, then prints `Reached max_sync_rounds`) |
+| `on_step(iter_num, sync_round)` | no-op | hybrid LoRA phase switch |
 
 `number of parameters` counts differently per model family: `GPT.get_num_params()` (`client/model/gpt2.py`,
 nanoGPT) excludes the position embedding (`non_embedding=True`; the token embedding is tied to the output layer
 and counted), `Llama.get_num_params()` (`client/model/llama.py`) counts every parameter. The printed numbers of
 a GPT-2 and a LLaMA run are therefore not directly comparable; the line is kept as it is.
-| `log_params_after_sync` | `True` (parameter sample after a sync) | `False` |
-| `log_sync_summary` | `False` | `True`: `Synchronized with parameter server. Sent: ..MB, Received: ..MB, New version: v` |
-| `checkpoint_last_sync_round` | `False` (`--max_sync_rounds` stops before the sync checkpoint of the last round) | `True` (writes it, then prints `Reached max_sync_rounds`) |
-| `on_step(iter_num, sync_round)` | no-op | hybrid LoRA phase switch |
+
+`checkpoint_last_sync_round` is `False` for pretraining on purpose: the goldens of the equivalence harness were
+recorded with it. A pretraining run that ends at `--max_sync_rounds` therefore has no sync checkpoint of its last
+round (its last one is that of the round before) and ends without a stop line.
 
 Behaviour kept from the original `train.py` on purpose (candidates for later tasks, not changed here):
 on a single process (no `torchrun`) the loss is not divided by the accumulation steps.
@@ -480,8 +484,9 @@ then the LLM phase until the next sync; the phase is chosen at the start of a bi
 Under FSDP (`torchrun`) the model is wrapped with `use_orig_params=True` (GPT-2 blocks / `GPT2Block` /
 `LlamaDecoderLayer`), the payload is computed from the full state dict and loaded back with the
 distributed-checkpoint broadcast (a copy of the partial dict: `set_model_state_dict` fills it with every key); the
-RAVAN scalings are 1-element tensors (FSDP refuses scalar parameters). `hybrid_lora` under FSDP raises
-`NotImplementedError`; RAVAN on LLaMA under FSDP is deferred (docs/finetuning.md, "FSDP").
+RAVAN scalings are 1-element tensors (FSDP refuses scalar parameters). `hybrid_lora` under FSDP and RAVAN on
+LLaMA under FSDP are refused at start-up, before the client joins the parameter server (`check_startup` in
+`client/utils/startup.py`; docs/finetuning.md, "FSDP").
 
 ## Parameter server
 
@@ -594,7 +599,8 @@ shared/compression/
   `_unpack_parameters`) and keeps the last `CompressionStats` (`last_send_stats`, `last_receive_stats`);
   `SyncManager.sync` logs one line per direction. The PS logs one line per decode and per send.
   The branch's stdout prints in the hot path are gone.
-- `--use_low_precision` (bf16 payloads) cannot be combined with compression (the client refuses at start).
+- `--use_low_precision` (bf16 payloads) cannot be combined with compression (the client and the PS refuse the
+  combination at start).
 - Telemetry (`--enable_stats_upload`, compression on): every sync report carries
   `comp_time_quant` (s), `comp_time_encode` (s, -1 without Huffman), `comp_payload_sz` (MB), `comp_overhead_pct`,
   `comp_ratio` (compressed / uncompressed) and `skew_factor` (-1 without Huffman) of the last gradient upload
