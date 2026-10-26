@@ -1,5 +1,6 @@
 # CPU-only runtime of the CI quick equivalence run (scripts/ci/q1c_cpu.sh, scenario Q1c).
-# Versions of the environment the golden tests/golden/Q1c was recorded with (Python 3.10).
+# A subset of requirements.txt (repository root) with the same pins: the versions of the environment the golden
+# tests/golden/Q1c was recorded with (Python 3.10). Change a pin in both files.
 # torch is installed before this file: torch==2.5.1+cpu from the PyTorch CPU index (see .github/workflows/ci.yml).
 numpy==2.2.6
 grpcio==1.80.0
