@@ -2,6 +2,11 @@
 set -euo pipefail
 
 # Fixed RAVAN Training Script with proper error handling and validation
+#
+# Usage: scripts/finetune/train-ravan.sh [epochs] [client.main options...]
+#   epochs   training epochs of the client (num_epochs of the per-run config; default 3)
+#   options  passed to client.main unchanged, e.g. --max_sync_rounds 1
+# The parameter server listens on SITE_PS_PORT (default 4242); it and the client stop when the client is done.
 
 cd "$(dirname "$(readlink -f "$0")")/../.."   # jump to repo root regardless of caller's CWD; readlink -f resolves symlinks so PATH-based invocation works too
 
@@ -9,28 +14,36 @@ export PYTHONPATH="${PYTHONPATH:-}:$(pwd)"
 
 # Configuration
 RPC_MASTER_ADDR="localhost"
-RPC_MASTER_PORT=4242
+RPC_MASTER_PORT=${SITE_PS_PORT:-4242}
 RPC_NUM_WORKERS=1
 RPC_WORKER_RANK=0
 CONFIG_FILE="client/config/finetune_shakespeare_char.yaml"   # adaptation: ravan
 
 # Training parameters
-epochs=3
+epochs=${1:-3}
+if [ "$#" -gt 0 ]; then shift; fi   # the remaining arguments go to client.main
+if ! [[ "$epochs" =~ ^[1-9][0-9]*$ ]]; then echo "Error: epochs must be a positive integer (got '$epochs')"; exit 2; fi
 timeout_sec=1800
 sync_seconds=20
 
 # Create directories
 timestamp=$(date +%Y%m%d_%H%M%S)
-results_dir="results/ravan_3epoch_${timestamp}"
+results_dir="results/ravan_${epochs}epoch_${timestamp}"
 ps_logs_dir="ps_logs_ravan_${timestamp}"
 mkdir -p "$results_dir" "$ps_logs_dir"
 
-# Function to check if parameter server is running
+# The parameter server of this run is recorded in $results_dir/pids/ (scripts/finetune/_procs.sh); the clean-up
+# stops only that process, never other parameter servers on the machine.
+source scripts/finetune/_procs.sh
+procs_init "$results_dir"
+
+# Function to check if our parameter server is running and listening
 check_ps() {
-    if lsof -Pi :$RPC_MASTER_PORT -sTCP:LISTEN -t >/dev/null 2>&1; then
-        return 0
+    kill -0 "${PS_PID:-0}" 2>/dev/null || return 1
+    if command -v ss >/dev/null 2>&1; then
+        ss -Htln "sport = :$RPC_MASTER_PORT" 2>/dev/null | grep -q .
     else
-        return 1
+        lsof -Pi :$RPC_MASTER_PORT -sTCP:LISTEN -t >/dev/null 2>&1
     fi
 }
 
@@ -38,19 +51,15 @@ check_ps() {
 start_ps() {
     echo "Starting parameter server..."
     
-    # Kill any existing parameter server
-    pkill -f "server.parameter_server" 2>/dev/null || true
-    sleep 2
-    
-    # Start the RAVAN-compatible parameter server
-    python -m server.parameter_server --task_type finetune --adaptation ravan \
+    # Start the RAVAN-compatible parameter server (recorded in the pid file ps)
+    procs_start ps python -m server.parameter_server --task_type finetune --adaptation ravan \
         --rpc_master_port "$RPC_MASTER_PORT" \
         --rpc_num_workers "$RPC_NUM_WORKERS" \
         --sync_seconds "$sync_seconds" \
         --log_folder "$ps_logs_dir" \
-        >"$ps_logs_dir/ps.out" 2>&1 &
+        >"$ps_logs_dir/ps.out" 2>&1
     
-    PS_PID=$!
+    PS_PID=$PROC_PID
     echo "Parameter server started with PID=$PS_PID"
     
     # Wait for server to be ready
@@ -75,20 +84,19 @@ start_ps() {
 # Function to stop parameter server
 stop_ps() {
     echo "Stopping parameter server..."
-    if [ -n "${PS_PID:-}" ]; then
-        kill "$PS_PID" 2>/dev/null || true
-        wait "$PS_PID" 2>/dev/null || true
-    fi
-    pkill -f "server.parameter_server" 2>/dev/null || true
+    procs_stop
 }
 
 # Cleanup on exit
 trap stop_ps EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # Validation checks
 echo "=== RAVAN Training Configuration ==="
 echo "Adaptation Method: ravan ($CONFIG_FILE)"
 echo "Config File: $CONFIG_FILE"
+echo "Epochs: $epochs"
 echo "Workers: $RPC_NUM_WORKERS"
 echo "Sync Interval: ${sync_seconds}s"
 echo "Results Directory: $results_dir"
@@ -107,6 +115,10 @@ python -c "import torch; import grpc; print(f'PyTorch: {torch.__version__}')" ||
     exit 1
 }
 
+# Per-run config: the YAML with this run's epochs (scripts/finetune/make_config.py)
+run_config="$results_dir/config.yaml"
+python scripts/finetune/make_config.py "$CONFIG_FILE" "$run_config" num_epochs="$epochs"
+
 # Start parameter server
 start_ps
 
@@ -117,12 +129,12 @@ echo "Log file: $logfile"
 
 # Run training with proper error handling
 if timeout "$timeout_sec" python -u -m client.main \
-    --config "$CONFIG_FILE" \
+    --config "$run_config" \
     --runs_root "$results_dir/runs" \
     --rpc_master_addr "$RPC_MASTER_ADDR" \
     --rpc_master_port "$RPC_MASTER_PORT" \
     --rpc_num_workers "$RPC_NUM_WORKERS" \
-    --rpc_worker_rank "$RPC_WORKER_RANK" 2>&1 | tee "$logfile"; then
+    --rpc_worker_rank "$RPC_WORKER_RANK" "$@" 2>&1 | tee "$logfile"; then
     
     echo "✓ Training completed successfully!"
     

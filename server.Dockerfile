@@ -1,4 +1,8 @@
-# Dockerfile
+# Parameter server image (CPU). The image keeps the repository layout under /app (server/, client/, shared/,
+# scripts/ps/), so that scripts/ps/run_ps.sh finds the repository root. The entry point,
+# scripts/ps/run_ps_env.sh, reads the settings docker-compose.yml passes as environment variables (RPC_NUM_WORKERS,
+# SYNC_SECONDS, RPC_MASTER_PORT, LOG_FOLDER, USE_LOW_PRECISION, GDLT_*); arguments after the image name are
+# passed on to the parameter server.
 FROM python:3.10-slim
 
 # Set timezone
@@ -24,20 +28,18 @@ COPY ./server/requirements.txt /app/
 # Install Python dependencies
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy the entire project into the working directory
+# Copy the project into the working directory, keeping the repository layout
 COPY ./server /app/server
 COPY ./client /app/client
 COPY ./shared /app/shared
-COPY scripts/ps/run_ps.sh /app/run_ps.sh
+COPY ./scripts/ps /app/scripts/ps
 COPY compile_grpc.sh /app
 
-RUN chmod +x /app/compile_grpc.sh
+RUN chmod +x /app/compile_grpc.sh /app/scripts/ps/run_ps.sh /app/scripts/ps/run_ps_env.sh
 
 RUN ./compile_grpc.sh
-
-RUN chmod +x /app/run_ps.sh
 
 # Expose the port for the gRPC server
 EXPOSE 4242
 
-CMD ["./run_ps.sh", "1", "1"]
+CMD ["scripts/ps/run_ps_env.sh"]

@@ -49,28 +49,29 @@ from typing import Literal, Optional
 from pydantic import AliasChoices, Field, ValidationError
 from pydantic_settings import BaseSettings
 
-def create_logger(config: TrainingConfig, dist_local_rank):
-    model_name = config.model.name
-    log_dir = config.log_dir
+def log_file_name(config: TrainingConfig, kind: str, rpc_worker_rank, dist_rank) -> str:
+    """{log_dir}/{model}[-{kind}]-w{rpc_worker_rank}-r{dist_rank}-{YYYYmmdd-HHMMSS}-{pid}.log
 
+    The RPC worker rank, the process rank and the pid keep the files of two clients of one run apart, also when
+    they share the run directory and start in the same second (the file is opened with mode "w")."""
+    stem = config.model.name if not kind else f"{config.model.name}-{kind}"
+    stamp = time.strftime('%Y%m%d-%H%M%S')
+    return f"{config.log_dir}/{stem}-w{rpc_worker_rank}-r{dist_rank}-{stamp}-{os.getpid()}.log"
+
+def create_logger(config: TrainingConfig, dist_local_rank, rpc_worker_rank=0):
     logger = logging.getLogger(f"Training Log")
     logger.setLevel(logging.INFO)  # Set to INFO to avoid logging debug-level messages
-    file_handler = logging.FileHandler(
-        f"{log_dir}/{model_name}-{dist_local_rank}-{time.strftime('%Y%m%d-%H%M%S')}.log", mode="w"
-    )
+    file_handler = logging.FileHandler(log_file_name(config, "", rpc_worker_rank, dist_local_rank), mode="w")
     formatter = logging.Formatter("%(asctime)s - %(levelname)s - %(message)s")
     file_handler.setFormatter(formatter)
     logger.addHandler(file_handler)
     return logger
 
-def create_gpu_logger(config: TrainingConfig, dist_local_rank):
-    model_name = config.model.name
-    log_dir = config.log_dir
-
+def create_gpu_logger(config: TrainingConfig, dist_local_rank, rpc_worker_rank=0):
     logger = logging.getLogger(f"GPU Utilization Log")
     logger.setLevel(logging.INFO)
     file_handler = logging.FileHandler(
-        f"{log_dir}/{model_name}-gpu_utilization-{dist_local_rank}-{time.strftime('%Y%m%d-%H%M%S')}.log", mode="w"
+        log_file_name(config, "gpu_utilization", rpc_worker_rank, dist_local_rank), mode="w"
     )
     formatter = logging.Formatter("%(asctime)s - GPU Utilization: %(message)s")
     file_handler.setFormatter(formatter)
@@ -227,7 +228,7 @@ def main():
     os.makedirs(config.artifacts_dir, exist_ok=True)
 
     # Create loggers
-    logger = create_logger(config, dist_local_rank)
+    logger = create_logger(config, dist_local_rank, args.rpc_worker_rank)
 
     # Task dispatch on config.task_type: PretrainTask or FinetuneTask
     task = create_task(
@@ -262,7 +263,7 @@ def main():
     
     # Start GPU utilization logging thread on each process
     if torch.cuda.is_available():
-        gpu_logger = create_gpu_logger(config, dist_rank)
+        gpu_logger = create_gpu_logger(config, dist_rank, args.rpc_worker_rank)
         gpu_logging_thread = threading.Thread(
             target=log_gpu_utilization,
             args=(gpu_logger, fstats if args.enable_stats_upload else None, torch.cuda.current_device()),

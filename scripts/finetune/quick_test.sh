@@ -27,6 +27,14 @@ TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
 BASE_RESULTS="results/live_progress_compare_${TIMESTAMP}"
 mkdir -p "$BASE_RESULTS"
 
+# Processes of this run: pid files in $BASE_RESULTS/pids/ (scripts/finetune/_procs.sh); the clean-up stops only
+# those, never other parameter servers or clients on the machine.
+source scripts/finetune/_procs.sh
+procs_init "$BASE_RESULTS"
+trap 'procs_stop' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 echo "=== Live Progress RAVAN vs LoRA Comparison ==="
 echo "Workers: $NUM_WORKERS (single GPU mode)"
 echo "Epochs: $NUM_EPOCHS"
@@ -36,9 +44,7 @@ echo ""
 
 cleanup_processes() {
   echo "Cleaning up processes..."
-  pkill -f "server.parameter_server" 2>/dev/null || true
-  pkill -f "client.main" 2>/dev/null || true
-  sleep 2
+  procs_stop
 }
 
 # Function to tail log file and show progress
@@ -93,13 +99,13 @@ run_single_gpu_training_with_progress() {
   # Start parameter server
   cleanup_processes
   echo "Starting parameter server..."
-  python -m server.parameter_server --task_type finetune --adaptation "$method" \
+  procs_start "ps_${tag}" python -m server.parameter_server --task_type finetune --adaptation "$method" \
     --rpc_master_port 4642 \
     --rpc_num_workers "$NUM_WORKERS" \
     --sync_seconds "$SYNC_SECONDS" \
     --log_folder "$ps_logs_dir" \
-    >"$ps_logs_dir/ps.out" 2>"$ps_logs_dir/ps.err" &
-  PS_PID=$!
+    >"$ps_logs_dir/ps.out" 2>"$ps_logs_dir/ps.err"
+  PS_PID=$PROC_PID
   
   sleep 5
   
@@ -124,9 +130,8 @@ run_single_gpu_training_with_progress() {
   python scripts/finetune/make_config.py "$CONFIG_FILE" "$run_config" \
     adaptation="$method" num_epochs="$NUM_EPOCHS" always_save_checkpoint=true
 
-  # Start training in background and capture PID
-  PYTHONPATH="$PWD:${PYTHONPATH:-}" \
-  CUDA_VISIBLE_DEVICES="0" \
+  # Start training in background and capture PID (recorded in the pid file client_<tag>)
+  procs_start "client_${tag}" env PYTHONPATH="$PWD:${PYTHONPATH:-}" CUDA_VISIBLE_DEVICES="0" \
   python -m client.main \
     --config "$run_config" \
     --runs_root "$out_dir/runs" \
@@ -137,9 +142,9 @@ run_single_gpu_training_with_progress() {
     --rpc_worker_rank 0 \
     --use_low_precision \
     --save_on_sync \
-    > >(tee "$worker_log") 2>&1 &
+    > >(tee "$worker_log") 2>&1
   
-  TRAINING_PID=$!
+  TRAINING_PID=$PROC_PID
   
   echo "✅ Training started (PID: $TRAINING_PID)"
   echo "════════════════════════════════════════════════════════════════════"
@@ -161,10 +166,9 @@ run_single_gpu_training_with_progress() {
     echo "   GPU $gpu_info"
   done
   
-  # Cleanup parameter server
+  # Cleanup parameter server (and the client, should it still run)
   echo "Shutting down parameter server..."
-  kill "$PS_PID" 2>/dev/null || true
-  wait "$PS_PID" 2>/dev/null || true
+  procs_stop "ps_${tag}" "client_${tag}"
   
   if [[ $exit_code -eq 0 ]]; then
     echo "✅ $method training completed successfully!"

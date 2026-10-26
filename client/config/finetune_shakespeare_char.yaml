@@ -31,4 +31,4 @@ beta2: 0.99 # make a bit bigger because number of tokens per iter is small
 
 warmup_iters: 100 # not super necessary potentially
 
-num_epochs: 10000000  # for testing purposes; Run for a long time
+num_epochs: 3  # finite: scripts/finetune/train-ravan.sh sets it per run (its epochs argument, default 3)

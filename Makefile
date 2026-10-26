@@ -49,16 +49,21 @@ DEMO_LAUNCH       ?= torchrun --standalone --nproc_per_node=1 -m
 DEMO_CLIENT_ARGS  ?= --save_on_sync $(STATS_FLAG)
 DEMO_RUN_SUFFIX   ?=
 DEMO_ENV          ?=
+DEMO_ATTACH       ?= 1
 
-# Environment of every client target (the scripts read these names)
-INFLUX_ENV = GDLT_INFLUX_URL="$(GDLT_INFLUX_URL)" GDLT_INFLUX_ORG="$(GDLT_INFLUX_ORG)" \
-	GDLT_INFLUX_TOKEN="$(GDLT_INFLUX_TOKEN)" GDLT_INFLUX_BUCKET="$(GDLT_INFLUX_BUCKET)" GDLT_RUN_NAME="$(GDLT_RUN_NAME)"
-CLIENT_ENV = SITE_CUDA_ID="$(SITE_CUDA_ID)" SITE_PS_PORT="$(PPORT)" $(INFLUX_ENV)
+# Telemetry settings reach the scripts and the tmux panes through the environment, never through a recipe line:
+# make prints recipe lines (and `make -n` all of them), and tmux send-keys would type them into a pane. The token
+# must not appear in either place. `export` hands the make values (sites.env, command line) to every recipe.
+export GDLT_INFLUX_URL GDLT_INFLUX_ORG GDLT_INFLUX_TOKEN GDLT_INFLUX_BUCKET GDLT_RUN_NAME
+CLIENT_ENV = SITE_CUDA_ID="$(SITE_CUDA_ID)" SITE_PS_PORT="$(PPORT)"
+# tmux -e options that copy the exported settings into the session of the demo (tmux >= 3.2); the shell expands
+# the $$ references when the recipe runs, so neither the make output nor the panes show the values
+TMUX_INFLUX_ENV = -e "GDLT_INFLUX_URL=$$GDLT_INFLUX_URL" -e "GDLT_INFLUX_ORG=$$GDLT_INFLUX_ORG" \
+	-e "GDLT_INFLUX_TOKEN=$$GDLT_INFLUX_TOKEN" -e "GDLT_INFLUX_BUCKET=$$GDLT_INFLUX_BUCKET" -e "GDLT_RUN_NAME=$$GDLT_RUN_NAME"
 
 CONDA_ACTIVATE = if [[ -n "$(SITE_CONDA_ENV)" ]]; then eval "$$(conda shell.bash hook)"; conda activate "$(SITE_CONDA_ENV)"; fi
 # the same inside the single-quoted bash -lc of a tmux pane (empty SITE_CONDA_ENV: the current environment)
 DEMO_ACTIVATE = $(if $(SITE_CONDA_ENV),conda activate $(SITE_CONDA_ENV) &&,)
-DEMO_INFLUX_ENV = GDLT_INFLUX_URL=$(GDLT_INFLUX_URL) GDLT_INFLUX_ORG=$(GDLT_INFLUX_ORG) GDLT_INFLUX_TOKEN=$(GDLT_INFLUX_TOKEN) GDLT_INFLUX_BUCKET=$(GDLT_INFLUX_BUCKET)
 
 STATS_FLAG = $(if $(GDLT_INFLUX_URL),--enable_stats_upload$(if $(GDLT_RUN_NAME), --run_name $(GDLT_RUN_NAME),),)
 
@@ -87,7 +92,7 @@ help:
 	@echo "  start_ps                  - Start the parameter server (scripts/ps/run_ps.sh)"
 	@echo "  start_client_osu          - Start a client, OSU site settings (scripts/pretrain/run_llama_osu.sh)"
 	@echo "  start_client_utaustin     - Start a client, UT-Austin site settings (scripts/pretrain/run_llama_utaustin.sh)"
-	@echo "  test_local_pipeline_begin - Launch tmux: PS + DEMO_CLIENTS client(s) + nvitop, then attach"
+	@echo "  test_local_pipeline_begin - Launch tmux: PS + DEMO_CLIENTS client(s) + nvitop, then attach (DEMO_ATTACH=0: do not)"
 	@echo "  test_local_pipeline_end   - Kill the tmux session for testing"
 	@echo
 	@echo "Variables (sites.env or command line):"
@@ -104,6 +109,7 @@ help:
 	@echo "  TEST_TMUX_SESSION=<nm>  (tmux session name)      current: $(TEST_TMUX_SESSION)"
 	@echo "  DEMO_CONFIG=<yaml>      (demo client config)     current: $(DEMO_CONFIG)"
 	@echo "  DEMO_CLIENTS=<int>      (demo clients)           current: $(DEMO_CLIENTS)"
+	@echo "  DEMO_ATTACH=<0|1>       (attach to the demo)     current: $(DEMO_ATTACH)"
 	@echo
 	@echo "Examples:"
 	@echo "  make start_ps PPORT=4262 PWORKERS=2 PSYNC=1200 SITE_CONDA_ENV=base"
@@ -118,7 +124,7 @@ start_ps:
 	@echo "  PWORKERS  = $(PWORKERS)"
 	@echo "  PSYNC     = $(PSYNC) [Unit: seconds]"
 	@echo "--------------------------------------------------"
-	bash -lc '$(CONDA_ACTIVATE) && $(INFLUX_ENV) scripts/ps/run_ps.sh $(PWORKERS) $(PSYNC) $(PPORT)'
+	@bash -lc '$(CONDA_ACTIVATE) && scripts/ps/run_ps.sh $(PWORKERS) $(PSYNC) $(PPORT)'
 
 start_client_osu:
 	$(call REQUIRE_TMUX,You are not inside a tmux session.)
@@ -128,7 +134,7 @@ start_client_osu:
 	@echo "  SITE_CONDA_ENV   = $(SITE_CONDA_ENV)"
 	@echo "  SITE_CUDA_ID     = $(SITE_CUDA_ID)"
 	@echo "--------------------------------------------------"
-	bash -lc '$(CONDA_ACTIVATE) && $(CLIENT_ENV) scripts/pretrain/run_llama_osu.sh 1 "$(SITE_PS_ADDR)"'
+	@bash -lc '$(CONDA_ACTIVATE) && $(CLIENT_ENV) scripts/pretrain/run_llama_osu.sh 1 "$(SITE_PS_ADDR)"'
 
 start_client_utaustin:
 	$(call REQUIRE_TMUX,You are not inside a tmux session.)
@@ -137,7 +143,7 @@ start_client_utaustin:
 	@echo "  PPORT            = $(PPORT)"
 	@echo "  SITE_CONDA_ENV   = $(SITE_CONDA_ENV)"
 	@echo "--------------------------------------------------"
-	bash -lc '$(CONDA_ACTIVATE) && $(CLIENT_ENV) SITE_CUDA_ID= scripts/pretrain/run_llama_utaustin.sh 4 "$(SITE_PS_ADDR)"'
+	@bash -lc '$(CONDA_ACTIVATE) && $(CLIENT_ENV) SITE_CUDA_ID= scripts/pretrain/run_llama_utaustin.sh 4 "$(SITE_PS_ADDR)"'
 
 test_local_pipeline_begin:
 	@echo "--------------------------------------------------"
@@ -154,17 +160,17 @@ test_local_pipeline_begin:
 		echo "Killing existing tmux session: $(TEST_TMUX_SESSION)"; \
 		tmux kill-session -t "$(TEST_TMUX_SESSION)"; \
 	} || true
-	tmux new-session -d -s "$(TEST_TMUX_SESSION)"
-
-	# pane 0: the parameter server (CPU)
-	@tmux send-keys -t "$(TEST_TMUX_SESSION):0.0" \
-	  "bash -lc '$(DEMO_ACTIVATE) $(DEMO_INFLUX_ENV) GDLT_RUN_NAME=$(GDLT_RUN_NAME) SITE_PYTHON=$(SITE_PYTHON) CUDA_VISIBLE_DEVICES= scripts/ps/run_ps.sh $(DEMO_CLIENTS) $(DEMO_PS_SYNC) $(PPORT) $(DEMO_PS_ARGS)'" C-m
+	# pane 0: the parameter server (CPU); every pane gets the telemetry settings from the session environment
+	@tmux new-session -d -s "$(TEST_TMUX_SESSION)" $(TMUX_INFLUX_ENV) \
+	  "bash -lc '$(DEMO_ACTIVATE) SITE_PYTHON=$(SITE_PYTHON) CUDA_VISIBLE_DEVICES= scripts/ps/run_ps.sh $(DEMO_CLIENTS) $(DEMO_PS_SYNC) $(PPORT) $(DEMO_PS_ARGS); \
+	  echo \"[Parameter server exited. Press Enter to close.]\"; \
+	  exec bash -i'"
 
 	# panes 1..DEMO_CLIENTS: the clients (client r gets --run_name_suffix $(DEMO_RUN_SUFFIX)r when DEMO_RUN_SUFFIX is set)
 	@for r in $$(seq 0 $$(( $(DEMO_CLIENTS) - 1 ))); do \
 	  suffix=""; if [ -n "$(DEMO_RUN_SUFFIX)" ]; then suffix="--run_name_suffix $(DEMO_RUN_SUFFIX)$$r"; fi; \
-	  tmux split-window -t "$(TEST_TMUX_SESSION):0" \
-	    "bash -lc '$(DEMO_ACTIVATE) export CUDA_VISIBLE_DEVICES=$(SITE_CUDA_ID) $(DEMO_INFLUX_ENV) $(DEMO_ENV) && \
+	  tmux split-window -t "$(TEST_TMUX_SESSION):0" $(TMUX_INFLUX_ENV) \
+	    "bash -lc '$(DEMO_ACTIVATE) export CUDA_VISIBLE_DEVICES=$(SITE_CUDA_ID) $(DEMO_ENV) && \
 	    $(DEMO_LAUNCH) client.main --config \"$(DEMO_CONFIG)\" --rpc_worker_rank $$r --rpc_num_workers $(DEMO_CLIENTS) --rpc_master_addr=$(DEMO_PS_ADDR) --rpc_master_port=$(PPORT) $$suffix $(DEMO_CLIENT_ARGS); \
 	    echo \"[Worker-$$r exited. Press Enter to close.]\"; \
 	    exec bash -i'"; \
@@ -172,11 +178,15 @@ test_local_pipeline_begin:
 	done
 
 	# last pane: gpu resource monitor, when available
-	@if command -v nvitop >/dev/null 2>&1; then tmux split-window -v -t "$(TEST_TMUX_SESSION):0.0" "bash -lc 'nvitop'"; fi
+	@if command -v nvitop >/dev/null 2>&1; then tmux split-window -v -t "$(TEST_TMUX_SESSION):0.0" "bash -lc 'nvitop'" || true; fi
 
-	# layout + attach
-	@tmux select-layout -t "$(TEST_TMUX_SESSION)" tiled
-	@tmux attach -t "$(TEST_TMUX_SESSION)"
+	# layout + attach (only from a terminal outside tmux and with DEMO_ATTACH=1; the demo runs either way)
+	@tmux select-layout -t "$(TEST_TMUX_SESSION)" tiled || true
+	@if [ "$(DEMO_ATTACH)" = 1 ] && [ -z "$${TMUX-}" ] && [ -t 0 ] && [ -t 1 ]; then \
+	  tmux attach -t "$(TEST_TMUX_SESSION)" || true; \
+	else \
+	  echo "tmux session $(TEST_TMUX_SESSION) is running; attach with: tmux attach -t $(TEST_TMUX_SESSION)"; \
+	fi
 
 test_local_pipeline_end:
 	tmux kill-session -t "$(TEST_TMUX_SESSION)"

@@ -4,10 +4,14 @@
 # sites.env (see sites.env.example); environment variables override it.
 cd "$(dirname "$(readlink -f "$0")")/../../.."   # repo root regardless of the caller's CWD
 if [ -f sites.env ]; then set -a; . ./sites.env; set +a; fi   # site settings: copy of sites.env.example
+. scripts/pretrain/_cards.sh
 
 : "${SITE_PS0_ADDR:?set SITE_PS0_ADDR (parameter-server host) in sites.env}"
-NUM_GPUS=${NUM_GPUS:-2}
-if [ -n "${SITE_CUDA_ID:-}" ]; then export CUDA_VISIBLE_DEVICES=$SITE_CUDA_ID; fi
+# cards: SITE_CUDA_ID (empty = the visible cards); one torchrun process per card (NUM_GPUS, default: the number of
+# cards in SITE_CUDA_ID, else 2, must agree with it)
+NUM_GPUS=${NUM_GPUS:-}
+if [ -z "${SITE_CUDA_ID:-}" ] && [ -z "$NUM_GPUS" ]; then NUM_GPUS=2; fi
+gdlt_cards "${SITE_CUDA_ID:-}" "$NUM_GPUS"
 STATS_ARGS=()
 if [ -n "${GDLT_INFLUX_URL:-${VIS_INFLUX_URL:-}}" ]; then
     STATS_ARGS=(--enable_stats_upload --stats_upload_rank 0)
@@ -16,8 +20,8 @@ if [ -n "${GDLT_INFLUX_URL:-${VIS_INFLUX_URL:-}}" ]; then
 fi
 export GDLT_SITE=${GDLT_SITE:-osu}   # site tag of the telemetry
 
-echo "Client rank 0 -> $SITE_PS0_ADDR:${SITE_PS_PORT:-4262} ($NUM_GPUS GPUs, telemetry Worker 0)"
-torchrun --standalone --nproc_per_node=$NUM_GPUS -m client.main \
+echo "Client rank 0 -> $SITE_PS0_ADDR:${SITE_PS_PORT:-4262} ($NPROC GPUs, telemetry Worker 0)"
+torchrun --standalone --nproc_per_node=$NPROC -m client.main \
     --config client/config/openwebtext_llama.yaml \
     --rpc_worker_rank 0 \
     --rpc_master_addr "$SITE_PS0_ADDR" \

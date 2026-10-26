@@ -41,6 +41,14 @@ TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
 BASE_RESULTS="results/live_federated_${TIMESTAMP}"
 mkdir -p "$BASE_RESULTS"
 
+# Processes of this run: pid files in $BASE_RESULTS/pids/ (scripts/finetune/_procs.sh); the clean-up stops only
+# those, never other parameter servers or clients on the machine.
+source scripts/finetune/_procs.sh
+procs_init "$BASE_RESULTS"
+trap 'procs_stop' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 echo "=== Live Progress Federated RAVAN vs LoRA Comparison ==="
 echo "Workers: $NUM_WORKERS"
 echo "Epochs: $NUM_EPOCHS"
@@ -99,12 +107,7 @@ PY
 
 cleanup_processes() {
   echo "=== Cleaning up processes ==="
-  pkill -f "server.parameter_server" 2>/dev/null || true
-  pkill -f "client.main" 2>/dev/null || true
-  sleep 3
-  pkill -9 -f "server.parameter_server" 2>/dev/null || true
-  pkill -9 -f "client.main" 2>/dev/null || true
-  sleep 1
+  procs_stop   # the processes this script started (TERM, then KILL after 10 s)
 }
 
 check_config_file() {
@@ -135,13 +138,13 @@ start_parameter_server() {
   echo "  Sync interval: ${SYNC_SECONDS}s"
   echo "  Log dir: $ps_logs_dir"
   
-  python -m server.parameter_server --task_type finetune --adaptation "$method" \
+  procs_start "ps_${method}" python -m server.parameter_server --task_type finetune --adaptation "$method" \
     --rpc_master_port 4242 \
     --rpc_num_workers "$NUM_WORKERS" \
     --sync_seconds "$SYNC_SECONDS" \
     --log_folder "$ps_logs_dir" \
-    >"$ps_logs_dir/ps.out" 2>"$ps_logs_dir/ps.err" &
-  PS_PID=$!
+    >"$ps_logs_dir/ps.out" 2>"$ps_logs_dir/ps.err"
+  PS_PID=$PROC_PID
   
   echo "Waiting for parameter server to initialize..."
   sleep 8
@@ -181,8 +184,8 @@ run_single_worker_with_live_output() {
   echo "🔴 LIVE TRAINING OUTPUT - Worker $worker_rank ($method)"
   echo "════════════════════════════════════════════════════════════════════"
   
-  # Run training with live output using tee
-  python -m client.main \
+  # Run training with live output using tee (recorded in the pid file worker_<method>_<rank>)
+  procs_start "worker_${method}_${worker_rank}" python -m client.main \
     --config "$run_config" \
     --runs_root "$out_dir/runs" \
     --run_name "${method}_worker_${worker_rank}" \
@@ -192,9 +195,9 @@ run_single_worker_with_live_output() {
     --rpc_worker_rank "$worker_rank" \
     --use_low_precision \
     --save_on_sync \
-    2>&1 | tee "$worker_log"
-  
-  local exit_code=${PIPESTATUS[0]}
+    > >(tee "$worker_log") 2>&1
+  local worker_pid=$PROC_PID exit_code=0
+  wait "$worker_pid" || exit_code=$?
   
   echo ""
   echo "════════════════════════════════════════════════════════════════════"
@@ -233,9 +236,6 @@ run_federated_training_with_live_progress() {
   
   # Start parameter server
   start_parameter_server "$method" "$ps_logs_dir"
-  
-  # Trap to ensure cleanup
-  trap "cleanup_processes" EXIT
   
   echo "=== Starting $NUM_WORKERS workers for $method ==="
   
@@ -310,9 +310,9 @@ run_federated_training_with_live_progress() {
   
   # Shutdown parameter server
   echo "=== Shutting down parameter server ==="
-  if kill "$PS_PID" 2>/dev/null; then
-    echo "✓ Sent shutdown signal to parameter server"
-    wait "$PS_PID" 2>/dev/null || true
+  if kill -0 "$PS_PID" 2>/dev/null; then
+    procs_stop "ps_${method}"
+    echo "✓ Stopped the parameter server"
   else
     echo "⚠️  Parameter server already stopped"
   fi
