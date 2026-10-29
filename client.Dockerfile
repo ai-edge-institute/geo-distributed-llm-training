@@ -20,7 +20,7 @@
 # every validation run used; the CUDA 12.4 runtime matches the CUDA build of torch 2.5.1 installed below.
 FROM nvidia/cuda:12.4.1-runtime-ubuntu22.04
 ARG DEBIAN_FRONTEND=noninteractive
-# SSH server with root login for the Colosseum testbed (docs/colosseum.md): off by default. ENABLE_SSH=1 installs
+# SSH server with root login for a testbed that reaches the container over SSH: off by default. ENABLE_SSH=1 installs
 # it and sets the root password ROOT_PASSWORD, which then has to be given (there is no default):
 #   docker build -f client.Dockerfile --build-arg ENABLE_SSH=1 --build-arg ROOT_PASSWORD=<password> .
 # Build arguments are recorded in the image history (docker history): change the password after the first login.
@@ -32,7 +32,7 @@ ENV TZ=America/New_York
 RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
 RUN apt-get update && apt-get install -y htop nano vim
 
-# Required to log in over ssh on Colosseum; only with ENABLE_SSH=1
+# SSH server and root login; only with ENABLE_SSH=1
 RUN if [ "$ENABLE_SSH" = 1 ]; then \
         if [ -z "$ROOT_PASSWORD" ]; then echo "ENABLE_SSH=1 needs --build-arg ROOT_PASSWORD=<password>" >&2; exit 1; fi; \
         apt-get install -y openssh-server \
