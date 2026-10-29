@@ -4,7 +4,7 @@
 # 25 big steps. Client 1 is killed (SIGKILL to its process tree) at the first step line after its round-1 sync
 # (the sync checkpoint is written before that line) and relaunched with --restore_from_failure
 # --max_sync_rounds 2. The finetuning PS holds the round until both workers sent (sync mode), so the relaunch
-# restores version 1. gpu profile, E tier (state_stats.json); first golden at refactor-merged.
+# restores version 1. gpu profile, E tier (state_stats.json); first golden at a1eed26 (golden/refactor-merged).
 # Check (checks.py recovery --ps-restore-log no): victim relaunched, restored version 1, restored model ==
 # the model client 0 loaded at version 1 (state_stats, max |d| 0), 3 PS rounds of 2 workers; the finetuning
 # PS does not log restore sends (GetLatestModelState is silent), so the restore is taken from the client

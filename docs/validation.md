@@ -4,7 +4,7 @@
 two runs with a tolerance profile. Every refactor PR and every phase gate uses it: a PR shows that its
 candidate run matches the golden run of the ref it claims to preserve.
 
-Built in Phase 0 (issue #9). Baseline: branch `baseline-harness` = tag `pre-refactor-main` + the seed
+Built in Phase 0 (issue #9). Baseline: branch `baseline-harness` = the pre-consolidation `main` (`11eff39`) + the seed
 overlay (one commit, see below).
 
 ## Quick start
@@ -278,7 +278,7 @@ E-tier goldens keep `state_stats.json` only (both volumes are 99 % full).
 
 ### Recorded goldens: `baseline-harness` (P0-B, 2026-10-09)
 
-Ref `baseline-harness` = `e521715a68945f04591ddcd50595a21b73638cba` (`pre-refactor-main` + seed overlay); harness
+Ref `baseline-harness` = `e521715a68945f04591ddcd50595a21b73638cba` (`11eff39` + seed overlay); harness
 from `refactor-phase1` `f5beed9` (worktree `p0-goldens`) for Q1-Q4 and E1-E4, `4bdc6e8` for E5 (process-tree stop); Q4
 re-checked with the final harness `fe29d7e`: 33/33 against its golden. Q1-Q4 and E1 were each followed by a second run with the same
 seed into `validation/p0/noise/<ID>-repeat/` and compared against it. Durations are `meta.json` start to end
@@ -382,7 +382,7 @@ the fix) the client failed at the first step.
 The finetuning scenarios run on both CLIs: `_p3_ft.sh` detects the modular one (`client/tasks/finetune/`) and
 then starts `client.main` (YAML `task_type=finetune`, `adaptation=<method>`, `--runs_root`, seed flags) and the PS
 with `--task_type finetune --adaptation <method> --sync_mode sync`. Candidates at `306bf37` (after the merge of
-phase2-done), harness `4bf78d6`, seed 4096, one card from `bin/gpu_idle 1`; every comparison max |Δ| 0.
+`4bf78d6`), harness `4bf78d6`, seed 4096, one card from `bin/gpu_idle 1`; every comparison max |Δ| 0.
 
 | Scenario | Golden | Profile | Result |
 |---|---|---|---|
@@ -399,7 +399,7 @@ every repeat passes the gpu profile with max |Δ| 0 (E8: 26/26, E9: 20/20). E8a/
 path (torchrun nproc 1, bf16, use_orig_params); RAVAN on LLaMA under FSDP is deferred (E9b single process). Record:
 `validation/p3/3b/GATE.md`.
 
-### P4 gate (issue #13, 2026-10-09): `main` @ `a1eed26` (tag `refactor-merged`)
+### P4 gate (issue #13, 2026-10-09): `main` @ `a1eed26` (goldens `golden/refactor-merged`)
 
 E10: every scenario once at the merged sha, from a fresh detached worktree (harness of the same sha; X1-X4 from this
 branch via `--scenario-dir`), seed 4096, cards from `bin/gpu_idle` (re-checked before every launch), every run through
@@ -512,7 +512,7 @@ with `--scenario-dir`; they source E8a/E7/E8c and `_telemetry.sh`); since P7.13 
 `scripts/dev/equiv/scenarios/` (see "Telemetry scenarios at 2b14adf"). Dashboard checks (`make check PROJECT=backbone`) and
 screenshots: `validation/p5/code/REPORT.md`.
 
-### P6 release gate (2026-10-10): `main` @ `0289e8f` (tag `phase5-done`)
+### P6 release gate (2026-10-10): `main` @ `0289e8f`
 
 E1, E4, E8a at the final `main` tip against the P4 goldens (`golden/refactor-merged`), `--ref 0289e8f`, harness of the same
 sha, seed 4096, cards from one `bin/gpu_idle 3` window (0,1,2; two-card runs on 0,1), nvidia-smi and a torch CUDA probe per
@@ -528,7 +528,7 @@ Duration: meta.json start to end. All runs exit 0; all comparisons pass.
 
 ## P7 E-tier runs at 3cbc761 (2026-10-23)
 
-The E-tier runs deferred by the P7 PRs (#41, #42, #44, #45, #46) at `main` @ `3cbc761` (tag `p7-done`), `--ref 3cbc761`,
+The E-tier runs deferred by the P7 PRs (#41, #42, #44, #45, #46) at `main` @ `3cbc761`, `--ref 3cbc761`,
 harness of the same sha, seed 4096, every run through `bin/heavy`, E tier `state_stats.json` only. Cards from one
 `bin/gpu_idle N` window per driver mode (`validation/p7/e/bin/wave.sh two|three`), nvidia-smi and a torch CUDA probe per card
 before every launch. Candidates `validation/p7/e/cand/<run>`, comparator tables `validation/p7/e/cmp/cmp_<name>.md`, record
@@ -615,7 +615,7 @@ Duration: run.sh wall. All runs exit 0; every training row of every comparison p
 
 ## Seed overlay and nondeterminism
 
-`baseline-harness` adds to `client/train.py` of `pre-refactor-main`: when `GDLT_SEED` is set it replaces
+`baseline-harness` adds to `client/train.py` of the pre-consolidation `main` (`11eff39`): when `GDLT_SEED` is set it replaces
 the `int(time.time()) % (2**32 - 1)` term of both seeds (`seed_everything` and the dataloader
 `base_seed`); with `GDLT_DETERMINISTIC=1` it asserts `CUBLAS_WORKSPACE_CONFIG=:4096:8` and calls
 `torch.use_deterministic_algorithms(True, warn_only=True)`. Without the variables the code path is
@@ -645,7 +645,7 @@ Other sources of nondeterminism on `main`, and how the harness handles them:
   or its process group leaves the ranks running. `gdlt_stop` therefore signals the whole process tree taken
   before the signal (fixed after the first E5 golden attempt, in which the "killed" client's ranks kept
   training next to the relaunched client and the PS rejected the relaunched client's gradient as outdated).
-- `device: cpu` cannot run on `pre-refactor-main`: the CPU branch of `init_dataloader` passes
+- `device: cpu` cannot run on the pre-consolidation `main` (`11eff39`): the CPU branch of `init_dataloader` passes
   `persistent_workers=True` with `num_workers=0` (DataLoader raises), the shuffle log in
   `IterableTextDataset.__iter__` references `worker_id` that only exists in worker processes, and the step
   logging calls `torch.cuda.reset_peak_memory_stats()` unconditionally. The baseline is not patched for it,

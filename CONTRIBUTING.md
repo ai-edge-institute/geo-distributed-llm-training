@@ -57,7 +57,7 @@ Pick the scenarios the change can affect; when in doubt run all Q scenarios. Eve
 - A golden is a harness run directory recorded once per source ref with seed 4096; its `meta.json` holds the
   exact commands, the sha, the environment fingerprint and the cards. It is never edited after the fact.
 - Each scenario is compared with the latest golden of its paradigm. Today these are the runs of the
-  consolidation gate at `refactor-merged` (`main` @ `a1eed26`): `validation/golden/refactor-merged/<ID>/` on the
+  consolidation gate at `main` @ `a1eed26`: `validation/golden/refactor-merged/<ID>/` on the
   validation server (listed in `docs/validation.md`, "P4 gate"). The CI golden `tests/golden/Q1c` was recorded at
   `main` @ `7088a8e`.
 - A feature absorbed from another branch is compared with a golden recorded from that branch's own tip (plus the
