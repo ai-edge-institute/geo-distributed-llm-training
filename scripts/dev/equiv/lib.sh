@@ -2,7 +2,7 @@
 # lib.sh - defaults and helpers of the equivalence harness. Sourced by run.sh, driver.sh,
 # finish.sh and the scenario files; never executed directly.
 #
-# Defaults describe a `main`-style ref (pre-refactor-main, baseline-harness, refactor-phase1*):
+# Defaults describe a `main`-style ref (11eff39 = the pre-consolidation main, baseline-harness, refactor-phase1*):
 # `python -m client.train` (or `client.main` when present), `python -m server.parameter_server`,
 # step-based sync. A scenario may override any scn_* function after this file is sourced.
 #
