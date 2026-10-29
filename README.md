@@ -194,7 +194,6 @@ the CPU against the committed golden `tests/golden/Q1c`. See [`docs/validation.m
 | [`docs/finetuning.md`](docs/finetuning.md) | LoRA, RAVAN, hybrid LoRA: YAML keys, launch, what is synchronised, FSDP status |
 | [`docs/telemetry.md`](docs/telemetry.md) | telemetry contract v2.1: tags, metric types, units, cadence, parameter-server metrics |
 | [`docs/validation.md`](docs/validation.md) | equivalence harness, scenarios, tolerance profiles, goldens, phase-gate records |
-| [`docs/colosseum.md`](docs/colosseum.md) | building containers and running on the Colosseum testbed |
 | [`docs/history.md`](docs/history.md) | how the branches of 2024 and 2025 became this `main` |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | branches, validation protocol, attribution |
 

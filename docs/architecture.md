@@ -281,7 +281,7 @@ scripts/
   dev/equiv/              equivalence harness; dev/smoke_pretrain.sh (tmux demo, via the Makefile), dev/compression_selftest.py
   ci/                     the CI checks: check_scripts.sh, repo_hygiene.sh, proto_stubs.sh, q1c_cpu.sh
 docs/                     usage.md, architecture.md, paper-mapping.md, finetuning.md, telemetry.md, validation.md,
-                          colosseum.md, history.md
+                          history.md
 tests/golden/Q1c/         the golden of the CPU CI
 images/                   figures of the README and of docs/ (light and dark SVG)
 third_party/              licence texts of code that came from other projects
