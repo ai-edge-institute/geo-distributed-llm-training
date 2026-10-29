@@ -362,4 +362,4 @@ processes in pid files and stop only those.
 | `scripts/sample/sample.sh`, `generate.sh` | `client.sample` | `<checkpoint> [prompt] [options]`; `generate.sh <checkpoint> <prompt> [interactive]` for LLaMA |
 | `scripts/dev/smoke_pretrain.sh` | a tmux smoke run of LLaMA pretraining (through the Makefile) | `[session] [clients] [cuda_device] [port] [conda_env]` |
 | `Makefile` | `start_ps`, `start_client_osu`, `start_client_utaustin`, `test_local_pipeline_begin` / `_end` (a tmux demo) | `make help`; `sites.env` |
-| `docker-compose.yml`, `client.Dockerfile`, `server.Dockerfile` | InfluxDB, Grafana, a parameter server and a client | `GDLT_INFLUX_TOKEN`, `INFLUXDB_ADMIN_PASSWORD`, `GRAFANA_ADMIN_PASSWORD`; the Colosseum testbed: [`colosseum.md`](colosseum.md) |
+| `docker-compose.yml`, `client.Dockerfile`, `server.Dockerfile` | InfluxDB, Grafana, a parameter server and a client | `GDLT_INFLUX_TOKEN`, `INFLUXDB_ADMIN_PASSWORD`, `GRAFANA_ADMIN_PASSWORD` |
