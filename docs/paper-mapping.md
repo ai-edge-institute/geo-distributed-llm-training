@@ -112,7 +112,7 @@ The paper evaluates five distributed fine-tuning algorithms (Section III-C3). Th
 | "Hybrid LoRA" | `adaptation: hybrid_lora` | after every sync, `hybrid_lora.lora_phase_iters` big steps (default 5) train the private adapters, then the backbone trains until the next sync; the payload is the parameters trainable at sync time, so with `--sync_steps` larger than `lora_phase_iters` the backbone is shared and the adapters stay local |
 | "Multi-headed LoRA Adapters (RAVAN)" | `adaptation: ravan` | the heads Hi are the `lora_R_*` parameters with their scalings si; the clients send the products si · Ri (`ReceiveRavanState`), the PS returns their mean |
 | "Zeroth-order federated fine-tuning" | no: archived branch `grpc-FedDisco` (tag `archive/grpc-FedDisco`) | ϕ = (s, g) |
-| "Federated split learning (FSL-SAGE)" | no: branch `vis-sl` (F-server / S-server design outside Algorithm 1) | |
+| "Federated split learning (FSL-SAGE)" | no: separate repository [`ai-edge-institute/yr4-split-learning`](https://github.com/ai-edge-institute/yr4-split-learning) (F-server / S-server design outside Algorithm 1) | |
 
 ## Described in the paper, not on `main`
 
@@ -127,6 +127,6 @@ The paper evaluates five distributed fine-tuning algorithms (Section III-C3). Th
 | a "global learning rate η" | fixed at 1.0 | - |
 | "immediate retransmission" on a communication error | no call is retried; every call has a deadline and a failure ends the client with one line, or, with `--ps_reconnect`, the client rejoins the restarted PS | - |
 | zeroth-order fine-tuning | archived branch `grpc-FedDisco` (tag `archive/grpc-FedDisco`) | - |
-| FSL-SAGE | branch `vis-sl` | - |
+| FSL-SAGE | repository `ai-edge-institute/yr4-split-learning` | - |
 | DiLoCo and FedNova baselines (Section III-C2, Figure 5) | tag `archive/ton-experiment` | - |
 | elastic membership, frontier-scale models, federated alignment / RLHF, differential privacy, Byzantine robustness, incentive design (Section IV) | research directions; not implemented | - |
