@@ -2,6 +2,7 @@ cff-version: 1.2.0
 message: "If you use this software, please cite the position paper below."
 title: "Geo-distributed LLM training (GDLT)"
 type: software
+license: BUSL-1.1
 repository-code: "https://github.com/ai-edge-institute/geo-distributed-llm-training"
 authors:
   - name: "AI-EDGE Institute"
