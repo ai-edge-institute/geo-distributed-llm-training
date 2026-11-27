@@ -219,8 +219,14 @@ Cite the position paper:
 
 ## Licence and acknowledgements
 
-The repository's licence is pending the owner's decision; the third-party notices are under `third_party/`
-([`third_party/README.md`](third_party/README.md)). The 2025 experiments are tagged `pretraining_y2025_v1.0`,
+The repository is distributed under the [Business Source License 1.1](LICENSE) (SPDX `BUSL-1.1`): you may copy,
+modify, redistribute and make non-production use of the code, and the Additional Use Grant allows production use
+for non-commercial academic research and teaching; other production use needs a commercial licence from the
+Licensor, The Ohio State University on behalf of the AI-EDGE Institute (ai-edge@osu.edu). Four years after a
+version is published it becomes available under the Apache License 2.0, the Change License. Code that came from other
+projects keeps its own licence (nanoGPT, the Colosseum container definition, pytorch/examples); the notices are
+under `third_party/` ([`third_party/README.md`](third_party/README.md)). The 2025 experiments are tagged `pretraining_y2025_v1.0`,
 `ravan_y2025_v1.0`, `hybrid_lora_y2025_v1.0` and `compression_y2025_v1.0`. The pretraining and finetuning
 branches of every contributor were merged with each original commit kept in the history, so `git log` credits
-their authors; [`docs/history.md`](docs/history.md) tells how the branches came together.
+their authors; [`docs/history.md`](docs/history.md) tells how the branches came together. The work was supported by
+the NSF AI Institute for Future Edge Networks and Distributed Intelligence (AI-EDGE) at The Ohio State University.

@@ -95,6 +95,15 @@ Below it: the exact `run.sh` and `compare.py` commands, every row whose largest 
 tolerance), and anything that was not run and why. A cell that could not be run is marked as such, never filled
 in from another run.
 
+## Licence of contributions
+
+The repository is distributed under the Business Source License 1.1 (`LICENSE`), which converts to the Apache
+License 2.0 four years after each version is published. By submitting a contribution you agree that the Licensor
+named in `LICENSE` may distribute it under these terms, grant commercial licences to it and release it under the
+Change License, and you confirm that you hold the rights needed to grant this (your employer or university may
+have to agree). Code taken from another project goes under `third_party/` with its licence text and a line in
+`third_party/README.md`; it keeps its own licence.
+
 ## Attribution
 
 Every contributor's commits stay in the history.
