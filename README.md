@@ -1,11 +1,12 @@
 # Geo-distributed LLM training (GDLT)
 
-GDLT trains and finetunes language models across sites that are far apart. Every site runs a client on its own
-GPUs; the clients train locally and, every few optimizer steps or minutes, send a pseudo-gradient over gRPC to a
-parameter server, which averages them and sends the new global model back. Federated pretraining (every parameter
-is synchronised) and parameter-efficient federated fine-tuning (LoRA, RAVAN, hybrid LoRA: only the adapters are
-synchronised) run on this one set of building blocks. It is the system of the position paper "Democratizing LLM
-Training with the Edge: Challenges, Systems, and the Road Ahead" (arXiv:2610.32215, 2026).
+GDLT trains and finetunes language models across sites that are far apart. Each site trains on its own GPUs and
+periodically sends a pseudo-gradient over gRPC to a parameter server, which averages them and sends the new global
+model back. It covers federated pretraining and parameter-efficient federated fine-tuning (LoRA, RAVAN, hybrid
+LoRA).
+
+GDLT is the system of the position paper "Democratizing LLM Training with the Edge: Challenges, Systems, and the
+Road Ahead" ([arXiv:2610.32215](https://arxiv.org/abs/2610.32215), 2026).
 
 [![CI](https://github.com/ai-edge-institute/geo-distributed-llm-training/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ai-edge-institute/geo-distributed-llm-training/actions/workflows/ci.yml)
 ![Python 3.10](images/badge-python.svg)
