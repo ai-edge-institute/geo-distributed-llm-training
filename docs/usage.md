@@ -356,7 +356,6 @@ processes in pid files and stop only those.
 | `scripts/pretrain/run_llama_{osu,utaustin}.sh` | the LLaMA clients of the 2025 two-site demo | `[num_gpus] [ps_host]`; `sites.env` |
 | `scripts/pretrain/sites/run_ps{0,1}.sh`, `run_{osu,utaustin,wisc}.sh` | the 2025 two-server compression experiment | `sites.env` (`SITE_PS0_ADDR`, `SITE_PS_DIST_MASTER_ADDR`, ...) |
 | `scripts/finetune/run_worker.sh` | one question-answering client | `<rank> <ps_port> [clients] [config]` |
-| `scripts/finetune/quick_test.sh`, `compare_qna_methods.sh` | RAVAN and LoRA on SQuAD, one after the other, with their server | outputs under `results/` |
 | `scripts/finetune/train-ravan.sh` | RAVAN on the baby GPT with its server | `[epochs] [client options]` |
 | `scripts/finetune/sites/run_{osu,iit,utaustin,wisc}.sh`, `test_local.sh` | the four-site hybrid-LoRA demo; `test_local.sh` runs it on one machine | `scripts/finetune/sites/.env` (copy `.env.example`) |
 | `scripts/sample/sample.sh`, `generate.sh` | `client.sample` | `<checkpoint> [prompt] [options]`; `generate.sh <checkpoint> <prompt> [interactive]` for LLaMA |
