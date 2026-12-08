@@ -12,7 +12,7 @@ every global sync. The code is the finetuning task of the modular client (`clien
 | "Hybrid LoRA" | `adaptation: hybrid_lora` |
 | "Multi-headed LoRA Adapters (RAVAN)" | `adaptation: ravan` |
 | "Zeroth-order federated fine-tuning" | not on `main`: archived branch `grpc-FedDisco` (tag `archive/grpc-FedDisco`) |
-| "Federated split learning (FSL-SAGE)" | not in this repository: [`ai-edge-institute/yr4-split-learning`](https://github.com/ai-edge-institute/yr4-split-learning) |
+| "Federated split learning (FSL-SAGE)" | not in this repository |
 
 The paper's terms are mapped to the code in `docs/paper-mapping.md`.
 

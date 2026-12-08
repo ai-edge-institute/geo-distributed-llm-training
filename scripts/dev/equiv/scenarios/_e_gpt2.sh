@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # Shared settings of the GPT-2 124M E-tier scenarios (sourced; not a scenario itself).
 # client/config/openwebtext_gpt.yaml: GPT-2 124M from scratch, batch 20, equivalent batch 480, block 1024.
-# Data: the GPT-2-token OpenWebText bins already prepared in old/e2e3a_main_ckp202601 (train.bin 18 GB,
+# Data: the prepared GPT-2-token OpenWebText bins of GDLT_DATA_OWT_GPT (local.env; train.bin 18 GB,
 # val.bin 8.9 MB) are linked, never copied; nothing is re-tokenised.
 # Cost note: IterableTextDataset materialises and shuffles an int64 index array of its whole shard in
 # every dataloader worker (8 per rank): about 72 GB of RAM per client and tens of seconds of start-up.
