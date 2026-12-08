@@ -7,9 +7,9 @@ is synchronised) and parameter-efficient federated fine-tuning (LoRA, RAVAN, hyb
 synchronised) run on this one set of building blocks. It is the system of the position paper "Democratizing LLM
 Training with the Edge: Challenges, Systems, and the Road Ahead" (arXiv:2610.32215, 2026).
 
-[![CI](https://img.shields.io/github/actions/workflow/status/ai-edge-institute/geo-distributed-llm-training/ci.yml?branch=main)](https://github.com/ai-edge-institute/geo-distributed-llm-training/actions/workflows/ci.yml)
-![Python 3.10](https://img.shields.io/badge/python-3.10-blue)
-[![arXiv](https://img.shields.io/badge/arXiv-2610.32215-b31b1b)](https://arxiv.org/abs/2610.32215)
+[![CI](https://github.com/ai-edge-institute/geo-distributed-llm-training/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ai-edge-institute/geo-distributed-llm-training/actions/workflows/ci.yml)
+![Python 3.10](images/badge-python.svg)
+[![arXiv](images/badge-arxiv.svg)](https://arxiv.org/abs/2610.32215)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/topology-dark.svg">
