@@ -11,7 +11,7 @@ every global sync. The code is the finetuning task of the modular client (`clien
 | "Federated LoRA-based fine-tuning" (a version of FedIT) | `adaptation: lora` |
 | "Hybrid LoRA" | `adaptation: hybrid_lora` |
 | "Multi-headed LoRA Adapters (RAVAN)" | `adaptation: ravan` |
-| "Zeroth-order federated fine-tuning" | not on `main`: archived branch `grpc-FedDisco` (tag `archive/grpc-FedDisco`) |
+| "Zeroth-order federated fine-tuning" | not in this repository |
 | "Federated split learning (FSL-SAGE)" | not in this repository |
 
 The paper's terms are mapped to the code in `docs/paper-mapping.md`.

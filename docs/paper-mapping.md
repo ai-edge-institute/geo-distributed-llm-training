@@ -111,7 +111,7 @@ The paper evaluates five distributed fine-tuning algorithms (Section III-C3). Th
 | "Federated LoRA-based fine-tuning" (a version of FedIT) | `adaptation: lora` | the LoRA adapters A, B (and the QA head for question answering): every parameter with `requires_grad`, as named pseudo-gradients |
 | "Hybrid LoRA" | `adaptation: hybrid_lora` | after every sync, `hybrid_lora.lora_phase_iters` big steps (default 5) train the private adapters, then the backbone trains until the next sync; the payload is the parameters trainable at sync time, so with `--sync_steps` larger than `lora_phase_iters` the backbone is shared and the adapters stay local |
 | "Multi-headed LoRA Adapters (RAVAN)" | `adaptation: ravan` | the heads Hi are the `lora_R_*` parameters with their scalings si; the clients send the products si · Ri (`ReceiveRavanState`), the PS returns their mean |
-| "Zeroth-order federated fine-tuning" | no: archived branch `grpc-FedDisco` (tag `archive/grpc-FedDisco`) | ϕ = (s, g) |
+| "Zeroth-order federated fine-tuning" | no: not in this repository | ϕ = (s, g) |
 | "Federated split learning (FSL-SAGE)" | no: not in this repository (F-server / S-server design outside Algorithm 1) | |
 
 ## Described in the paper, not on `main`
@@ -126,7 +126,7 @@ The paper evaluates five distributed fine-tuning algorithms (Section III-C3). Th
 | "Locally update ϕc until H steps or timeout T, whichever comes first" | one cadence per run (`--sync_mode`) | - |
 | a "global learning rate η" | fixed at 1.0 | - |
 | "immediate retransmission" on a communication error | no call is retried; every call has a deadline and a failure ends the client with one line, or, with `--ps_reconnect`, the client rejoins the restarted PS | - |
-| zeroth-order fine-tuning | archived branch `grpc-FedDisco` (tag `archive/grpc-FedDisco`) | - |
+| zeroth-order fine-tuning | not in this repository | - |
 | FSL-SAGE | not in this repository | - |
-| DiLoCo and FedNova baselines (Section III-C2, Figure 5) | tag `archive/ton-experiment` | - |
+| DiLoCo and FedNova baselines (Section III-C2, Figure 5) | not in this repository | - |
 | elastic membership, frontier-scale models, federated alignment / RLHF, differential privacy, Byzantine robustness, incentive design (Section IV) | research directions; not implemented | - |

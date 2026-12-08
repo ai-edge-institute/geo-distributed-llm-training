@@ -12,8 +12,8 @@ to keep is unchanged. The decisions behind them are in RFC issue #2.
   `git merge --no-ff`, so they stay visible in the history.
 - History on the upstream is never rewritten: no force-push to a shared branch, no rewritten commits that are
   already pushed.
-- Branches that are retired are tagged `archive/<branch>` before the branch is deleted; branches whose commits
-  are all in `main` are deleted without a tag.
+- Branches that are retired are deleted. Their commits stay in the repository only when they were merged into
+  `main`.
 - Generated stubs: change `shared/grpc_parameter_server/parameter_server.proto` additively only (new RPCs and
   messages, never renumbered fields) and regenerate with `bash compile_grpc.sh` using grpcio-tools 1.66.0, the
   version the committed stubs carry; CI fails when the stubs and the `.proto` disagree.
@@ -114,7 +114,7 @@ Every contributor's commits stay in the history.
 | Branch that diverged too far or has another layout | ancestry merge, then port: `git merge --no-ff -s ours <branch>` records every original commit without taking its tree; the logic is then ported in small commits whose messages name the source commits and carry `Co-authored-by: Name <email>` trailers taken from `git log --format='%an <%ae>' <source-commit>` |
 | Branch that is the base of the work | continue on top of it, so its history is inherited |
 | A few commits of interest | `git cherry-pick -x <commit>` |
-| Branch with large or generated blobs | the hygiene scan fails: rewrite a copy with `git filter-repo` into `clean/<branch>`, ancestry-merge the copy, tag the raw tip `archive/<branch>-raw` |
+| Branch with large or generated blobs | the hygiene scan fails: rewrite a copy with `git filter-repo` into `clean/<branch>` and ancestry-merge the copy |
 
 Commit messages and trailers name human authors only. Junk in a branch tree (pip freezes, backup protos, per-worker
 copies of launch scripts, scratch tests) is dropped in the port commit, never by rewriting the branch.
