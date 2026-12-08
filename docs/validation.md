@@ -4,8 +4,9 @@
 two runs with a tolerance profile. Every refactor PR and every phase gate uses it: a PR shows that its
 candidate run matches the golden run of the ref it claims to preserve.
 
-Built in Phase 0 (issue #9). Baseline: branch `baseline-harness` = the pre-consolidation `main` (`11eff39`) + the seed
-overlay (one commit, see below).
+Built in Phase 0 (issue #9). Baseline: `baseline-harness` = the pre-consolidation `main` (`11eff39`) + the seed
+overlay (one commit, see below). The overlay commit is not in this repository: `baseline-harness` names the
+goldens recorded from it.
 
 ## Quick start
 
@@ -14,9 +15,9 @@ H=scripts/dev/equiv
 V=<your validation root>     # $GDLT_V, see "Harness environment" below
 
 # golden (once per source ref) and candidate (per commit)
-$H/run.sh --scenario Q2 --ref baseline-harness --seed 4096 --out $V/golden/baseline-harness/Q2
+$H/run.sh --scenario Q2 --ref <source-ref> --seed 4096 --out $V/golden/<source-ref>/Q2
 $H/run.sh --scenario Q2 --ref HEAD --seed 4096 --out $V/candidate/<branch>/$(git rev-parse --short HEAD)/Q2
-$H/compare.py $V/golden/baseline-harness/Q2 $V/candidate/<branch>/<sha>/Q2 --profile gpu --md
+$H/compare.py $V/golden/<source-ref>/Q2 $V/candidate/<branch>/<sha>/Q2 --profile gpu --md
 ```
 
 `run.sh` blocks until the run is finished and exits with the run's code; `--detach` returns right after
@@ -278,11 +279,11 @@ E-tier goldens keep `state_stats.json` only (both volumes are 99 % full).
 
 ### Recorded goldens: `baseline-harness` (P0-B, 2026-10-09)
 
-Ref `baseline-harness` = `e521715a68945f04591ddcd50595a21b73638cba` (`11eff39` + seed overlay); harness
-from `refactor-phase1` `f5beed9` (worktree `p0-goldens`) for Q1-Q4 and E1-E4, `4bdc6e8` for E5 (process-tree stop); Q4
-re-checked with the final harness `fe29d7e`: 33/33 against its golden. Q1-Q4 and E1 were each followed by a second run with the same
-seed into `validation/p0/noise/<ID>-repeat/` and compared against it. Durations are `meta.json` start to end
-(launch to finish, without the wait for idle cards and the `heavy` lock).
+Ref `baseline-harness` = `e521715a68945f04591ddcd50595a21b73638cba` (`11eff39` + seed overlay; the commit is not in
+this repository); harness from `refactor-phase1` `f5beed9` (worktree `p0-goldens`) for Q1-Q4 and E1-E4, `4bdc6e8`
+for E5 (process-tree stop); Q4 re-checked with the final harness `fe29d7e`: 33/33 against its golden. Q1-Q4 and E1
+were each followed by a second run with the same seed into `validation/p0/noise/<ID>-repeat/` and compared against
+it. Durations are `meta.json` start to end (launch to finish, without the wait for idle cards and the `heavy` lock).
 
 Command: `run.sh --scenario <ID> --ref baseline-harness --seed 4096 --keep-state --gpus <card> --out validation/golden/baseline-harness/<ID>`
 (Q-tier, card from `bin/gpu_idle 1`); E-tier without `--keep-state` and `--gpus`, with `--budget 2400`.

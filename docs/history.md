@@ -2,7 +2,7 @@
 
 The code grew from 2024 on many branches of one repository, one per experiment. The release tags of the 2025
 experiments are `pretraining_y2025_v1.0`, `ravan_y2025_v1.0`, `hybrid_lora_y2025_v1.0` and
-`compression_y2025_v1.0`. The repository was consolidated in 2026 (issues #1, #2 and #9 to #16): the pretraining
+`compression_y2025_v1.0`. The repository was consolidated in 2026 (issues #1, #2 and #9 to #15): the pretraining
 branch became the modular `main`, the pretraining feature branches (`vis-main`, `CommOpt-multi-ps`,
 `vis-main-compression`) and the finetuning branches (`vis-ravan`, `vis-hybrid-lora` and their predecessors) were
 merged with every original commit kept in the history. Branches that were not merged are preserved as
