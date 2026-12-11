@@ -3,7 +3,7 @@
 What the clients and the parameter server write to InfluxDB with `--enable_stats_upload`, and how to
 point a run at the dashboards. Introduced in refactor phase P5 (issue #14), revised to v2.1 in P7.3
 (issue #38; see "Changes in v2.1" below). The dashboards that read it are `backbone-demo` and
-`backbone-ops` of the visualisation repository (`aiedge_e2e_visualization`, generator
+`backbone-ops` of the visualisation repository (generator
 `dashboards/generate_10_backbone.py`, contract page `docs/data-contract-backbone.md`, which mirrors the
 tables below). Follow-up outside this repository: that contract page and the `backbone-*` dashboards still
 describe v2 and need the same bump (the `gpu` tag of `gpu_util`, the per-event report contents, the
