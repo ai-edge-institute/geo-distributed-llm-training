@@ -6,7 +6,9 @@ model back. It covers federated pretraining and parameter-efficient federated fi
 LoRA).
 
 GDLT is the system of the position paper "Democratizing LLM Training with the Edge: Challenges, Systems, and the
-Road Ahead" ([arXiv:2610.32215](https://arxiv.org/abs/2610.32215), 2026).
+Road Ahead" ([arXiv:2610.32215](https://arxiv.org/abs/2610.32215), 2026). The
+[project website](https://ai-edge-institute.github.io/gdlt/) explains the system with figures, summarises the
+results and replays recorded runs.
 
 [![CI](https://github.com/ai-edge-institute/geo-distributed-llm-training/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ai-edge-institute/geo-distributed-llm-training/actions/workflows/ci.yml)
 ![Python 3.10](images/badge-python.svg)
